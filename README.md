@@ -1,26 +1,35 @@
-# Cheat Engine CLI (`ce.exe`)
+# Cheat Engine CLI (`ce`)
 
-Pure command-line memory modification tool — inspired by Cheat Engine, built in Rust.
+> A pure command-line memory modification tool — inspired by Cheat Engine, built in Rust.
+
+`ce` brings Cheat Engine's core workflow to the terminal: attach to a process, scan memory, pinpoint values, and modify them — all without a GUI.
+
+---
 
 ## Features
 
-| Category | Feature | Stage |
-|----------|---------|:-----:|
-| **Process** | Enumerate, attach, module list, info | ✅ |
-| **Memory** | Read, write, freeze (background daemon) | ✅ |
-| **Scan** | Exact value, unknown initial, increased/decreased/changed | ✅ |
-| **Scan** | AOB pattern (?? wildcards), Scanner DLL injection (native speed) | ✅ |
-| **Debug** | Hardware breakpoints (DR0-DR3), register read/write | ✅ |
-| **Disasm** | x86/x64 disassembler (iced-x86, feature: `iced`) | ✅ |
-| **Assembler** | iced-x86 encoder (feature: `iced`) | ✅ |
-| **Auto Assembler** | DSL parser (aobscan, alloc, label, define, registersymbol) | ✅ |
-| **Inject** | DLL injection, shellcode injection | ✅ |
-| **Pointer** | Multi-level pointer chain scanner | ✅ |
-| **Speedhack** | Time API manipulation | ✅ |
-| **Remote** | ceserver TCP protocol (JSON-over-TCP) | ✅ |
-| **Session** | Cross-process scan persistence (disk JSON) | ✅ |
-| **REPL** | Interactive shell with history (rustyline) | ✅ |
-| **Output** | JSON, Table, Raw formats | ✅ |
+| Category | Capabilities |
+|----------|-------------|
+| **Process** | List, attach by name/PID, module enumeration |
+| **Scan** | Exact value, unknown initial, increased/decreased/changed, AOB (with `??` wildcards), string (ASCII/UTF-16) |
+| **Scanner DLL** | In-process native-speed scanning via pipe (no ReadProcessMemory overhead) |
+| **Read/Write** | i8/u8/i16/u16/i32/u32/i64/u64/f32/f64/bytes/string/ptr |
+| **Freeze** | Background daemon that continuously writes a value |
+| **Pointer Scan** | Multi-level pointer chain discovery |
+| **Debugger** | Hardware breakpoints (DR0-DR3), register read/write, INT3, single-step |
+| **Disassembler** | x86/x64 via iced-x86 (opt-in with `--features iced`) |
+| **Assembler** | Encode instructions to bytes, write assembly to target |
+| **Auto Assembler** | DSL parser: `aobscan`, `alloc`, `label`, `define`, `registersymbol` |
+| **Code Patch** | NOP, JMP, asm-write |
+| **Trace** | Find what writes to an address |
+| **Inject** | DLL and shellcode injection |
+| **Speed Hack** | Time API manipulation |
+| **CT Table** | Add / list / freeze / save / load entries |
+| **Remote** | ceserver TCP protocol (JSON over TCP) |
+| **REPL** | Interactive shell with history |
+| **Output** | JSON, Table, Raw formatters |
+
+---
 
 ## Quick Start
 
@@ -29,120 +38,226 @@ Pure command-line memory modification tool — inspired by Cheat Engine, built i
 cargo build --features iced       # full build with disassembler
 cargo build                        # minimal build
 
-# List processes
-ce list
-ce list -n game                    # filter by name
-
-# Attach and scan (example: CE Tutorial Step 1)
-ce attach Tutorial-x86_64
-ce scan exact 100 -t i32           # first scan
-# ... click "Hit me" in tutorial ...
-ce scan next -m decreased          # filter decreased values
-# → narrows down to 1 address
-
-# Read / Write / Freeze
-ce read 0x1A2B3C4D -t i32
-ce write 0x1A2B3C4D 9999 -t i32
-ce freeze 0x1A2B3C4D 9999 -t i32 -b  # -b = background daemon
-
-# Unknown initial value scan (Step 2-3)
-ce scan unknown -t i32
-ce scan next -m decreased
-
-# AOB pattern scan
-ce scan aob "48 8B 05 ?? ?? ?? 00"
-
-# Scanner DLL injection (native speed)
-ce scanner                          # inject DLL into target
-ce scan exact 100 -t i32            # auto-uses pipe for native speed
-
-# Module list
-ce modules -n game
-
-# Hardware breakpoints
-ce breakpoint set 0x401000 -t execute
-ce breakpoint list
-ce breakpoint remove 0
-
-# Registers
-ce registers
-ce setreg RAX 0x1234
-
-# Disassembler (requires --features iced)
-ce disasm 0x401000 -n 20
-
-# Auto Assembler
-ce exec script.aa
-ce exec -e "[ENABLE]\naobscan(hook, 48 8B 05 ?? ?? ?? 00)\n[DISABLE]\n"
-
-# Speed hack
-ce speed 0.5    # half speed
-ce speed 2.0    # double speed
-
-# Remote ceserver
-ce connect 192.168.1.5:52736
-ce disconnect
-
 # Interactive REPL
 ce -i
 ```
+
+### Typical CE Workflow
+
+```bash
+# 1. Attach to target process
+ce attach Tutorial-x86_64
+
+# 2. First scan (exact value 100)
+ce scan exact 100 -t i32
+
+# 3. Change the value in the target, then filter
+ce scan next decreased
+
+# 4. Narrow down to a single address → modify it
+ce write 0x1A2B3C4D 9999 -t i32
+
+# 5. Freeze it
+ce freeze 0x1A2B3C4D 9999 -t i32 -b
+```
+
+---
+
+## Full Command Reference
+
+### Process
+
+```bash
+ce list                          # List all processes
+ce list -n game                  # Filter by name
+
+ce attach 1234                   # Attach by PID
+ce attach game.exe               # Attach by name
+
+ce info                          # Show attached process info
+ce modules                       # List loaded modules
+ce modules -n d3d                # Filter by module name
+```
+
+### Memory Scan
+
+```bash
+ce scan exact 100 -t i32                          # First scan (exact value)
+ce scan exact 100 -t i32 -r 0x400000..0x500000    # Scan within memory region
+ce scan unknown -t f32                             # Unknown initial value
+ce scan next decreased                             # Filter: decreased
+ce scan next increased                             # Filter: increased
+ce scan next unchanged                             # Filter: unchanged
+ce scan next exact -v 90 -t i32                   # Filter: exact new value
+ce scan aob "48 8B 05 ?? ?? ?? 00"                # AOB with wildcards
+ce scan string "PlayerOne"                         # ASCII string scan
+ce scan string "玩家" -u                           # UTF-16 string scan
+ce scan all 100                                    # Scan all numeric types
+```
+
+### Read / Write / Freeze
+
+```bash
+ce read 0x1A2B3C4D -t i32          # 4-byte signed int
+ce read 0x1A2B3C4D -t f64          # 8-byte double
+ce read 0x1A2B3C4D -t bytes -n 16  # 16 raw bytes
+ce read 0x1A2B3C4D -t string -n 32 # 32-byte string
+
+ce write 0x1A2B3C4D 9999 -t i32
+ce write 0x1A2B3C4D 3.14 -t f32
+
+ce freeze 0x1A2B3C4D 9999 -t i32        # Foreground freeze
+ce freeze 0x1A2B3C4D 9999 -t i32 -b     # Background daemon
+ce freeze 0x1A2B3C4D 9999 -t i32 -i 50  # 50ms interval
+```
+
+### Scanner DLL (Native Speed)
+
+```bash
+cargo build -p ce-scanner --release
+
+ce attach game.exe
+ce scanner                           # Inject DLL into target
+ce scan exact 100 -t i32             # Now scans via pipe (instant)
+```
+
+### Debugger
+
+```bash
+ce breakpoint set 0x401000 -t execute             # Execute breakpoint
+ce breakpoint set 0x1A0000 -t write -s 4          # Write watch (4 bytes)
+ce breakpoint list                                 # List active BPs
+ce breakpoint remove 0                             # Remove by ID
+
+ce int3 0x401000                    # Software breakpoint (INT3)
+ce restore                          # Restore all INT3
+ce step                             # Single-step
+ce registers                        # Read all registers
+ce set-reg RAX 0xDEADBEEF           # Set register value
+```
+
+### Code Patching (requires `--features iced`)
+
+```bash
+ce disasm 0x401000 -n 20            # Disassemble 20 instructions
+ce nop 0x401000 5                   # NOP 5 bytes
+ce jmp 0x401000 0x402000            # Write JMP instruction
+ce asm "mov eax, 1" "ret"           # Assemble to bytes
+ce asm-write 0x401000 "xor eax, eax; ret"
+```
+
+### Auto Assembler
+
+```bash
+ce exec hack.aa                     # Run .aa script file
+ce exec -e "[ENABLE]\naobscan(hook, 48 8B 05 ?? ?? ?? 00)\n[DISABLE]\n"
+```
+
+### Pointer Scan
+
+```bash
+ce pointer 0x1A2B3C4D               # Default: depth 3, max-offset 65536
+ce pointer 0x1A2B3C4D -d 5 -o 4096  # Depth 5, offset range ±4096
+```
+
+### Code Trace
+
+```bash
+ce trace 0x1A2B3C4D                  # Find what writes (timeout 30s)
+ce trace 0x1A2B3C4D -s 8 -t 10      # Watch 8 bytes, timeout 10s
+```
+
+### Injection
+
+```bash
+ce inject my_hack.dll                # DLL injection
+ce inject "48 31 C0 C3" -m shellcode # Shellcode injection
+```
+
+### CT Table
+
+```bash
+ce ct add "Health" 0x1A2B3C4D -t i32
+ce ct add "Gold" 0x2B3C4D5E -t i32
+ce ct list
+ce ct freeze 0                       # Freeze entry 0
+ce ct save table.ct                  # Save to file
+ce ct load table.ct                  # Load from file
+ce ct rm 0                           # Remove entry 0
+```
+
+### Speed Hack
+
+```bash
+ce speed 0.5     # Half speed
+ce speed 2.0     # Double speed
+ce speed 1.0     # Reset to normal
+```
+
+### Remote
+
+```bash
+ce connect 192.168.1.5:52736
+ce disconnect
+```
+
+### Output & Session
+
+```bash
+ce attach game -o json               # All output in JSON
+ce scan exact 100 -t i32 -o table    # Table format (default)
+ce reset                              # Reset scan session
+ce -i                                 # Interactive REPL mode
+```
+
+---
 
 ## Architecture
 
 ```
 ce.exe (CLI + REPL)
-  ├─ process    — open/attach/enumerate processes
-  ├─ memory     — ReadProcessMemory / WriteProcessMemory / Freeze
-  ├─ scan       — VirtualQueryEx + rayon parallel scan (fallback)
-  │   └─ scanner_client → ce_scanner.dll pipe (native speed, in-process)
-  ├─ autoasm    — AA DSL parser + executor
-  ├─ debugger   — hardware breakpoints (DR0-DR3) + register I/O
-  ├─ speedhack  — time API hook
-  ├─ disasm/asm — iced-x86 (feature: iced)
-  ├─ inject     — DLL/shellcode injection
-  ├─ pointer    — multi-level pointer chain scan
-  ├─ remote     — ceserver TCP (JSON protocol)
-  └─ output     — JSON/Table/Raw
+  ├─ process     — EnumProcesses / OpenProcess
+  ├─ memory      — ReadProcessMemory / WriteProcessMemory / Freeze daemon
+  ├─ scan        — VirtualQueryEx + rayon parallel scan
+  │   └─ scanner_client → ce_scanner.dll (in-process pipe, native speed)
+  ├─ autoasm     — Auto Assembler DSL parser + executor
+  ├─ debugger    — Hardware breakpoints (DR0-DR3) + Register I/O
+  ├─ speedhack   — Time API hook
+  ├─ disasm/asm  — iced-x86 (feature: iced)
+  ├─ inject      — DLL / shellcode injection
+  ├─ pointer     — Multi-level pointer chain scanner
+  ├─ remote      — ceserver TCP client (JSON protocol)
+  ├─ ctfile      — Cheat table persistence
+  ├─ trace       — Find what writes to an address
+  └─ output      — JSON / Table / Raw formatters
 ```
 
-## Build Options
-
-```bash
-cargo build                          # minimal features
-cargo build --features iced          # + disassembler / assembler
-cargo test --features iced --lib     # 89 unit tests
-cargo build --release                # optimized
-```
-
-## Scanner DLL
-
-For native-speed scanning (no ReadProcessMemory overhead):
-
-```bash
-cargo build -p ce-scanner --release
-copy target\release\ce_scanner.dll target\debug\ce_scanner.dll
-
-ce attach PID
-ce scanner                           # inject DLL into target
-ce scan exact 100 -t i32             # auto-uses pipe → instant scan
-```
+---
 
 ## File Structure
 
 ```
 src/
-  cli/          — app.rs, handler.rs, repl.rs
-  engine/       — process, memory, scan, autoasm, debugger,
-                  speedhack, inject, pointer, scanner_client,
-                  disasm, asm (iced feature)
-  remote/       — ceserver TCP client
-  output/       — JSON, Table, Raw formatters
+  cli/           — Argument parsing, command handling, REPL
+  engine/        — All engine modules (process, memory, scan, etc.)
+  remote/        — ceserver TCP client
+  output/        — Output formatters
 crates/
-  ce-scanner/   — injectable DLL for native-speed scanning
-test_target/    — test process (health/ammo/gold counters)
-tests/
-  integration_test.rs — 6 end-to-end CE workflow tests
+  ce-scanner/    — Injectable DLL for native-speed scanning
 ```
+
+---
+
+## Build
+
+```bash
+cargo build                          # Minimal features
+cargo build --features iced          # + Disassembler / Assembler / NOP / JMP
+cargo build --release                # Optimized
+cargo build -p ce-scanner --release  # Scanner DLL
+```
+
+---
 
 ## License
 

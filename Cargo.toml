@@ -1,0 +1,55 @@
+[workspace]
+members = ["crates/ce-scanner"]
+exclude = ["test_target"]
+resolver = "2"
+
+[package]
+name = "ce"
+version = "0.1.0"
+edition = "2021"
+description = "Cheat Engine CLI - Pure command-line memory modification tool"
+
+[features]
+default = []
+iced = ["dep:iced-x86"]
+
+[[bin]]
+name = "ce"
+path = "src/main.rs"
+
+[dependencies]
+windows = { version = "0.58", features = [
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_System_Pipes",
+    "Win32_System_IO",
+    "Win32_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Kernel",
+] }
+clap = { version = "4.5", features = ["derive"] }
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+comfy-table = "7.1"
+rustyline = "15.0"
+anyhow = "1.0"
+indicatif = "0.17"
+log = "0.4"
+env_logger = "0.11"
+iced-x86 = { version = "1", features = ["code_asm"], optional = true }
+
+[dev-dependencies]
+tempfile = "3.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

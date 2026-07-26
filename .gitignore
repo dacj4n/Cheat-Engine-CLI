@@ -1,0 +1,15 @@
+# Docs
+docs/
+
+# Rust build artifacts (recursive)
+**/target/
+
+# IDE
+.codebuddy/
+
+# Test infrastructure (not part of CLI product)
+test_target/
+tests/
+
+# Temp output
+*.ct

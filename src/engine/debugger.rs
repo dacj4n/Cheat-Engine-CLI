@@ -184,6 +184,57 @@ pub fn remove_breakpoint(id: usize) -> Result<()> {
     }
 }
 
+/// Check if any HW breakpoint has been hit (reads DR6 from main thread).
+/// Returns a list of (address, RIP) for each triggered breakpoint.
+/// Resets DR6 after reading so subsequent checks work.
+pub fn check_hit_and_reset() -> Result<Vec<(usize, u64)>> {
+    use windows::Win32::System::Diagnostics::Debug::{GetThreadContext, SetThreadContext, CONTEXT, CONTEXT_FLAGS};
+    use windows::Win32::System::Threading::{OpenThread, SuspendThread, ResumeThread,
+        THREAD_GET_CONTEXT, THREAD_SUSPEND_RESUME};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+
+    let pid = process::get_attached().map(|a| a.pid)
+        .or_else(process::load_session_pid)
+        .context("No process attached")?;
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
+        .context("CreateToolhelp32Snapshot failed")? };
+    let mut te32 = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+
+    let mut hits = Vec::new();
+    if unsafe { Thread32First(snapshot, &mut te32).is_ok() } {
+        loop {
+            if te32.th32OwnerProcessID == pid {
+                let tid = te32.th32ThreadID;
+                let h = unsafe { OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME, false, tid)
+                    .context("OpenThread failed")? };
+
+                unsafe { let _ = SuspendThread(h); }
+                let mut ctx = CONTEXT::default();
+                ctx.ContextFlags = CONTEXT_FLAGS(0x0010001F); // CONTEXT_ALL
+                if unsafe { GetThreadContext(h, &mut ctx).is_ok() } {
+                    let dr6 = ctx.Dr6;
+                    for slot in 0..4u32 {
+                        if (dr6 >> slot) & 1 == 1 {
+                            let dr = match slot { 0 => ctx.Dr0, 1 => ctx.Dr1, 2 => ctx.Dr2, 3 => ctx.Dr3, _ => 0 };
+                            hits.push((dr as usize, ctx.Rip));
+                        }
+                    }
+                    if dr6 & 0xF != 0 {
+                        ctx.Dr6 = 0;
+                        unsafe { let _ = SetThreadContext(h, &ctx); }
+                    }
+                }
+                unsafe { let _ = ResumeThread(h); }
+            }
+            if unsafe { Thread32Next(snapshot, &mut te32).is_err() } { break; }
+        }
+    }
+    Ok(hits)
+}
+
 // ─── Register Read/Write ───────────────────────────────────────────────────────
 
 pub fn read_registers() -> Result<()> {

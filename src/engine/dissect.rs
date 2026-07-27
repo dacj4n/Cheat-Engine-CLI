@@ -67,13 +67,23 @@ pub fn watch_structure(interval_ms: u64, count: Option<usize>) -> Result<()> {
     let def = def.context("No structure defined.")?;
 
     let max = count.unwrap_or(usize::MAX);
+    let mut first = true;
     for i in 0..max {
-        if i > 0 {
+        if !first {
             std::thread::sleep(std::time::Duration::from_millis(interval_ms));
-            // Move cursor up to overwrite previous table
-            print!("\x1B[{}A\x1B[J", def.fields.len() + 4);
+            // Clear previous output from bottom — safer than cursor math on resize
+            print!("\x1B[J");
         }
-        display_struct(def)?;
+        first = false;
+
+        // Re-read structure definition each iteration (it may be swapped)
+        let current = unsafe { STRUCT_DEF.as_ref() };
+        let current = current.unwrap_or(def);
+
+        if let Err(e) = display_struct(current) {
+            eprintln!("watch error: {e}");
+        }
+        if i == 0 { println!("(refresh every {}ms, Ctrl+C to stop)", interval_ms); }
     }
     Ok(())
 }

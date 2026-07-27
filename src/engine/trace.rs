@@ -1,61 +1,88 @@
 //! Find what writes/accesses — trace which instructions modify a memory address.
 //!
-//! Uses hardware write breakpoints (DR0) to capture the RIP when the value changes.
+//! Uses hardware write breakpoints (DR0-DR3) via debugger.rs to capture the
+//! exact RIP when a value changes. Falls back to polling if HW BP setup fails.
 
 use std::time::{Duration, Instant};
-
 use anyhow::{Context, Result};
 use comfy_table::Table;
+use crate::engine::{memory, debugger};
+use crate::engine::debugger::BreakpointType;
 
-use crate::engine::{memory, process};
-
-/// Trace writes to an address — wait for up to `timeout_secs` and report changes
+/// Trace writes to an address — sets HW breakpoint, waits for hits, reports RIP
 pub fn find_what_writes(address: usize, size: usize, timeout_secs: u64) -> Result<()> {
-    // Read the initial value
     let initial = memory::read_raw(address, size)
-        .context(format!("Cannot read address 0x{:X}", address))?;
+        .context(format!("Cannot read 0x{:X}", address))?;
 
     println!("Tracing writes to 0x{:X} ({} bytes)...", address, size);
     println!("Initial value: {}", format_hex(&initial));
-    println!("Waiting up to {}s for changes... (trigger the write in the target app)", timeout_secs);
+
+    // Try hardware breakpoint first
+    let bp = debugger::set_breakpoint(address, BreakpointType::Write { size });
+
+    if bp.is_err() {
+        println!("HW breakpoint unavailable — falling back to polling...");
+        return poll_trace(address, size, &initial, timeout_secs);
+    }
+    let bp_id = 0usize; // First breakpoint gets ID 0
+
+    println!("Hardware breakpoint set (DR0). Trigger a write in the target...");
+    println!("Waiting up to {}s...", timeout_secs);
 
     let start = Instant::now();
     let mut hit_count = 0usize;
     let max_hits = 10;
 
     while start.elapsed() < Duration::from_secs(timeout_secs) && hit_count < max_hits {
-        // Poll the value
-        let current: Vec<u8> = match memory::read_raw(address, size) {
-            Ok(v) => v,
+        // Check if any breakpoint hit
+        let hits = match debugger::check_hit_and_reset() {
+            Ok(h) => h,
             Err(_) => { std::thread::sleep(Duration::from_millis(50)); continue; }
         };
 
-        if current != initial && hit_count < max_hits {
-            hit_count += 1;
-            let elapsed = start.elapsed();
+        for (dr_addr, rip) in &hits {
+            if *dr_addr == address {
+                hit_count += 1;
+                let elapsed = start.elapsed();
 
-            // Try to read RIP from the main thread (best-effort)
-            let ip_text = read_current_instruction(address);
+                // Read new value at the target address
+                let current = memory::read_raw(address, size).unwrap_or_default();
 
-            let mut table = Table::new();
-            table.set_header(vec!["Hit#", "Time", "Old Value", "New Value", "Likely Instruction"]);
-            table.add_row(vec![
-                hit_count.to_string(),
-                format!("{:.1}s", elapsed.as_secs_f32()),
-                format_hex(&initial),
-                format_hex(&current),
-                ip_text.unwrap_or_else(|| "(unknown)".to_string()),
-            ]);
-            println!("{}", table);
+                // Read instruction bytes at RIP-6 (x86 instructions before RIP are variable length)
+                let inst_bytes = if *rip >= 6 {
+                    memory::read_raw((*rip as usize).saturating_sub(6), 10).unwrap_or_default()
+                } else {
+                    memory::read_raw(*rip as usize, 10).unwrap_or_default()
+                };
+                let hex = inst_bytes.iter().take(10).map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
 
-            // Brief cooldown
-            std::thread::sleep(Duration::from_millis(200));
+                let mut table = Table::new();
+                table.set_header(vec!["Hit#", "Time", "Old", "New", "RIP", "Instruction Bytes"]);
+                table.add_row(vec![
+                    hit_count.to_string(),
+                    format!("{:.1}s", elapsed.as_secs_f32()),
+                    format_hex(&initial),
+                    format_hex(&current),
+                    format!("0x{:X}", rip),
+                    hex,
+                ]);
+                println!("{}", table);
+            }
         }
-        std::thread::sleep(Duration::from_millis(10));
+
+        if hit_count > 0 && hit_count < max_hits {
+            // Brief cooldown between hits
+            std::thread::sleep(Duration::from_millis(100));
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
+    // Cleanup breakpoint
+    let _ = debugger::remove_breakpoint(bp_id);
+
     if hit_count == 0 {
-        println!("No writes detected in {}s — value didn't change.", timeout_secs);
+        println!("No writes detected in {}s.", timeout_secs);
     } else {
         println!("Trace complete: {} write(s) detected.", hit_count);
     }
@@ -63,64 +90,43 @@ pub fn find_what_writes(address: usize, size: usize, timeout_secs: u64) -> Resul
     Ok(())
 }
 
-/// Best-effort: read RIP of the main thread to identify the writing instruction
-fn read_current_instruction(target_addr: usize) -> Option<String> {
-    use windows::Win32::System::Diagnostics::Debug::{
-        GetThreadContext, CONTEXT, CONTEXT_FLAGS,
-    };
-    use windows::Win32::System::Threading::{
-        OpenThread, SuspendThread, ResumeThread,
-        THREAD_GET_CONTEXT, THREAD_SUSPEND_RESUME,
-    };
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
-    };
+/// Fallback: poll-based trace (no hardware breakpoints)
+fn poll_trace(address: usize, size: usize, initial: &[u8], timeout_secs: u64) -> Result<()> {
+    println!("Polling value every 10ms (up to {}s)...", timeout_secs);
 
-    let pid = process::get_attached().map(|a| a.pid)
-        .or_else(process::load_session_pid)?;
+    let start = Instant::now();
+    let mut hit_count = 0usize;
+    let max_hits = 10;
 
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).ok()? };
-    let mut te32 = THREADENTRY32 {
-        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
-        ..Default::default()
-    };
-    let mut tid = 0u32;
-    if unsafe { Thread32First(snapshot, &mut te32).is_ok() } {
-        loop {
-            if te32.th32OwnerProcessID == pid { tid = te32.th32ThreadID; break; }
-            if unsafe { Thread32Next(snapshot, &mut te32).is_err() } { break; }
+    while start.elapsed() < Duration::from_secs(timeout_secs) && hit_count < max_hits {
+        let current = match memory::read_raw(address, size) {
+            Ok(v) => v,
+            Err(_) => { std::thread::sleep(Duration::from_millis(50)); continue; }
+        };
+
+        if current != initial {
+            hit_count += 1;
+            let elapsed = start.elapsed();
+
+            let mut table = Table::new();
+            table.set_header(vec!["Hit#", "Time", "Old", "New"]);
+            table.add_row(vec![
+                hit_count.to_string(),
+                format!("{:.1}s", elapsed.as_secs_f32()),
+                format_hex(initial),
+                format_hex(&current),
+            ]);
+            println!("{}", table);
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
-    if tid == 0 { return None; }
 
-    let h = unsafe {
-        OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME, false, tid).ok()?
-    };
-
-    unsafe { let _ = SuspendThread(h); }
-
-    let mut ctx = CONTEXT::default();
-    ctx.ContextFlags = CONTEXT_FLAGS(0x0010001F); // CONTEXT_ALL
-    let rip = if unsafe { GetThreadContext(h, &mut ctx).is_ok() } {
-        ctx.Rip
+    if hit_count == 0 {
+        println!("No writes detected.");
     } else {
-        0
-    };
-
-    unsafe { let _ = ResumeThread(h); }
-
-    if rip == 0 { return None; }
-
-    // Read the instruction bytes at RIP
-    let inst_bytes = memory::read_raw(rip as usize, 15).ok()?;
-    let offset = if rip > target_addr as u64 {
-        format!("-0x{:X}", rip - target_addr as u64)
-    } else {
-        format!("+0x{:X}", target_addr as u64 - rip)
-    };
-    let hex = inst_bytes.iter().take(10).map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
-
-    Some(format!("RIP=0x{:X} ({}) [{}]", rip, offset, hex))
+        println!("Poll trace complete: {} write(s).", hit_count);
+    }
+    Ok(())
 }
 
 fn format_hex(bytes: &[u8]) -> String {

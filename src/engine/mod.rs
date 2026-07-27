@@ -1,6 +1,7 @@
 //! Engine: process, memory, scan, autoasm, debugger, dump, trace, speedhack...
 
 pub mod autoasm;
+pub mod compare;
 pub mod ctfile;
 pub mod debugger;
 pub mod dissect;

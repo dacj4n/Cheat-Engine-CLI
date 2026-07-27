@@ -274,6 +274,13 @@ pub enum Cmd {
         cmd: DissectCmd,
     },
 
+    /// Memory snapshot & diff — compare memory between two points
+    #[command(name = "compare")]
+    Compare {
+        #[command(subcommand)]
+        cmd: CompareCmd,
+    },
+
     /// Run an Auto Assembler script
     Exec {
         /// Path to AA script file, or inline script with -e
@@ -325,6 +332,37 @@ pub enum DissectCmd {
     /// Clear current structure
     #[command(name = "clear")]
     Clear,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CompareCmd {
+    /// Save a memory region snapshot to file
+    #[command(name = "save")]
+    Save {
+        /// Base address
+        base: String,
+        /// Size in bytes
+        size: String,
+        /// Multiple base..size pairs (e.g. 0x1000..0x80)
+        #[arg(long = "extra")]
+        extra: Vec<String>,
+        /// Output file path
+        path: String,
+    },
+    /// Diff a saved snapshot against live memory
+    #[command(name = "diff")]
+    Diff {
+        /// Snapshot file to compare against
+        path: String,
+    },
+    /// Diff two saved snapshots (no live process needed)
+    #[command(name = "diff-two")]
+    DiffTwo {
+        /// First snapshot file
+        first: String,
+        /// Second snapshot file
+        second: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]

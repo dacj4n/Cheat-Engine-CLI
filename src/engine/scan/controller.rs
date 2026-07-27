@@ -437,7 +437,6 @@ pub fn next_scan(
     );
 
     const PAGE_SIZE: usize = 4096;
-    let total_pages: usize;
 
     let new_results: Vec<ScanResult> = if use_batch {
         // Group addresses by 4KB page for batch ReadProcessMemory
@@ -449,8 +448,6 @@ pub fn next_scan(
                 i, prev.address, prev.vtype, prev.raw_bytes.clone()
             ));
         }
-        total_pages = page_groups.len();
-
         let batch_entries: Vec<_> = page_groups.into_iter().collect();
         batch_entries
             .par_chunks(64)
@@ -486,7 +483,6 @@ pub fn next_scan(
             .collect()
     } else {
         // Per-address read for float/binary/string types
-        total_pages = prev_results.len();
         let chunk_size = 4096usize.max(1);
         prev_results
             .par_chunks(chunk_size)

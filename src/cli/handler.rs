@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 
-use crate::cli::app::{Cli, Cmd, ScanCmd, BreakpointCmd, CtCmd, DissectCmd};
+use crate::cli::app::{Cli, Cmd, ScanCmd, BreakpointCmd, CtCmd, DissectCmd, CompareCmd};
 
 /// Entry point: parse CLI and dispatch
 pub fn run() -> Result<()> {
@@ -229,6 +229,30 @@ pub fn handle_cmd_internal(cmd: Cmd) -> Result<()> {
             DissectCmd::Load { path } => { crate::engine::dissect::load_structure(&path)?; }
             DissectCmd::Save { path } => { crate::engine::dissect::save_structure(&path)?; }
             DissectCmd::Clear => { crate::engine::dissect::clear_structure(); }
+        },
+        Cmd::Compare { cmd } => match cmd {
+            CompareCmd::Save { base, size, extra, path } => {
+                let mut bases = vec![];
+                let b = parse_address(&base)?;
+                let s = parse_address(&size)?;
+                bases.push((b, s));
+                for e in &extra {
+                    let (x, y) = e.split_once("..").ok_or_else(|| anyhow::anyhow!("Extra format: 0xBASE..0xSIZE"))?;
+                    bases.push((parse_address(x.trim())?, parse_address(y.trim())?));
+                }
+                crate::engine::compare::save_snapshot(&bases, &path)?;
+            }
+            CompareCmd::Diff { path } => {
+                let snap = crate::engine::compare::load_snapshot(&path)?;
+                let changes = crate::engine::compare::diff_snapshot(&snap)?;
+                crate::engine::compare::display_diff(&changes, 200);
+            }
+            CompareCmd::DiffTwo { first, second } => {
+                let s1 = crate::engine::compare::load_snapshot(&first)?;
+                let s2 = crate::engine::compare::load_snapshot(&second)?;
+                let changes = crate::engine::compare::diff_two_snapshots(&s1, &s2);
+                crate::engine::compare::display_diff(&changes, 200);
+            }
         },
         Cmd::Exec { file, inline } => {
             if let Some(script) = inline {

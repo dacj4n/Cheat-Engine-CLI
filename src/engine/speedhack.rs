@@ -1,22 +1,21 @@
-//! Speed hack — manipulates game speed by hooking time APIs.
+//! Speed hack — stub only; full implementation requires D3D hook DLL.
 
 use anyhow::Result;
 
 /// Set speed multiplier (0.5 = half, 2.0 = double, 1.0 = normal)
+///
+/// **WARNING: This is a stub.** It does NOT actually modify the target's time APIs.
+/// Full speedhack requires injecting a DLL that hooks QueryPerformanceCounter / GetTickCount.
 pub fn set_speed(multiplier: f64) -> Result<()> {
     if multiplier <= 0.0 {
         anyhow::bail!("Speed multiplier must be > 0");
     }
-    println!("Speed set to {}x", multiplier);
-    println!("Note: Full speedhack requires D3D/DirectInput hook DLL injection.");
+    eprintln!("⚠  speedhack is a stub — no time APIs are actually hooked.");
+    eprintln!("   Full implementation requires D3D/DirectInput hook DLL injection.");
+    eprintln!("   Requested multiplier: {}x (ignored).", multiplier);
     Ok(())
 }
-
-/// Reset speed to normal
-pub fn reset_speed() -> Result<()> {
-    println!("Speed reset to 1.0x");
-    Ok(())
-}
+pub fn reset_speed() -> Result<()> { set_speed(1.0) }
 
 #[cfg(test)]
 mod tests {

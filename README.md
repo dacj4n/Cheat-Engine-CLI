@@ -22,7 +22,7 @@
 | **Auto Assembler** | DSL parser: `aobscan`, `alloc`, `label`, `define`, `registersymbol` |
 | **Code Patch** | NOP, JMP, asm-write |
 | **Structure Dissect** | Define offsets from base → live-updating property table |
-| **Trace** | Find what writes to an address |
+| **Trace** | Find what writes — with hardware breakpoint support (DR0-DR3) |
 | **Inject** | DLL and shellcode injection |
 | **Speed Hack** | Time API manipulation |
 | **CT Table** | Add / list / freeze / save / load entries |
@@ -221,6 +221,15 @@ ce connect 192.168.1.5:52736
 ce disconnect
 ```
 
+### Memory Compare
+
+```bash
+ce compare save 0x1A0000 0x100 path.json          # Save region snapshot
+ce compare save 0x1A0000 0x80 --extra 0x200..0x40 path.json  # Multi-region
+ce compare diff path.json                           # Diff snapshot vs live memory
+ce compare diff-two snap1.json snap2.json           # Diff two saved snapshots
+```
+
 ### Output & Session
 
 ```bash
@@ -243,7 +252,8 @@ ce.exe (CLI + REPL)
   ├─ autoasm     — Auto Assembler DSL parser + executor
   ├─ debugger    — Hardware breakpoints (DR0-DR3) + Register I/O
   ├─ dissect     — Structure dissect (typed fields at base+offset)
-  ├─ speedhack   — Time API hook
+  ├─ compare     — Memory snapshot & diff (save / live-diff / two-snapshot)
+  ├─ speedhack   — Time API hook (stub)
   ├─ disasm/asm  — iced-x86 (feature: iced)
   ├─ inject      — DLL / shellcode injection
   ├─ pointer     — Multi-level pointer chain scanner + save/resume

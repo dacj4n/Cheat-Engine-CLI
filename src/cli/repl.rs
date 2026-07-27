@@ -187,33 +187,69 @@ fn print_help() {
     println!(
         r#"
 Available commands:
-  list [--name NAME]          List running processes
-  attach TARGET               Attach to process by PID or name
-  info                        Show attached process info
-  modules [-n NAME]            List loaded modules
-  read ADDRESS -t TYPE        Read value from memory
-  write ADDRESS VALUE -t TYPE Write value to memory
-  freeze ADDRESS VALUE -t TYPE Freeze a value
-  scan exact VALUE -t TYPE    First scan for exact value
-  scan next -m MODE           Next scan (filter results)
-  disasm ADDRESS -n COUNT     Disassemble instructions
-  exec FILE                   Run Auto Assembler script
-  status                      Show REPL status
-  reset                       Clear scan session
-  help                        Show this help
-  breakpoint set ADDR          Set hardware breakpoint
-  breakpoint list              List breakpoints
-  breakpoint remove ID         Remove breakpoint
-  registers                    Read CPU registers
-  setreg NAME VALUE            Set register (RAX/RBX/...)
-  speed 0.5|1.0|2.0            Speed hack
-  exec SCRIPT.aa               Run Auto Assembler
-  connect HOST:PORT            Connect remote ceserver
-  disconnect                   Disconnect remote
-  exit, quit, q               Exit REPL
+  ── Process ──
+  list [-n NAME]                List running processes
+  attach TARGET                 Attach to process by PID or name
+  info                          Show attached process info
+  modules [-n NAME]             List loaded modules
+  reset                         Clear scan session
 
-Addresses: decimal or 0x hex. Types: i8,u8,i16,u16,i32,u32,i64,u64,f32,f64,bytes,string,ptr
-Scan modes: exact,increased,decreased,changed,unchanged,bigger,smaller
+  ── Memory ──
+  read ADDR -t TYPE             Read value from memory
+  write ADDR VALUE -t TYPE      Write value to memory
+  freeze ADDR VALUE -t TYPE     Freeze a value
+
+  ── Scan ──
+  scan exact VALUE -t TYPE [-m MODULE] [-r BASE..END]
+  scan unknown -t TYPE
+  scan next -m MODE [-v VALUE] [-t TYPE]
+  scan aob PATTERN [-m MODULE]
+  scan string TEXT [-u]
+  scan all VALUE
+
+  ── Code ──
+  disasm ADDR -n COUNT          Disassemble
+  asm "instr1" "instr2"         Assemble to bytes
+  asm-write ADDR "instr; ..."   Write assembly to target
+  nop ADDR COUNT                NOP bytes
+  jmp ADDR TARGET               Write JMP instruction
+  exec FILE|-e INLINE           Run Auto Assembler script
+
+  ── Debug ──
+  breakpoint set ADDR -t TYPE -s SIZE   Set HW breakpoint
+  breakpoint list                       List breakpoints
+  breakpoint remove ID                  Remove breakpoint
+  int3 ADDR                             Software breakpoint
+  restore                               Restore all INT3
+  step                                  Single-step
+  registers                             Read CPU registers
+  set-reg NAME VALUE                    Set register (RAX/RBX/...)
+  trace ADDR [-s SIZE] [-t TIMEOUT]     Find what writes
+
+  ── Advanced ──
+  pointer ADDR [-d DEPTH] [-o OFFSET] [--save FILE] [--resume FILE]
+  dissect add NAME BASE OFFSET TYPE     Add structure field
+  dissect show                          Show structure
+  dissect watch [-i MS]                 Live watch
+  dissect save|load PATH
+  dissect clear
+  compare save BASE SIZE [--extra B..S] PATH   Snapshot memory
+  compare diff PATH                     Diff snapshot vs live
+  compare diff-two FIRST SECOND         Diff two snapshots
+  inject DLL|SHELLCODE [-m MODE]        Inject DLL/shellcode
+  scanner                               Inject scanner DLL
+  dump ADDR SIZE                        Hex dump
+
+  ── Other ──
+  ct add|list|freeze|save|load|rm       Cheat table operations
+  speed 0.5|1.0|2.0                     Speed hack (stub)
+  connect HOST:PORT                     Connect remote ceserver
+  disconnect                            Disconnect remote
+  status                                Show REPL status
+  exit, quit, q                         Exit REPL
+
+Types: i8,u8,i16,u16,i32,u32,i64,u64,f32,f64,bytes,string,ptr
+Scan modes: exact,bigger,smaller,between,increased,decreased,changed,unchanged,increased_by,decreased_by
 "#
     );
 }

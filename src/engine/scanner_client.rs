@@ -32,8 +32,9 @@ pub fn scanner_send(json: &str) -> Result<String> {
 
     let c_path = std::ffi::CString::new(&*pipe_path)?;
 
-    // Try connecting with retries
+    // Try connecting with retries (timeout after 5 seconds)
     let handle: HANDLE;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         unsafe {
             let h = CreateFileA(
@@ -49,11 +50,11 @@ pub fn scanner_send(json: &str) -> Result<String> {
                 Ok(fh) if !fh.is_invalid() => { handle = fh; break; }
                 _ => {
                     let err = windows::Win32::Foundation::GetLastError();
-                    if err.0 == 2 { // ERROR_FILE_NOT_FOUND
+                    if err.0 == 2 && std::time::Instant::now() < deadline {
                         std::thread::sleep(std::time::Duration::from_millis(100));
                         continue;
                     }
-                    anyhow::bail!("Failed to open pipe: error {}", err.0);
+                    anyhow::bail!("Failed to open pipe: error {} (timeout after 5s)", err.0);
                 }
             }
         }

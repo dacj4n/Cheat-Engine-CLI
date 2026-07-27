@@ -20,7 +20,7 @@
 | **Auto Assembler** | DSL 解析器：`aobscan`、`alloc`、`label`、`define`、`registersymbol` |
 | **代码补丁** | NOP、JMP、asm-write |
 | **结构体解析** | 定义基址+偏移 → 实时更新的属性表 |
-| **代码追踪** | 查找写入某地址的代码 |
+| **代码追踪** | 查找写入源 — 硬件断点优先 (DR0-DR3)，轮询兜底 |
 | **注入** | DLL 注入、Shellcode 注入 |
 | **变速** | 时间 API 操控 |
 | **CT 表** | 添加/列出/冻结/保存/加载条目 |
@@ -215,6 +215,15 @@ ce connect 192.168.1.5:52736
 ce disconnect
 ```
 
+### 内存快照对比
+
+```bash
+ce compare save 0x1A0000 0x100 path.json          # 保存区域快照
+ce compare save 0x1A0000 0x80 --extra 0x200..0x40 path.json  # 多区域
+ce compare diff path.json                           # 快照 vs 实时内存
+ce compare diff-two snap1.json snap2.json           # 两份快照对比
+```
+
 ### 输出与会话
 
 ```bash
@@ -235,7 +244,8 @@ ce.exe (CLI + REPL)
   ├─ autoasm     — Auto Assembler DSL 解析器 + 执行器
   ├─ debugger    — 硬件断点（DR0-DR3）+ 寄存器读写
   ├─ dissect     — 结构体解析（基址+偏移的实时属性表）
-  ├─ speedhack   — 时间 API Hook
+  ├─ compare     — 内存快照与对比 (save / live-diff / two-snapshot)
+  ├─ speedhack   — 时间 API Hook（占位桩）
   ├─ disasm/asm  — iced-x86（feature: iced）
   ├─ inject      — DLL / Shellcode 注入
   ├─ pointer     — 多级指针链扫描 + 保存/断点恢复

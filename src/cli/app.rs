@@ -257,6 +257,21 @@ pub enum Cmd {
         /// Maximum offset per level
         #[arg(short = 'o', long = "max-offset", default_value = "65536")]
         max_offset: u32,
+
+        /// Save results to file for later resumption
+        #[arg(long = "save")]
+        save: Option<String>,
+
+        /// Resume from a saved pointer scan file
+        #[arg(long = "resume")]
+        resume: Option<String>,
+    },
+
+    /// Structure dissect — define offsets from a base address
+    #[command(name = "dissect")]
+    Dissect {
+        #[command(subcommand)]
+        cmd: DissectCmd,
     },
 
     /// Run an Auto Assembler script
@@ -271,6 +286,48 @@ pub enum Cmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum DissectCmd {
+    /// Add a field at base+offset with type
+    #[command(name = "add")]
+    Add {
+        /// Field name
+        name: String,
+        /// Base address
+        base: String,
+        /// Byte offset from base
+        offset: String,
+        /// Value type (i32, f32, ptr, etc.)
+        #[arg(default_value = "i32")]
+        vtype: String,
+    },
+    /// Show structure with current values
+    #[command(name = "show")]
+    Show,
+    /// Watch structure live (update every N ms)
+    Watch {
+        /// Update interval in ms
+        #[arg(short = 'i', long = "interval", default_value = "500")]
+        interval: u64,
+        /// Stop after N updates
+        #[arg(short = 'c', long = "count")]
+        count: Option<usize>,
+    },
+    /// Load structure definition from JSON
+    #[command(name = "load")]
+    Load {
+        path: String,
+    },
+    /// Save structure definition to JSON
+    #[command(name = "save")]
+    Save {
+        path: String,
+    },
+    /// Clear current structure
+    #[command(name = "clear")]
+    Clear,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum ScanCmd {
     /// Array of Bytes pattern scan (supports ?? wildcards)
     Aob {
@@ -280,6 +337,10 @@ pub enum ScanCmd {
         /// Memory region
         #[arg(short = 'r', long = "region")]
         region: Option<String>,
+
+        /// Module name to restrict scan (e.g. game.dll)
+        #[arg(short = 'm', long = "module")]
+        module: Option<String>,
     },
 
     /// Unknown initial value scan (captures all addresses)
@@ -302,6 +363,10 @@ pub enum ScanCmd {
         /// Memory region (e.g. 0x400000..0x500000)
         #[arg(short = 'r', long = "region")]
         region: Option<String>,
+
+        /// Module name to restrict scan (e.g. game.dll)
+        #[arg(short = 'm', long = "module")]
+        module: Option<String>,
     },
 
     /// Next scan (filter previous results)

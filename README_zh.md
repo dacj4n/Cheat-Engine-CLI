@@ -9,16 +9,17 @@
 | 类别 | 能力 |
 |------|------|
 | **进程** | 枚举进程列表、按名称/PID附加、模块枚举 |
-| **扫描** | 精确值、未知初始值、增加/减少/变化/不变、AOB（支持 `??` 通配符）、字符串（ASCII/UTF-16） |
+| **扫描** | 精确值、未知初始值、**区间扫描**、增加/减少/变化/不变、**增加N/减少N**、AOB（支持 `??` 通配符）、字符串（ASCII/UTF-16） |
 | **注入式扫描** | 注入 DLL 到目标进程，通过管道实现原生速度扫描（无需 ReadProcessMemory） |
 | **读写** | i8/u8/i16/u16/i32/u32/i64/u64/f32/f64/bytes/string/ptr |
 | **冻结** | 后台守护线程持续写入固定值 |
-| **指针扫描** | 多级指针链自动搜索 |
+| **指针扫描** | 多级指针链自动搜索，支持 **保存/断点恢复** |
 | **调试器** | 硬件断点（DR0-DR3）、寄存器读写、INT3 软件断点、单步执行 |
 | **反汇编** | x86/x64 反汇编（iced-x86，需 `--features iced`） |
 | **汇编** | 指令编码为字节码、将汇编写入目标进程 |
 | **Auto Assembler** | DSL 解析器：`aobscan`、`alloc`、`label`、`define`、`registersymbol` |
 | **代码补丁** | NOP、JMP、asm-write |
+| **结构体解析** | 定义基址+偏移 → 实时更新的属性表 |
 | **代码追踪** | 查找写入某地址的代码 |
 | **注入** | DLL 注入、Shellcode 注入 |
 | **变速** | 时间 API 操控 |
@@ -78,12 +79,17 @@ ce modules -n d3d                # 按模块名过滤
 ```bash
 ce scan exact 100 -t i32                          # 首次扫描（精确值）
 ce scan exact 100 -t i32 -r 0x400000..0x500000    # 限定内存区域
+ce scan exact 100 -t i32 -m game.dll              # 按模块过滤
 ce scan unknown -t f32                             # 未知初始值
 ce scan next decreased                             # 过滤：减少的值
 ce scan next increased                             # 过滤：增加的值
 ce scan next unchanged                             # 过滤：未变化的值
+ce scan next between -v 80..100                   # 过滤：区间范围
 ce scan next exact -v 90 -t i32                   # 过滤：精确新值
+ce scan next increased_by -v 10                   # 过滤：增加了 N
+ce scan next decreased_by -v 50                   # 过滤：减少了 N
 ce scan aob "48 8B 05 ?? ?? ?? 00"                # AOB 通配符扫描
+ce scan aob "48 8B 05 ?? ?? ?? 00" -m game.dll    # AOB 按模块过滤
 ce scan string "PlayerOne"                         # ASCII 字符串扫描
 ce scan string "玩家" -u                           # UTF-16 字符串扫描
 ce scan all 100                                    # 扫描所有数值类型
@@ -152,6 +158,20 @@ ce exec -e "[ENABLE]\naobscan(hook, 48 8B 05 ?? ?? ?? 00)\n[DISABLE]\n"
 ```bash
 ce pointer 0x1A2B3C4D               # 默认：深度 3，偏移范围 ±65536
 ce pointer 0x1A2B3C4D -d 5 -o 4096  # 深度 5，偏移范围 ±4096
+ce pointer 0x1A2B3C4D --save chains.json    # 保存结果供后续恢复
+ce pointer 0x --resume chains.json -d 2      # 从保存的链条恢复继续扫描
+```
+
+### 结构体解析
+
+```bash
+ce dissect add hp 0x1A0000 0x04 i32        # 生命值在基址+0x04
+ce dissect add x 0x1A0000 0x08 f32          # X坐标在基址+0x08
+ce dissect show                              # 显示实时值表格
+ce dissect watch -i 500                      # 每500ms刷新实时表格
+ce dissect save hero.json                    # 保存结构体到JSON
+ce dissect load hero.json                    # 从JSON加载结构体
+ce dissect clear                             # 清空当前结构体
 ```
 
 ### 代码追踪
@@ -214,10 +234,11 @@ ce.exe (CLI + REPL)
   │   └─ scanner_client → ce_scanner.dll（进程内管道，原生速度）
   ├─ autoasm     — Auto Assembler DSL 解析器 + 执行器
   ├─ debugger    — 硬件断点（DR0-DR3）+ 寄存器读写
+  ├─ dissect     — 结构体解析（基址+偏移的实时属性表）
   ├─ speedhack   — 时间 API Hook
   ├─ disasm/asm  — iced-x86（feature: iced）
   ├─ inject      — DLL / Shellcode 注入
-  ├─ pointer     — 多级指针链扫描
+  ├─ pointer     — 多级指针链扫描 + 保存/断点恢复
   ├─ remote      — ceserver TCP 客户端（JSON 协议）
   ├─ ctfile      — CT 表持久化
   ├─ trace       — 查找写入某地址的代码

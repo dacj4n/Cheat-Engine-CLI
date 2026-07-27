@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 
-use crate::cli::app::{Cli, Cmd, ScanCmd, BreakpointCmd, CtCmd};
+use crate::cli::app::{Cli, Cmd, ScanCmd, BreakpointCmd, CtCmd, DissectCmd};
 
 /// Entry point: parse CLI and dispatch
 pub fn run() -> Result<()> {
@@ -114,15 +114,16 @@ pub fn handle_cmd_internal(cmd: Cmd) -> Result<()> {
             crate::engine::memory::freeze_memory(addr, &value, &vtype, interval_ms, bg)?;
         }
         Cmd::Scan { scan_cmd } => match scan_cmd {
-            ScanCmd::Exact { value, value_type, region } => {
+            ScanCmd::Exact { value, value_type, region, module } => {
                 let vtype = crate::engine::scan::types::ValueType::from_str(&value_type)?;
+                // Resolve module name to region
+                let resolved_region = resolve_region(region, module)?;
                 // Try scanner DLL first (native speed), fall back to ReadProcessMemory
                 if let Ok(results) = crate::engine::scanner_client::remote_scan_exact(&value, &vtype) {
                     let _ = crate::engine::scan::controller::save_scanner_results(&results);
                     crate::engine::scanner_client::display_remote_results(&results, &vtype, 1)?;
                 } else {
-                    let region = region.map(|r| parse_region(&r)).transpose()?;
-                    crate::engine::scan::controller::first_scan_exact(&value, &vtype, region)?;
+                    crate::engine::scan::controller::first_scan_exact(&value, &vtype, resolved_region)?;
                 }
             }
             ScanCmd::Unknown { value_type } => {
@@ -134,16 +135,16 @@ pub fn handle_cmd_internal(cmd: Cmd) -> Result<()> {
                     crate::engine::scan::controller::first_scan_unknown(&vtype)?;
                 }
             }
-            ScanCmd::Aob { pattern, region } => {
+            ScanCmd::Aob { pattern, region, module } => {
                 let aob = pattern.join("");
+                let resolved_region = resolve_region(region, module)?;
                 // Try scanner DLL first
                 if let Ok(results) = crate::engine::scanner_client::remote_scan_aob(&aob) {
                     let vtype = crate::engine::scan::types::ValueType::Bytes;
                     let _ = crate::engine::scan::controller::save_scanner_results(&results);
                     crate::engine::scanner_client::display_remote_results(&results, &vtype, 1)?;
                 } else {
-                    let region = region.map(|r| parse_region(&r)).transpose()?;
-                    crate::engine::scan::controller::aob_scan(&aob, region)?;
+                    crate::engine::scan::controller::aob_scan(&aob, resolved_region)?;
                 }
             }
             ScanCmd::ScanString { text, unicode } => {
@@ -206,10 +207,29 @@ pub fn handle_cmd_internal(cmd: Cmd) -> Result<()> {
                 _ => anyhow::bail!("Unknown injection mode: {}. Use 'dll' or 'shellcode'.", mode),
             }
         }
-        Cmd::Pointer { address, max_depth, max_offset } => {
-            let addr = parse_address(&address)?;
-            crate::engine::pointer::find_pointer_chains(addr, max_depth, max_offset, 200)?;
+        Cmd::Pointer { address, max_depth, max_offset, save, resume } => {
+            if let Some(path) = &resume {
+                let chains = crate::engine::pointer::load_chains(path)?;
+                crate::engine::pointer::resume_scan(&chains, max_depth, max_offset, 200)?;
+                if let Some(p) = &save { crate::engine::pointer::save_chains(&chains, p)?; }
+            } else {
+                let addr = parse_address(&address)?;
+                let chains = crate::engine::pointer::find_pointer_chains(addr, max_depth, max_offset, 200)?;
+                if let Some(p) = &save { crate::engine::pointer::save_chains(&chains, p)?; }
+            }
         }
+        Cmd::Dissect { cmd } => match cmd {
+            DissectCmd::Add { name, base, offset, vtype } => {
+                let base = parse_address(&base)?;
+                let offset = parse_address(&offset)?;
+                crate::engine::dissect::add_field(&name, base, offset, &vtype)?;
+            }
+            DissectCmd::Show => { crate::engine::dissect::show_structure()?; }
+            DissectCmd::Watch { interval, count } => { crate::engine::dissect::watch_structure(interval, count)?; }
+            DissectCmd::Load { path } => { crate::engine::dissect::load_structure(&path)?; }
+            DissectCmd::Save { path } => { crate::engine::dissect::save_structure(&path)?; }
+            DissectCmd::Clear => { crate::engine::dissect::clear_structure(); }
+        },
         Cmd::Exec { file, inline } => {
             if let Some(script) = inline {
                 crate::engine::autoasm::execute_script(&script)?;
@@ -285,6 +305,30 @@ fn parse_region(s: &str) -> Result<(usize, usize)> {
         anyhow::bail!("Invalid region format. Use START..END (e.g. 0x400000..0x500000)");
     }
     Ok((parse_address(parts[0])?, parse_address(parts[1])?))
+}
+
+/// Resolve a module name to its memory region (base..base+size).
+/// Returns None if no module specified; `-m` takes priority over `-r`.
+fn resolve_region(region: Option<String>, module: Option<String>) -> Result<Option<(usize, usize)>> {
+    if let Some(module_name) = &module {
+        let modules = crate::engine::process::list_modules_raw()?;
+        for (name, base, size) in &modules {
+            let fname = std::path::Path::new(name)
+                .file_name()
+                .map(|f| f.to_string_lossy().to_lowercase())
+                .unwrap_or_else(|| name.to_lowercase());
+            if fname.contains(&module_name.to_lowercase()) {
+                println!("Module '{}': base=0x{:X}, size=0x{:X}", name, base, size);
+                return Ok(Some((*base, base + size)));
+            }
+        }
+        anyhow::bail!(
+            "Module '{}' not found. Available modules: {}",
+            module_name,
+            modules.iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>().join(", ")
+        );
+    }
+    region.map(|r| parse_region(&r)).transpose()
 }
 
 fn parse_output_format(s: &str) -> crate::cli::OutputFormat {

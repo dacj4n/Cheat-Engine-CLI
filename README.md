@@ -11,16 +11,17 @@
 | Category | Capabilities |
 |----------|-------------|
 | **Process** | List, attach by name/PID, module enumeration |
-| **Scan** | Exact value, unknown initial, increased/decreased/changed, AOB (with `??` wildcards), string (ASCII/UTF-16) |
+| **Scan** | Exact, bigger, smaller, **between**, increased/decreased/changed/unchanged, **increased_by/decreased_by**, AOB (with `??` wildcards), string (ASCII/UTF-16) |
 | **Scanner DLL** | In-process native-speed scanning via pipe (no ReadProcessMemory overhead) |
 | **Read/Write** | i8/u8/i16/u16/i32/u32/i64/u64/f32/f64/bytes/string/ptr |
 | **Freeze** | Background daemon that continuously writes a value |
-| **Pointer Scan** | Multi-level pointer chain discovery |
+| **Pointer Scan** | Multi-level pointer chain discovery with **save/resume** |
 | **Debugger** | Hardware breakpoints (DR0-DR3), register read/write, INT3, single-step |
 | **Disassembler** | x86/x64 via iced-x86 (opt-in with `--features iced`) |
 | **Assembler** | Encode instructions to bytes, write assembly to target |
 | **Auto Assembler** | DSL parser: `aobscan`, `alloc`, `label`, `define`, `registersymbol` |
 | **Code Patch** | NOP, JMP, asm-write |
+| **Structure Dissect** | Define offsets from base → live-updating property table |
 | **Trace** | Find what writes to an address |
 | **Inject** | DLL and shellcode injection |
 | **Speed Hack** | Time API manipulation |
@@ -84,12 +85,17 @@ ce modules -n d3d                # Filter by module name
 ```bash
 ce scan exact 100 -t i32                          # First scan (exact value)
 ce scan exact 100 -t i32 -r 0x400000..0x500000    # Scan within memory region
+ce scan exact 100 -t i32 -m game.dll              # Scan within module
 ce scan unknown -t f32                             # Unknown initial value
 ce scan next decreased                             # Filter: decreased
 ce scan next increased                             # Filter: increased
 ce scan next unchanged                             # Filter: unchanged
+ce scan next between -v 80..100                   # Filter: value between range
 ce scan next exact -v 90 -t i32                   # Filter: exact new value
+ce scan next increased_by -v 10                   # Filter: increased by N
+ce scan next decreased_by -v 50                   # Filter: decreased by N
 ce scan aob "48 8B 05 ?? ?? ?? 00"                # AOB with wildcards
+ce scan aob "48 8B 05 ?? ?? ?? 00" -m game.dll    # AOB within module
 ce scan string "PlayerOne"                         # ASCII string scan
 ce scan string "玩家" -u                           # UTF-16 string scan
 ce scan all 100                                    # Scan all numeric types
@@ -158,6 +164,20 @@ ce exec -e "[ENABLE]\naobscan(hook, 48 8B 05 ?? ?? ?? 00)\n[DISABLE]\n"
 ```bash
 ce pointer 0x1A2B3C4D               # Default: depth 3, max-offset 65536
 ce pointer 0x1A2B3C4D -d 5 -o 4096  # Depth 5, offset range ±4096
+ce pointer 0x1A2B3C4D --save chains.json    # Save results for later
+ce pointer 0x --resume chains.json -d 2      # Resume from saved chains
+```
+
+### Structure Dissect
+
+```bash
+ce dissect add hp 0x1A0000 0x04 i32        # health at base+0x04
+ce dissect add x 0x1A0000 0x08 f32          # x position at base+0x08
+ce dissect show                              # Show table with live values
+ce dissect watch -i 500                      # Live table, refresh every 500ms
+ce dissect save hero.json                    # Save structure to JSON
+ce dissect load hero.json                    # Load structure from JSON
+ce dissect clear                             # Clear current structure
 ```
 
 ### Code Trace
@@ -222,10 +242,11 @@ ce.exe (CLI + REPL)
   │   └─ scanner_client → ce_scanner.dll (in-process pipe, native speed)
   ├─ autoasm     — Auto Assembler DSL parser + executor
   ├─ debugger    — Hardware breakpoints (DR0-DR3) + Register I/O
+  ├─ dissect     — Structure dissect (typed fields at base+offset)
   ├─ speedhack   — Time API hook
   ├─ disasm/asm  — iced-x86 (feature: iced)
   ├─ inject      — DLL / shellcode injection
-  ├─ pointer     — Multi-level pointer chain scanner
+  ├─ pointer     — Multi-level pointer chain scanner + save/resume
   ├─ remote      — ceserver TCP client (JSON protocol)
   ├─ ctfile      — Cheat table persistence
   ├─ trace       — Find what writes to an address

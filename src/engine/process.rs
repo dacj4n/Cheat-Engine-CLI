@@ -419,6 +419,47 @@ pub fn list_modules(name_filter: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Raw module enumeration — returns (name, base, size) for all modules
+pub fn list_modules_raw() -> Result<Vec<(String, usize, usize)>> {
+    use windows::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleFileNameExW, GetModuleInformation, MODULEINFO};
+
+    let h = get_handle()
+        .context("No process attached. Use 'attach PID' first.")?;
+
+    let mut modules = vec![0u8; 1024 * std::mem::size_of::<windows::Win32::Foundation::HMODULE>()];
+    let mut bytes_needed: u32 = 0;
+
+    unsafe {
+        EnumProcessModules(
+            h,
+            modules.as_mut_ptr() as *mut _,
+            modules.len() as u32,
+            &mut bytes_needed,
+        )
+        .context("EnumProcessModules failed")?;
+    }
+
+    let count = (bytes_needed as usize) / std::mem::size_of::<windows::Win32::Foundation::HMODULE>();
+    let hmodules: &[windows::Win32::Foundation::HMODULE] =
+        unsafe { std::slice::from_raw_parts(modules.as_ptr() as *const _, count) };
+
+    let mut result = Vec::with_capacity(count);
+    for &hm in hmodules.iter().take(500) {
+        let mut name_buf = [0u16; 260];
+        let len = unsafe { GetModuleFileNameExW(h, hm, &mut name_buf) };
+        if len == 0 { continue; }
+        let path = String::from_utf16_lossy(&name_buf[..len as usize]);
+        let base = hm.0 as usize;
+
+        let mut mi: MODULEINFO = unsafe { std::mem::zeroed() };
+        unsafe {
+            let _ = GetModuleInformation(h, hm, &mut mi, std::mem::size_of::<MODULEINFO>() as u32);
+        }
+        result.push((path, base, mi.SizeOfImage as usize));
+    }
+    Ok(result)
+}
+
 pub fn show_info() -> Result<()> {
     let attached = get_attached().context("No process attached. Use 'attach PID' first.")?;
 

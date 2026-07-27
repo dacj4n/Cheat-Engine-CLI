@@ -9,11 +9,76 @@ use comfy_table::Table;
 use crate::engine::process;
 
 /// A pointer chain result: one or more offsets leading to a target
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PointerChain {
     pub base_address: usize,
     pub offsets: Vec<u32>,
     pub target_address: usize,
+}
+
+/// Save pointer chains to a JSON file for later resumption
+pub fn save_chains(chains: &[PointerChain], path: &str) -> Result<()> {
+    let json = serde_json::to_string_pretty(chains)?;
+    std::fs::write(path, &json)?;
+    println!("Saved {} chains to {}", chains.len(), path);
+    Ok(())
+}
+
+/// Load pointer chains from a saved file
+pub fn load_chains(path: &str) -> Result<Vec<PointerChain>> {
+    let data = std::fs::read_to_string(path)?;
+    let chains: Vec<PointerChain> = serde_json::from_str(&data)?;
+    println!("Loaded {} chains from {}", chains.len(), path);
+    Ok(chains)
+}
+
+/// Resume a pointer scan: load existing chains and continue from a given depth
+pub fn resume_scan(
+    existing_chains: &[PointerChain],
+    additional_depth: usize,
+    max_offset: u32,
+    limit: usize,
+) -> Result<Vec<PointerChain>> {
+    let h = process::get_handle()
+        .context("No process attached. Use 'attach PID' first.")?;
+    let is_64bit = process::get_attached().map(|a| a.is_64bit).unwrap_or(true);
+
+    let mut chains = existing_chains.to_vec();
+
+    // Get all base addresses at the deepest level
+    let current_addrs: Vec<usize> = chains.iter().map(|c| c.base_address).collect();
+
+    let mut next_addrs = current_addrs.clone();
+    for depth in 1..=additional_depth {
+        if next_addrs.is_empty() || chains.len() >= limit { break; }
+        let mut new_next = Vec::new();
+        let mut new_chains = Vec::new();
+
+        for &addr in &next_addrs {
+            let pointers = scan_for_pointer_to(h, addr, max_offset as usize, is_64bit)?;
+            for &src_addr in &pointers {
+                let offset = (addr as u32).wrapping_sub(src_addr as u32);
+                for chain in &chains {
+                    if chain.base_address == addr {
+                        let mut nc = PointerChain {
+                            base_address: src_addr,
+                            offsets: vec![offset],
+                            target_address: chain.target_address,
+                        };
+                        nc.offsets.extend(&chain.offsets);
+                        new_chains.push(nc);
+                    }
+                }
+                new_next.push(src_addr);
+            }
+        }
+        chains.extend(new_chains);
+        next_addrs = new_next;
+        println!("Resume level {}: {} pointers, {} chains", depth, next_addrs.len(), chains.len());
+    }
+
+    display_pointer_chains(&chains, limit);
+    Ok(chains)
 }
 
 /// Find static pointer chains pointing to a target address

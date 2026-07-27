@@ -11,5 +11,8 @@ docs/
 test_target/
 tests/
 
+# Test output (temporary files)
+test_output/
+
 # Temp output
 *.ct

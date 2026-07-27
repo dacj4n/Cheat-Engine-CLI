@@ -43,39 +43,87 @@ pub fn compare_value(
 ) -> bool {
     match mode {
         ScanCompareMode::ExactValue => {
-            if let Some(target) = compare_target {
-                new_bytes == target
-            } else {
-                false
-            }
+            compare_target.map_or(false, |target| new_bytes == target)
         }
         ScanCompareMode::BiggerThan => {
-            if let Some(target) = compare_target {
-                compare_bytes(new_bytes, target) == std::cmp::Ordering::Greater
-            } else {
-                false
-            }
+            compare_target.map_or(false, |target| compare_bytes(new_bytes, target) == std::cmp::Ordering::Greater)
         }
         ScanCompareMode::SmallerThan => {
-            if let Some(target) = compare_target {
-                compare_bytes(new_bytes, target) == std::cmp::Ordering::Less
-            } else {
-                false
-            }
+            compare_target.map_or(false, |target| compare_bytes(new_bytes, target) == std::cmp::Ordering::Less)
+        }
+        ScanCompareMode::ValueBetween => {
+            compare_target.and_then(|target| {
+                // target is "min_bytes || max_bytes" concatenated (same size)
+                let half = target.len() / 2;
+                if half == 0 || target.len() != half * 2 { return None; }
+                let min = &target[..half];
+                let max = &target[half..];
+                Some(compare_bytes(new_bytes, min) != std::cmp::Ordering::Less
+                  && compare_bytes(new_bytes, max) == std::cmp::Ordering::Less)
+            }).unwrap_or(false)
         }
         ScanCompareMode::IncreasedValue => compare_bytes(new_bytes, old_bytes) == std::cmp::Ordering::Greater,
         ScanCompareMode::DecreasedValue => compare_bytes(new_bytes, old_bytes) == std::cmp::Ordering::Less,
         ScanCompareMode::ChangedValue => new_bytes != old_bytes,
         ScanCompareMode::UnchangedValue => new_bytes == old_bytes,
         ScanCompareMode::IncreasedValueBy => {
-            // Not implemented yet in Phase 1
-            false
+            // For float types, interpret bytes as f32/f64; for ints use i64
+            compare_target.map_or(false, |delta| {
+                match old_bytes.len() {
+                    4 => {
+                        let old_val = f32::from_le_bytes(old_bytes.try_into().unwrap()) as f64;
+                        let new_val = f32::from_le_bytes(new_bytes.try_into().unwrap()) as f64;
+                        let delta_val = f32::from_le_bytes(delta.try_into().unwrap()) as f64;
+                        (old_val + delta_val - new_val).abs() < 0.001
+                    }
+                    8 => {
+                        let old_val = f64::from_le_bytes(old_bytes.try_into().unwrap());
+                        let new_val = f64::from_le_bytes(new_bytes.try_into().unwrap());
+                        let delta_val = f64::from_le_bytes(delta.try_into().unwrap());
+                        (old_val + delta_val - new_val).abs() < 0.001
+                    }
+                    _ => {
+                        let old_val = bytes_to_u64(old_bytes) as i64;
+                        let delta_val = bytes_to_u64(delta) as i64;
+                        let new_val = bytes_to_u64(new_bytes) as i64;
+                        old_val + delta_val == new_val
+                    }
+                }
+            })
         }
         ScanCompareMode::DecreasedValueBy => {
-            // Not implemented yet in Phase 1
-            false
+            compare_target.map_or(false, |delta| {
+                match old_bytes.len() {
+                    4 => {
+                        let old_val = f32::from_le_bytes(old_bytes.try_into().unwrap()) as f64;
+                        let new_val = f32::from_le_bytes(new_bytes.try_into().unwrap()) as f64;
+                        let delta_val = f32::from_le_bytes(delta.try_into().unwrap()) as f64;
+                        (old_val - delta_val - new_val).abs() < 0.001
+                    }
+                    8 => {
+                        let old_val = f64::from_le_bytes(old_bytes.try_into().unwrap());
+                        let new_val = f64::from_le_bytes(new_bytes.try_into().unwrap());
+                        let delta_val = f64::from_le_bytes(delta.try_into().unwrap());
+                        (old_val - delta_val - new_val).abs() < 0.001
+                    }
+                    _ => {
+                        let old_val = bytes_to_u64(old_bytes) as i64;
+                        let delta_val = bytes_to_u64(delta) as i64;
+                        let new_val = bytes_to_u64(new_bytes) as i64;
+                        old_val - delta_val == new_val
+                    }
+                }
+            })
         }
     }
+}
+
+/// Convert byte slice to u64 (little-endian, up to 8 bytes)
+fn bytes_to_u64(bytes: &[u8]) -> u64 {
+    let mut buf = [0u8; 8];
+    let len = bytes.len().min(8);
+    buf[..len].copy_from_slice(&bytes[..len]);
+    u64::from_le_bytes(buf)
 }
 
 // ─── AOB (Array of Bytes) Pattern Scan ────────────────────────────────────────

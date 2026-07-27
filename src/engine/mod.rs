@@ -3,6 +3,7 @@
 pub mod autoasm;
 pub mod ctfile;
 pub mod debugger;
+pub mod dissect;
 pub mod dump;
 pub mod inject;
 pub mod memory;

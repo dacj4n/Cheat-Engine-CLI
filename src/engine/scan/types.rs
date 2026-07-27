@@ -107,6 +107,8 @@ pub enum ScanCompareMode {
     BiggerThan,
     /// Value < target
     SmallerThan,
+    /// Value between min..max (exclusive on max)
+    ValueBetween,
     /// Value increased since last scan
     IncreasedValue,
     /// Value decreased since last scan
@@ -128,12 +130,15 @@ impl ScanCompareMode {
             "exact" | "equal" | "eq" => Ok(ScanCompareMode::ExactValue),
             "bigger" | "greater" | "gt" | "largerthan" => Ok(ScanCompareMode::BiggerThan),
             "smaller" | "less" | "lt" => Ok(ScanCompareMode::SmallerThan),
+            "between" | "bw" => Ok(ScanCompareMode::ValueBetween),
             "increased" | "inc" => Ok(ScanCompareMode::IncreasedValue),
             "decreased" | "dec" => Ok(ScanCompareMode::DecreasedValue),
             "changed" | "diff" => Ok(ScanCompareMode::ChangedValue),
             "unchanged" | "same" | "unch" => Ok(ScanCompareMode::UnchangedValue),
+            "increased_by" | "incby" => Ok(ScanCompareMode::IncreasedValueBy),
+            "decreased_by" | "decby" => Ok(ScanCompareMode::DecreasedValueBy),
             _ => bail!(
-                "Unknown scan mode: '{}'. Supported: exact,bigger,smaller,increased,decreased,changed,unchanged",
+                "Unknown scan mode: '{}'. Supported: exact,bigger,smaller,between,increased,decreased,changed,unchanged,increased_by,decreased_by",
                 s
             ),
         }
@@ -146,6 +151,7 @@ impl ScanCompareMode {
             ScanCompareMode::ExactValue
                 | ScanCompareMode::BiggerThan
                 | ScanCompareMode::SmallerThan
+                | ScanCompareMode::ValueBetween
                 | ScanCompareMode::IncreasedValueBy
                 | ScanCompareMode::DecreasedValueBy
         )
@@ -158,6 +164,7 @@ impl std::fmt::Display for ScanCompareMode {
             ScanCompareMode::ExactValue => "exact",
             ScanCompareMode::BiggerThan => "bigger",
             ScanCompareMode::SmallerThan => "smaller",
+            ScanCompareMode::ValueBetween => "between",
             ScanCompareMode::IncreasedValue => "increased",
             ScanCompareMode::DecreasedValue => "decreased",
             ScanCompareMode::ChangedValue => "changed",

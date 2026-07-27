@@ -346,7 +346,29 @@ pub fn first_scan_exact(
     Ok(())
 }
 
-/// Run a next scan on existing results
+/// Parse a ValueBetween pair like "90..100" or "90 100"
+fn parse_between_pair(value: &str, vtype: &ValueType, is_64bit: bool) -> Result<Vec<u8>> {
+    let (min_str, max_str) = if let Some((a, b)) = value.split_once("..") {
+        (a.trim(), b.trim())
+    } else if let Some((a, b)) = value.split_once(' ') {
+        (a.trim(), b.trim())
+    } else {
+        bail!("ValueBetween requires two values like '90..100' or '90 100', got '{}'", value);
+    };
+    let min_bytes = parse_scan_value(min_str, vtype, is_64bit)?;
+    let max_bytes = parse_scan_value(max_str, vtype, is_64bit)?;
+    if min_bytes.len() != max_bytes.len() {
+        bail!("ValueBetween: min and max must have same type ({} vs {} bytes)", min_bytes.len(), max_bytes.len());
+    }
+    // Concatenate: [min_bytes][max_bytes]
+    let mut combined = min_bytes;
+    combined.extend(max_bytes);
+    Ok(combined)
+}
+
+/// Run a next scan on existing results.
+/// Uses page-aligned batch reads: groups addresses by 4KB page,
+/// reads the entire page once, then extracts individual values.
 pub fn next_scan(
     mode: ScanCompareMode,
     value: Option<&str>,
@@ -386,9 +408,17 @@ pub fn next_scan(
         .or_else(|| prev_results.first().map(|r| r.vtype))
         .unwrap_or(ValueType::I32);
 
-    let compare_value = value
-        .map(|v| parse_scan_value(v, &actual_vtype, is_64bit))
-        .transpose()?;
+    let value_size = actual_vtype.size(is_64bit).max(1);
+
+    // Parse comparison value, with special handling for ValueBetween
+    let compare_bytes: Option<Vec<u8>> = if let Some(val_str) = value {
+        Some(match mode {
+            ScanCompareMode::ValueBetween => parse_between_pair(val_str, &actual_vtype, is_64bit)?,
+            _ => parse_scan_value(val_str, &actual_vtype, is_64bit)?,
+        })
+    } else {
+        None
+    };
 
     let scan_num = SCAN_COUNT
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -399,30 +429,82 @@ pub fn next_scan(
         scan_num, mode, prev_count
     );
 
-    let chunk_size = 4096; // 4KB chunks
-    let new_results: Vec<ScanResult> = prev_results
-        .par_chunks(chunk_size.max(1))
-        .flat_map(|chunk| {
-            let mut local = Vec::new();
-            for prev in chunk {
-                let raw = crate::engine::memory::read_raw(
-                    prev.address,
-                    prev.vtype.size(is_64bit).max(1),
-                );
-                if let Ok(bytes) = raw {
-                    if worker::compare_value(
-                        &prev.raw_bytes,
-                        &bytes,
-                        mode,
-                        compare_value.as_deref(),
-                    ) {
-                        local.push(ScanResult::new(prev.address, bytes, prev.vtype));
+    // ── Batch read optimization: works only for integer types ──
+    // Float/binary types fall back to per-address reads
+    let use_batch = matches!(actual_vtype,
+        ValueType::I8 | ValueType::U8 | ValueType::I16 | ValueType::U16
+        | ValueType::I32 | ValueType::U32 | ValueType::I64 | ValueType::U64
+    );
+
+    const PAGE_SIZE: usize = 4096;
+    let total_pages: usize;
+
+    let new_results: Vec<ScanResult> = if use_batch {
+        // Group addresses by 4KB page for batch ReadProcessMemory
+        let mut page_groups: std::collections::HashMap<usize, Vec<(usize, usize, ValueType, Vec<u8>)>> =
+            std::collections::HashMap::new();
+        for (i, prev) in prev_results.iter().enumerate() {
+            let page = prev.address / PAGE_SIZE;
+            page_groups.entry(page).or_default().push((
+                i, prev.address, prev.vtype, prev.raw_bytes.clone()
+            ));
+        }
+        total_pages = page_groups.len();
+
+        let batch_entries: Vec<_> = page_groups.into_iter().collect();
+        batch_entries
+            .par_chunks(64)
+            .flat_map(|batch| {
+                let mut local = Vec::new();
+                for (page, entries) in batch {
+                    let page_base = page * PAGE_SIZE;
+                    let page_data = match crate::engine::memory::read_raw(page_base, PAGE_SIZE) {
+                        Ok(data) => data,
+                        Err(_) => {
+                            for (_idx, addr, vtype, old_bytes) in entries {
+                                if let Ok(bytes) = crate::engine::memory::read_raw(*addr, vtype.size(true).max(1)) {
+                                    if worker::compare_value(old_bytes, &bytes, mode, compare_bytes.as_deref()) {
+                                        local.push(ScanResult::new(*addr, bytes, *vtype));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    };
+                    for (_idx, addr, vtype, old_bytes) in entries {
+                        let offset = addr - page_base;
+                        let vs = vtype.size(true).max(1);
+                        if offset + vs > page_data.len() { continue; }
+                        let current_bytes = &page_data[offset..offset + vs];
+                        if worker::compare_value(old_bytes, current_bytes, mode, compare_bytes.as_deref()) {
+                            local.push(ScanResult::new(*addr, current_bytes.to_vec(), *vtype));
+                        }
                     }
                 }
-            }
-            local
-        })
-        .collect();
+                local
+            })
+            .collect()
+    } else {
+        // Per-address read for float/binary/string types
+        total_pages = prev_results.len();
+        let chunk_size = 4096usize.max(1);
+        prev_results
+            .par_chunks(chunk_size)
+            .flat_map(|chunk| {
+                let mut local = Vec::new();
+                for prev in chunk {
+                    if let Ok(bytes) = crate::engine::memory::read_raw(prev.address, prev.vtype.size(is_64bit).max(1)) {
+                        if worker::compare_value(&prev.raw_bytes, &bytes, mode, compare_bytes.as_deref()) {
+                            local.push(ScanResult::new(prev.address, bytes, prev.vtype));
+                        }
+                    }
+                }
+                local
+            })
+            .collect()
+    };
+
+    let new_count = new_results.len();
 
     // Store new results
     match SCAN_RESULTS.lock() {
@@ -435,7 +517,7 @@ pub fn next_scan(
 
     println!(
         "Found {} results (filtered from {})",
-        new_results.len(),
+        new_count,
         prev_count
     );
 

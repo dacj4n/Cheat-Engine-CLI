@@ -2,10 +2,8 @@
 
 use serde::Serialize;
 
-/// Print results as JSON
-pub fn print_json<T: Serialize>(results: &[T]) {
-    match serde_json::to_string_pretty(results) {
-        Ok(json) => println!("{}", json),
-        Err(e) => eprintln!("JSON serialization error: {}", e),
-    }
+/// Serialize one JSON value to stdout.
+pub fn print_json<T: Serialize + ?Sized>(value: &T) -> anyhow::Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
 }

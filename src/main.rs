@@ -3,17 +3,12 @@
 //! A pure command-line memory modification tool inspired by Cheat Engine.
 //!
 //! Usage:
-//!   ce list                    # List all processes
-//!   ce attach 1234             # Attach to PID 1234
-//!   ce read 0x7FFE0000 i32     # Read i32 from address
-//!   ce scan exact 42 i32       # First scan for exact value
-//!   ce --interactive           # Enter REPL mode
+//!   ce ps                              # List processes
+//!   ce --process 1234 status           # Inspect one target
+//!   ce --process 1234 read 0x7FFE0000 --type i32
+//!   ce repl 1234                       # Start a stateful session
 
-use anyhow::Result;
-
-fn main() -> Result<()> {
+fn main() {
     env_logger::init();
-
-    // Parse CLI or enter REPL
-    ce::cli::run()
+    std::process::exit(ce::cli::run());
 }

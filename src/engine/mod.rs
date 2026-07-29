@@ -1,22 +1,19 @@
-//! Engine: process, memory, scan, autoasm, debugger, dump, trace, speedhack...
+//! Core process-memory engine.
 
-pub mod autoasm;
-pub mod compare;
+pub mod backend;
+pub mod context;
+pub mod ct_adapter;
 pub mod ctfile;
-pub mod debugger;
-pub mod dissect;
 pub mod dump;
-pub mod inject;
 pub mod memory;
-pub mod pointer;
 pub mod process;
 pub mod scan;
-pub mod scanner_client;
-pub mod speedhack;
-pub mod trace;
+pub mod task;
+pub mod value;
 
-// asm: non-iced stub + iced CodeAssembler when feature is enabled
+pub use context::{Engine, Session, SessionId, SessionManager};
+pub use process::TargetIdentity;
+
+pub mod address;
 pub mod asm;
-
-#[cfg(feature = "iced")]
 pub mod disasm;

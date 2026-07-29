@@ -1,386 +1,1375 @@
-//! Command handler: routes parsed CLI commands to engine functions.
+//! Parse and dispatch CLI commands.
 
-use anyhow::{Context, Result};
-use clap::Parser;
+use anyhow::{bail, Context, Result};
+use clap::{CommandFactory, Parser};
+use serde::Serialize;
+use std::io::{self, Write};
+use std::str::FromStr;
 
-use crate::cli::app::{Cli, Cmd, ScanCmd, BreakpointCmd, CtCmd, DissectCmd, CompareCmd};
+use crate::cli::app::{Cli, Cmd, FreezeCmd, ScanCmd, TableCmd, TableSymbolCmd};
+use crate::engine::scan::types::{ScanCompareMode, ValueType};
+use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
+use crate::output::OutputFormat;
 
-/// Entry point: parse CLI and dispatch
-pub fn run() -> Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExecutionMode {
+    OneShot,
+    Repl,
+}
+
+pub fn run() -> i32 {
+    if let Err(error) = crate::interrupt::install() {
+        crate::output::print_error(OutputFormat::Table, "startup", 10, &format!("{error:#}"));
+        return 10;
+    }
     let cli = Cli::parse();
+    let diagnostic_output = if cli.output.eq_ignore_ascii_case("json") {
+        OutputFormat::Json
+    } else {
+        OutputFormat::Table
+    };
+    let command_name = cli.command.as_ref().map_or("help", command_name);
+    match execute(cli) {
+        Ok(()) => 0,
+        Err(error) => {
+            let code = classify_exit_code(&error);
+            crate::output::print_error(
+                diagnostic_output,
+                command_name,
+                code,
+                &format!("{error:#}"),
+            );
+            code
+        }
+    }
+}
 
-    // Check for interactive mode
-    if cli.interactive {
-        return crate::cli::repl::run_repl();
+fn execute(cli: Cli) -> Result<()> {
+    if let Some(state_dir) = &cli.state_dir {
+        crate::state::configure(state_dir);
+    }
+    let output = parse_output_format(&cli.output)?;
+    let engine = crate::engine::Engine::new();
+
+    let Some(command) = cli.command else {
+        Cli::command().print_help()?;
+        println!();
+        return Ok(());
+    };
+
+    if let Cmd::Repl { target } = command {
+        let target = target.or(cli.process);
+        if let Some(target) = target {
+            crate::engine::process::attach_process(&engine, &target)?;
+        }
+        if let Some(table) = cli.table {
+            crate::engine::ctfile::load(&engine, &table.to_string_lossy())?;
+        }
+        return crate::cli::repl::run_repl(&engine);
     }
 
-    // Dispatch one-shot command
-    let _output_format = parse_output_format(&cli.output);
-    match cli.command {
-        Some(cmd) => handle_cmd_internal(cmd),
-        None => {
-            // No subcommand, print help
-            Cli::parse_from(vec!["ce", "--help"]);
+    if let Some(target) = cli.process {
+        crate::engine::process::attach_process(&engine, &target)?;
+    }
+
+    if let Some(table) = cli.table {
+        crate::engine::ctfile::load(&engine, &table.to_string_lossy())?;
+    }
+
+    handle_cmd(&engine, command, output, ExecutionMode::OneShot)
+}
+
+fn command_name(command: &Cmd) -> &'static str {
+    match command {
+        Cmd::Ps { .. } => "process.list",
+        Cmd::Attach { .. } => "process.attach",
+        Cmd::Detach => "process.detach",
+        Cmd::Status => "process.status",
+        Cmd::Modules { .. } => "process.modules",
+        Cmd::Read { .. } => "memory.read",
+        Cmd::Write { .. } => "memory.write",
+        Cmd::Scan(_) => "scan",
+        Cmd::Freeze(_) => "freeze",
+        Cmd::Watch { .. } => "watch",
+        Cmd::Dump { .. } => "memory.dump",
+        Cmd::Disasm { .. } => "memory.disasm",
+        Cmd::Asm { .. } => "asm",
+        Cmd::Table(_) => "table",
+        Cmd::Repl { .. } => "repl",
+    }
+}
+
+fn classify_exit_code(error: &anyhow::Error) -> i32 {
+    let message = format!("{error:#}").to_ascii_lowercase();
+
+    if message.contains("cancelled by ctrl+c") {
+        return 130;
+    }
+
+    if [
+        "lock is poisoned",
+        "session id space exhausted",
+        "decoder returned an instruction outside",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+    {
+        return 10;
+    }
+    if ["partial memory", "was partial", "only completed partially"]
+        .iter()
+        .any(|needle| message.contains(needle))
+    {
+        return 7;
+    }
+    if [
+        "no process attached",
+        "no active target",
+        "no active target session",
+        "target process has exited",
+        "process identity",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+    {
+        return 3;
+    }
+    if [
+        "readprocessmemory",
+        "writeprocessmemory",
+        "openprocess",
+        "virtualprotect",
+        "access is denied",
+        "failed to open process",
+        "enumprocessmodules failed",
+        "getprocesstimes failed",
+        "iswow64process",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+    {
+        return 4;
+    }
+    if [
+        "not found",
+        "no process matching",
+        "unknown symbol or module",
+        "unknown symbol",
+        "no previous scan",
+        "index ",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+    {
+        return 5;
+    }
+    if [
+        "available only in the repl",
+        "cannot be started from inside the repl",
+        "does not belong to the attached process",
+        "unsupported scan session version",
+        "scan target mismatch",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+    {
+        return 6;
+    }
+    2
+}
+
+pub fn handle_cmd_internal(engine: &crate::engine::Engine, cmd: Cmd) -> Result<()> {
+    handle_cmd(engine, cmd, OutputFormat::Table, ExecutionMode::Repl)
+}
+
+fn handle_cmd(
+    engine: &crate::engine::Engine,
+    cmd: Cmd,
+    output: OutputFormat,
+    mode: ExecutionMode,
+) -> Result<()> {
+    match cmd {
+        Cmd::Ps { name } => {
+            let processes = crate::engine::process::list_processes(engine, name.as_deref())?;
+            render_process_list(output, &processes)?;
+        }
+        Cmd::Attach { target } => {
+            require_repl(
+                mode,
+                "attach",
+                "use --process TARGET for a one-shot command",
+            )?;
+            let info = crate::engine::process::attach_process(engine, &target)?;
+            render_process_info(output, &info)?;
+        }
+        Cmd::Detach => {
+            require_repl(
+                mode,
+                "detach",
+                "one-shot commands do not retain attachments",
+            )?;
+            let detached = crate::engine::process::detach_process(engine)?;
+            match detached {
+                Some(info) => crate::output::print_message(
+                    output,
+                    &format!("Detached from {} (PID {})", info.name, info.pid),
+                ),
+                None => crate::output::print_message(output, "No process is attached"),
+            }
+        }
+        Cmd::Status => {
+            let info = crate::engine::process::show_info(engine)?;
+            render_process_info(output, &info)?;
+        }
+        Cmd::Modules { name } => {
+            let modules = crate::engine::process::list_modules(engine, name.as_deref())?;
+            render_modules(output, &modules)?;
+        }
+        Cmd::Read {
+            address,
+            value_type,
+            count,
+        } => {
+            let address = resolve_address(engine, &address)?;
+            let value_type = ValueType::from_str(&value_type)?;
+            let result = crate::engine::memory::read_memory(engine, address, &value_type, count)?;
+            render_memory_read(output, &result)?;
+        }
+        Cmd::Write {
+            address,
+            value,
+            value_type,
+        } => {
+            let address = resolve_address(engine, &address)?;
+            let value_type = ValueType::from_str(&value_type)?;
+            let result = crate::engine::memory::write_memory(engine, address, &value, &value_type)?;
+            render_memory_write(output, &result)?;
+        }
+        Cmd::Scan(scan) => handle_scan(engine, scan, output)?,
+        Cmd::Freeze(freeze) => handle_freeze(engine, freeze, output, mode)?,
+        Cmd::Watch {
+            addresses,
+            value_type,
+            interval,
+            count,
+            size,
+        } => handle_watch(
+            engine,
+            addresses,
+            &value_type,
+            interval,
+            count,
+            size,
+            output,
+        )?,
+        Cmd::Dump { address, count } => {
+            let result =
+                crate::engine::dump::hex_dump(engine, resolve_address(engine, &address)?, count)?;
+            render_dump(output, &result)?;
+        }
+        Cmd::Disasm { address, count } => {
+            let instructions = crate::engine::disasm::disassemble(
+                engine,
+                resolve_address(engine, &address)?,
+                count,
+            )?;
+            render_disassembly(output, &instructions)?;
+        }
+        Cmd::Asm {
+            instructions,
+            bitness,
+            ip,
+        } => {
+            let result = crate::engine::asm::assemble_instructions(
+                &instructions,
+                bitness,
+                parse_u64_literal(&ip).context("Invalid assembly IP")?,
+            )?;
+            render_assembly(output, &result)?;
+        }
+        Cmd::Table(table) => handle_table(engine, table, output, mode)?,
+        Cmd::Repl { .. } => bail!("a REPL cannot be started from inside the REPL"),
+    }
+    Ok(())
+}
+
+fn handle_watch(
+    engine: &crate::engine::Engine,
+    addresses: Vec<String>,
+    value_type: &str,
+    interval_ms: u64,
+    snapshots: u64,
+    size: usize,
+    output: OutputFormat,
+) -> Result<()> {
+    let interrupt_generation = crate::interrupt::generation();
+    let session = engine
+        .active_session()?
+        .context("No process attached. Use --process TARGET or attach in the REPL")?;
+    let started = session.start_watch(WatchConfig {
+        addresses,
+        value_type: ValueType::from_str(value_type)?,
+        count: size,
+        interval_ms,
+        max_snapshots: snapshots,
+    })?;
+    let mut first = true;
+    for snapshot in started.snapshots {
+        render_watch_snapshot(output, &snapshot, first)?;
+        first = false;
+    }
+    let task = session.wait_task(started.task.id)?;
+    if task.state == TaskState::Stopped && crate::interrupt::requested_since(interrupt_generation) {
+        bail!("Watch cancelled by Ctrl+C");
+    }
+    if task.state == TaskState::Failed {
+        bail!(
+            "Watch task {} failed: {}",
+            task.id,
+            task.last_error
+                .as_deref()
+                .unwrap_or("unknown watch failure")
+        );
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct WatchJsonRecord<'a> {
+    schema_version: u32,
+    command: &'static str,
+    ok: bool,
+    data: &'a WatchSnapshot,
+}
+
+fn render_watch_snapshot(
+    output: OutputFormat,
+    snapshot: &WatchSnapshot,
+    first: bool,
+) -> Result<()> {
+    match output {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string(&WatchJsonRecord {
+                    schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
+                    command: "watch.snapshot",
+                    ok: snapshot.ok,
+                    data: snapshot,
+                })?
+            );
+        }
+        OutputFormat::Table => {
+            if first {
+                println!("Timestamp\tSeq\tExpression\tAddress\tType\tValue");
+            }
+            if let Some(error) = &snapshot.error {
+                println!(
+                    "{}\t{}\tERROR\t-\t-\t{}",
+                    snapshot.timestamp_unix_ms, snapshot.sequence, error
+                );
+            } else {
+                for value in &snapshot.values {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        snapshot.timestamp_unix_ms,
+                        snapshot.sequence,
+                        value.address_expression,
+                        value.address,
+                        value.value_type,
+                        value.value
+                    );
+                }
+            }
+        }
+        OutputFormat::Raw => {
+            if let Some(error) = &snapshot.error {
+                println!(
+                    "{}\t{}\tERROR\t{}",
+                    snapshot.timestamp_unix_ms, snapshot.sequence, error
+                );
+            } else {
+                for value in &snapshot.values {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        snapshot.timestamp_unix_ms, snapshot.sequence, value.address, value.value
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_freeze(
+    engine: &crate::engine::Engine,
+    command: FreezeCmd,
+    output: OutputFormat,
+    mode: ExecutionMode,
+) -> Result<()> {
+    let session = engine
+        .active_session()?
+        .context("No process attached. Use --process TARGET or attach in the REPL")?;
+    match command {
+        FreezeCmd::Start {
+            address,
+            value,
+            value_type,
+            interval,
+            ticks,
+            no_verify,
+        } => {
+            if mode == ExecutionMode::OneShot && ticks.is_none() {
+                bail!("one-shot freeze requires --ticks N; REPL freeze tasks run in the background")
+            }
+            let interrupt_generation = crate::interrupt::generation();
+            let task = session.start_freeze(FreezeConfig {
+                address,
+                value,
+                value_type: ValueType::from_str(&value_type)?,
+                interval_ms: interval,
+                verify: !no_verify,
+                max_ticks: ticks,
+            })?;
+            let task = if mode == ExecutionMode::OneShot {
+                session.wait_task(task.id)?
+            } else {
+                task
+            };
+            if mode == ExecutionMode::OneShot
+                && task.state == TaskState::Stopped
+                && crate::interrupt::requested_since(interrupt_generation)
+            {
+                bail!("Freeze cancelled by Ctrl+C");
+            }
+            render_tasks(output, "freeze.start", std::slice::from_ref(&task))?;
+        }
+        FreezeCmd::List => {
+            require_repl(
+                mode,
+                "freeze list",
+                "one-shot processes do not retain background tasks",
+            )?;
+            let tasks = session.list_tasks()?;
+            render_tasks(output, "freeze.list", &tasks)?;
+        }
+        FreezeCmd::Stop { id } => {
+            require_repl(
+                mode,
+                "freeze stop",
+                "one-shot processes do not retain background tasks",
+            )?;
+            let task = session.stop_task(id)?;
+            render_tasks(output, "freeze.stop", std::slice::from_ref(&task))?;
+        }
+    }
+    Ok(())
+}
+
+fn render_tasks(output: OutputFormat, command: &'static str, tasks: &[TaskInfo]) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result(command, tasks);
+    }
+    crate::output::print_results(
+        output,
+        tasks,
+        &[
+            "ID",
+            "Kind",
+            "Address",
+            "Type",
+            "Value",
+            "Interval",
+            "State",
+            "Last Error",
+        ],
+        |task| {
+            vec![
+                task.id.to_string(),
+                format!("{:?}", task.kind).to_ascii_lowercase(),
+                task.address.clone(),
+                task.value_type.clone(),
+                task.value.clone(),
+                format!("{} ms", task.interval_ms),
+                format!("{:?}", task.state).to_ascii_lowercase(),
+                task.last_error.clone().unwrap_or_default(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn handle_scan(
+    engine: &crate::engine::Engine,
+    command: ScanCmd,
+    output: OutputFormat,
+) -> Result<()> {
+    match command {
+        ScanCmd::Exact {
+            value,
+            value_type,
+            region,
+            module,
+        } => {
+            let value_type = ValueType::from_str(&value_type)?;
+            let region = resolve_region(engine, region, module)?;
+            let summary = crate::engine::scan::controller::first_scan_exact(
+                engine,
+                &value,
+                &value_type,
+                region,
+            )?;
+            render_scan_summary(output, &summary)?;
+        }
+        ScanCmd::Unknown { value_type } => {
+            let value_type = ValueType::from_str(&value_type)?;
+            let summary = crate::engine::scan::controller::first_scan_unknown(engine, &value_type)?;
+            render_scan_summary(output, &summary)?;
+        }
+        ScanCmd::Aob {
+            pattern,
+            region,
+            module,
+        } => {
+            let region = resolve_region(engine, region, module)?;
+            let summary =
+                crate::engine::scan::controller::aob_scan(engine, &pattern.join(" "), region)?;
+            render_scan_summary(output, &summary)?;
+        }
+        ScanCmd::String { text, encoding } => {
+            let summary =
+                crate::engine::scan::controller::scan_string(engine, &text, encoding == "utf16")?;
+            render_scan_summary(output, &summary)?;
+        }
+        ScanCmd::Next {
+            mode,
+            value,
+            value2,
+        } => {
+            let mode = ScanCompareMode::from_str(&mode)?;
+            let value = match (mode, value, value2) {
+                (ScanCompareMode::ValueBetween, Some(first), Some(second)) => {
+                    Some(format!("{first}..{second}"))
+                }
+                (ScanCompareMode::ValueBetween, _, _) => {
+                    bail!("scan next between requires VALUE and --value2 VALUE")
+                }
+                (_, _, Some(_)) => bail!("--value2 is only valid for between"),
+                (_, value, None) => value,
+            };
+            if mode.requires_value() && value.is_none() {
+                bail!("scan next {mode} requires a comparison value");
+            }
+            let summary =
+                crate::engine::scan::controller::next_scan(engine, mode, value.as_deref(), None)?;
+            render_scan_summary(output, &summary)?;
+        }
+        ScanCmd::Results { offset, limit } => render_scan_results(engine, output, offset, limit)?,
+        ScanCmd::Status => {
+            let manifest = crate::engine::scan::controller::get_scan_manifest(engine)?;
+            render_scan_status(output, &manifest)?;
+        }
+        ScanCmd::Undo => {
+            let summary = crate::engine::scan::controller::undo_scan(engine)?;
+            render_scan_summary(output, &summary)?;
+        }
+        ScanCmd::Reset => crate::engine::scan::controller::reset_session(engine)?,
+    }
+    Ok(())
+}
+
+fn handle_table(
+    engine: &crate::engine::Engine,
+    command: TableCmd,
+    output: OutputFormat,
+    mode: ExecutionMode,
+) -> Result<()> {
+    match command {
+        TableCmd::Add {
+            address,
+            value_type,
+            description,
+        } => {
+            let result = crate::engine::ctfile::add(engine, &address, &description, &value_type)?;
+            render_table_mutation(output, "table.add", &result)
+        }
+        TableCmd::List { live } => {
+            let table = crate::engine::ctfile::list(engine, live)?;
+            render_address_table(output, "table.list", &table)
+        }
+        TableCmd::Set { id, value } => {
+            let result = crate::engine::ctfile::set(engine, id, &value)?;
+            render_table_mutation(output, "table.set", &result)
+        }
+        TableCmd::Freeze {
+            id,
+            value,
+            interval,
+            ticks,
+            no_verify,
+        } => {
+            if mode == ExecutionMode::OneShot && ticks.is_none() {
+                bail!("one-shot table freeze requires --ticks N; REPL tasks run in the background")
+            }
+            let session = engine
+                .active_session()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?;
+            let config = crate::engine::ctfile::freeze_config(
+                engine,
+                id,
+                value.as_deref(),
+                interval,
+                !no_verify,
+                ticks,
+            )?;
+            let task = session.start_table_freeze(id, config)?;
+            let task = if mode == ExecutionMode::OneShot {
+                session.wait_table_freeze(id)?
+            } else {
+                task
+            };
+            render_tasks(output, "table.freeze", std::slice::from_ref(&task))
+        }
+        TableCmd::Unfreeze { id } => {
+            require_repl(
+                mode,
+                "table unfreeze",
+                "one-shot processes do not retain table freeze tasks",
+            )?;
+            let session = engine
+                .active_session()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?;
+            let task = session.stop_table_freeze(id)?;
+            render_tasks(output, "table.unfreeze", std::slice::from_ref(&task))
+        }
+        TableCmd::Remove { id } => {
+            let result = crate::engine::ctfile::remove(engine, id)?;
+            render_table_mutation(output, "table.remove", &result)
+        }
+        TableCmd::Save { path } => {
+            let result = crate::engine::ctfile::save(engine, &path)?;
+            render_table_file_result(output, &result)
+        }
+        TableCmd::Load { path } => {
+            let table = crate::engine::ctfile::load(engine, &path)?;
+            render_address_table(output, "table.load", &table)
+        }
+        TableCmd::ImportCt { path, strict } => {
+            let report = crate::engine::ct_adapter::import(engine, &path, strict)?;
+            render_ct_import(output, &report)
+        }
+        TableCmd::ExportCt { path, allow_lossy } => {
+            let report = crate::engine::ct_adapter::export(engine, &path, allow_lossy)?;
+            render_ct_export(output, &report)
+        }
+        TableCmd::Symbol { command } => {
+            let symbols = match command {
+                TableSymbolCmd::Set { name, address } => {
+                    vec![crate::engine::ctfile::set_symbol(engine, &name, &address)?]
+                }
+                TableSymbolCmd::List => crate::engine::ctfile::list_symbols(engine)?,
+                TableSymbolCmd::Remove { name } => {
+                    vec![crate::engine::ctfile::remove_symbol(engine, &name)?]
+                }
+            };
+            render_symbols(output, &symbols)
+        }
+    }
+}
+
+fn render_ct_import(
+    output: OutputFormat,
+    report: &crate::engine::ct_adapter::CtImportReport,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("table.import_ct", report);
+    }
+    println!(
+        "Imported {}/{} entries; unsupported: {}; warnings: {}",
+        report.imported_entries,
+        report.total_entries,
+        report.unsupported_entries.len(),
+        report.warnings.len()
+    );
+    for entry in &report.unsupported_entries {
+        println!("UNSUPPORTED\t{}\t{}", entry.description, entry.reason);
+    }
+    for warning in &report.warnings {
+        println!("WARNING\t{warning}");
+    }
+    Ok(())
+}
+
+fn render_ct_export(
+    output: OutputFormat,
+    report: &crate::engine::ct_adapter::CtExportReport,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("table.export_ct", report);
+    }
+    println!(
+        "Exported {} entries to {} ({})",
+        report.exported_entries,
+        report.path,
+        if report.lossless { "lossless" } else { "lossy" }
+    );
+    for warning in &report.warnings {
+        println!("WARNING\t{warning}");
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct DumpRow {
+    address: String,
+    bytes: String,
+    ascii: String,
+}
+
+fn render_dump(output: OutputFormat, result: &crate::engine::dump::DumpResult) -> Result<()> {
+    match output {
+        OutputFormat::Json => crate::output::print_command_result("memory.dump", result),
+        OutputFormat::Raw => {
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(&result.bytes)?;
+            stdout.flush()?;
+            Ok(())
+        }
+        OutputFormat::Table => {
+            let rows: Vec<_> = result
+                .bytes
+                .chunks(16)
+                .enumerate()
+                .map(|(index, bytes)| DumpRow {
+                    address: format!("0x{:X}", result.start_address + (index * 16) as u64),
+                    bytes: format_bytes(bytes),
+                    ascii: bytes
+                        .iter()
+                        .map(|byte| {
+                            if byte.is_ascii_graphic() || *byte == b' ' {
+                                char::from(*byte)
+                            } else {
+                                '.'
+                            }
+                        })
+                        .collect(),
+                })
+                .collect();
+            crate::output::print_results(output, &rows, &["Address", "Bytes", "ASCII"], |row| {
+                vec![row.address.clone(), row.bytes.clone(), row.ascii.clone()]
+            });
             Ok(())
         }
     }
 }
 
-/// Internal command handler — usable from both CLI and REPL
-pub fn handle_cmd_internal(cmd: Cmd) -> Result<()> {
-
-    match cmd {
-        Cmd::List { name } => {
-            crate::engine::process::list_processes(name.as_deref())?;
-        }
-        Cmd::Attach { target } => {
-            crate::engine::process::attach_process(&target)?;
-        }
-        Cmd::Info => {
-            crate::engine::process::show_info()?;
-        }
-        Cmd::InjectScanner => {
-            let pid = crate::engine::inject::inject_scanner()?;
-            println!("Scanner active! Pipe: \\\\.\\pipe\\ce-scanner-{}", pid);
-        }
-        Cmd::HexDump { address, count } => {
-            let addr = parse_address(&address)?;
-            crate::engine::dump::hex_dump(addr, count)?;
-        }
-        Cmd::AsmWrite { address, instructions } => {
-            let addr = parse_address(&address)?;
-            crate::engine::asm::write_code(addr, &instructions)?;
-        }
-        Cmd::NopCode { address, count } => {
-            let addr = parse_address(&address)?;
-            crate::engine::asm::nop_code(addr, count)?;
-        }
-        Cmd::JmpCode { from, to } => {
-            let a = parse_address(&from)?;
-            let b = parse_address(&to)?;
-            crate::engine::asm::write_jmp(a, b)?;
-        }
-        Cmd::FindWrites { address, size, timeout } => {
-            let addr = parse_address(&address)?;
-            crate::engine::trace::find_what_writes(addr, size, timeout)?;
-        }
-        Cmd::Reset => {
-            crate::engine::scan::controller::reset_session()?;
-        }
-        Cmd::Connect { target } => {
-            let (host, port) = parse_host_port(&target)?;
-            crate::remote::connect(&host, port)?;
-        }
-        Cmd::Disconnect => {
-            crate::remote::disconnect()?;
-        }
-        Cmd::Ct(ct_cmd) => match ct_cmd {
-            CtCmd::Add { description, address, value_type } => {
-                let addr = parse_address(&address)?;
-                crate::engine::ctfile::add(addr, &description, &value_type)?;
-            }
-            CtCmd::Rm { index } => {
-                crate::engine::ctfile::remove(index)?;
-            }
-            CtCmd::Freeze { index } => {
-                crate::engine::ctfile::freeze(index)?;
-            }
-            CtCmd::List => {
-                crate::engine::ctfile::list()?;
-            }
-            CtCmd::Save { path } => {
-                crate::engine::ctfile::save(&path)?;
-            }
-            CtCmd::Load { path } => {
-                crate::engine::ctfile::load(&path)?;
-            }
-        },
-        Cmd::Modules { name } => {
-            crate::engine::process::list_modules(name.as_deref())?;
-        }
-        Cmd::Read { address, value_type, count } => {
-            let addr = parse_address(&address)?;
-            let vtype = crate::engine::scan::types::ValueType::from_str(&value_type)?;
-            crate::engine::memory::read_memory(addr, &vtype, count)?;
-        }
-        Cmd::Write { address, value, value_type } => {
-            let addr = parse_address(&address)?;
-            let vtype = crate::engine::scan::types::ValueType::from_str(&value_type)?;
-            crate::engine::memory::write_memory(addr, &value, &vtype)?;
-        }
-        Cmd::Freeze { address, value, value_type, interval_ms, bg } => {
-            let addr = parse_address(&address)?;
-            let vtype = crate::engine::scan::types::ValueType::from_str(&value_type)?;
-            crate::engine::memory::freeze_memory(addr, &value, &vtype, interval_ms, bg)?;
-        }
-        Cmd::Scan { scan_cmd } => match scan_cmd {
-            ScanCmd::Exact { value, value_type, region, module } => {
-                let vtype = crate::engine::scan::types::ValueType::from_str(&value_type)?;
-                // Resolve module name to region
-                let resolved_region = resolve_region(region, module)?;
-                // Try scanner DLL first (native speed), fall back to ReadProcessMemory
-                if let Ok(results) = crate::engine::scanner_client::remote_scan_exact(&value, &vtype) {
-                    let _ = crate::engine::scan::controller::save_scanner_results(&results);
-                    crate::engine::scanner_client::display_remote_results(&results, &vtype, 1)?;
-                } else {
-                    crate::engine::scan::controller::first_scan_exact(&value, &vtype, resolved_region)?;
-                }
-            }
-            ScanCmd::Unknown { value_type } => {
-                let vtype = crate::engine::scan::types::ValueType::from_str(&value_type)?;
-                if let Ok(results) = crate::engine::scanner_client::remote_scan_unknown(&vtype) {
-                    let _ = crate::engine::scan::controller::save_scanner_results(&results);
-                    crate::engine::scanner_client::display_remote_results(&results, &vtype, 1)?;
-                } else {
-                    crate::engine::scan::controller::first_scan_unknown(&vtype)?;
-                }
-            }
-            ScanCmd::Aob { pattern, region, module } => {
-                let aob = pattern.join("");
-                let resolved_region = resolve_region(region, module)?;
-                // Try scanner DLL first
-                if let Ok(results) = crate::engine::scanner_client::remote_scan_aob(&aob) {
-                    let vtype = crate::engine::scan::types::ValueType::Bytes;
-                    let _ = crate::engine::scan::controller::save_scanner_results(&results);
-                    crate::engine::scanner_client::display_remote_results(&results, &vtype, 1)?;
-                } else {
-                    crate::engine::scan::controller::aob_scan(&aob, resolved_region)?;
-                }
-            }
-            ScanCmd::ScanString { text, unicode } => {
-                crate::engine::scan::controller::scan_string(&text, unicode)?;
-            }
-            ScanCmd::ScanAll { value } => {
-                crate::engine::scan::controller::scan_all_types(&value)?;
-            }
-            ScanCmd::Next { mode, value, value_type } => {
-                let mode_enum = crate::engine::scan::types::ScanCompareMode::from_str(&mode)?;
-                let vtype = value_type
-                    .map(|t| crate::engine::scan::types::ValueType::from_str(&t))
-                    .transpose()?
-                    .unwrap_or(crate::engine::scan::types::ValueType::I32);
-
-                // Try scanner DLL next_scan
-                let prev = crate::engine::scan::controller::get_scan_results();
-                if !prev.is_empty() {
-                    let mode_str = mode.to_lowercase();
-                    if let Ok(results) = crate::engine::scanner_client::remote_scan_next(&prev, &mode_str, &vtype) {
-                        let _ = crate::engine::scan::controller::save_scanner_results(&results);
-                        crate::engine::scanner_client::display_remote_results(&results, &vtype, 1)?;
-                        return Ok(());
-                    }
-                }
-                crate::engine::scan::controller::next_scan(mode_enum, value.as_deref(), Some(&vtype))?;
-            }
-        },
-        Cmd::Disasm { address, count } => {
-            let addr = parse_address(&address)?;
-            #[cfg(feature = "iced")]
-            {
-                crate::engine::disasm::disassemble(addr, count)?;
-            }
-            #[cfg(not(feature = "iced"))]
-            {
-                println!("[disasm] address: 0x{:X}, count: {} — build with: cargo build --features iced", addr, count);
-            }
-        }
-        Cmd::Asm { instructions } => {
-            #[cfg(feature = "iced")]
-            {
-                crate::engine::asm::assemble_instructions(&instructions)?;
-            }
-            #[cfg(not(feature = "iced"))]
-            {
-                println!("[asm] {:?} — build with: cargo build --features iced", instructions);
-            }
-        }
-        Cmd::Inject { mode, payload } => {
-            match mode.as_str() {
-                "dll" | "d" => {
-                    crate::engine::inject::inject_dll(&payload)?;
-                }
-                "shellcode" | "sc" | "code" => {
-                    // Parse hex bytes
-                    let code = hex_to_bytes(&payload)?;
-                    crate::engine::inject::inject_shellcode(&code)?;
-                }
-                _ => anyhow::bail!("Unknown injection mode: {}. Use 'dll' or 'shellcode'.", mode),
-            }
-        }
-        Cmd::Pointer { address, max_depth, max_offset, save, resume } => {
-            if let Some(path) = &resume {
-                let chains = crate::engine::pointer::load_chains(path)?;
-                crate::engine::pointer::resume_scan(&chains, max_depth, max_offset, 200)?;
-                if let Some(p) = &save { crate::engine::pointer::save_chains(&chains, p)?; }
-            } else {
-                let addr = parse_address(&address)?;
-                let chains = crate::engine::pointer::find_pointer_chains(addr, max_depth, max_offset, 200)?;
-                if let Some(p) = &save { crate::engine::pointer::save_chains(&chains, p)?; }
-            }
-        }
-        Cmd::Dissect { cmd } => match cmd {
-            DissectCmd::Add { name, base, offset, vtype } => {
-                let base = parse_address(&base)?;
-                let offset = parse_address(&offset)?;
-                crate::engine::dissect::add_field(&name, base, offset, &vtype)?;
-            }
-            DissectCmd::Show => { crate::engine::dissect::show_structure()?; }
-            DissectCmd::Watch { interval, count } => { crate::engine::dissect::watch_structure(interval, count)?; }
-            DissectCmd::Load { path } => { crate::engine::dissect::load_structure(&path)?; }
-            DissectCmd::Save { path } => { crate::engine::dissect::save_structure(&path)?; }
-            DissectCmd::Clear => { crate::engine::dissect::clear_structure(); }
-        },
-        Cmd::Compare { cmd } => match cmd {
-            CompareCmd::Save { base, size, extra, path } => {
-                let mut bases = vec![];
-                let b = parse_address(&base)?;
-                let s = parse_address(&size)?;
-                bases.push((b, s));
-                for e in &extra {
-                    let (x, y) = e.split_once("..").ok_or_else(|| anyhow::anyhow!("Extra format: 0xBASE..0xSIZE"))?;
-                    bases.push((parse_address(x.trim())?, parse_address(y.trim())?));
-                }
-                crate::engine::compare::save_snapshot(&bases, &path)?;
-            }
-            CompareCmd::Diff { path } => {
-                let snap = crate::engine::compare::load_snapshot(&path)?;
-                let changes = crate::engine::compare::diff_snapshot(&snap)?;
-                crate::engine::compare::display_diff(&changes, 200);
-            }
-            CompareCmd::DiffTwo { first, second } => {
-                let s1 = crate::engine::compare::load_snapshot(&first)?;
-                let s2 = crate::engine::compare::load_snapshot(&second)?;
-                let changes = crate::engine::compare::diff_two_snapshots(&s1, &s2);
-                crate::engine::compare::display_diff(&changes, 200);
-            }
-        },
-        Cmd::Exec { file, inline } => {
-            if let Some(script) = inline {
-                crate::engine::autoasm::execute_script(&script)?;
-            } else if let Some(path) = file {
-                let content = std::fs::read_to_string(&path)
-                    .context(format!("Failed to read script: {}", path))?;
-                crate::engine::autoasm::execute_script(&content)?;
-            } else {
-                anyhow::bail!("Use 'ce exec FILE' or 'ce exec -e \"SCRIPT\"'");
-            }
-        }
-        Cmd::SetInt3 { address } => {
-            let addr = parse_address(&address)?;
-            crate::engine::debugger::set_int3(addr)?;
-        }
-        Cmd::RestoreInt3 => {
-            crate::engine::debugger::restore_int3()?;
-        }
-        Cmd::StepInto => {
-            crate::engine::debugger::step_into()?;
-        }
-        Cmd::Breakpoint(bp_cmd) => match bp_cmd {
-            BreakpointCmd::Set { address, bptype, size } => {
-                let addr = parse_address(&address)?;
-                let bt = match bptype.as_str() {
-                    "execute" | "e" | "exec" => crate::engine::debugger::BreakpointType::Execute,
-                    "read" | "r" => crate::engine::debugger::BreakpointType::ReadWrite { size },
-                    "write" | "w" => crate::engine::debugger::BreakpointType::Write { size },
-                    _ => anyhow::bail!("Invalid breakpoint type: {}. Use execute/read/write.", bptype),
-                };
-                crate::engine::debugger::set_breakpoint(addr, bt)?;
-            }
-            BreakpointCmd::List => {
-                crate::engine::debugger::list_breakpoints()?;
-            }
-            BreakpointCmd::Remove { id } => {
-                crate::engine::debugger::remove_breakpoint(id)?;
-            }
-        },
-        Cmd::Registers => {
-            crate::engine::debugger::read_registers()?;
-        }
-        Cmd::SetReg { reg, value } => {
-            let val = parse_value_u64(&value)?;
-            crate::engine::debugger::set_register(&reg, val)?;
-        }
-        Cmd::Speed { multiplier } => {
-            crate::engine::speedhack::set_speed(multiplier)?;
-        }
+fn render_disassembly(
+    output: OutputFormat,
+    instructions: &[crate::engine::disasm::InstructionView],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("memory.disasm", instructions);
     }
-
+    crate::output::print_results(
+        output,
+        instructions,
+        &["Address", "Bytes", "Mnemonic", "Operands"],
+        |instruction| {
+            vec![
+                instruction.address.clone(),
+                format_bytes(&instruction.bytes),
+                instruction.mnemonic.clone(),
+                instruction.operands.clone(),
+            ]
+        },
+    );
     Ok(())
 }
 
-fn parse_host_port(s: &str) -> Result<(String, u16)> {
-    let parts: Vec<&str> = s.rsplitn(2, ':').collect();
-    if parts.len() == 2 {
-        let port: u16 = parts[0].parse().context("Invalid port")?;
-        Ok((parts[1].to_string(), port))
+#[derive(Serialize)]
+struct TableEntryView<'a> {
+    id: u64,
+    parent_id: Option<u64>,
+    kind: &'static str,
+    description: &'a str,
+    address: &'a str,
+    value_type: &'a str,
+    count: usize,
+    value: Option<&'a str>,
+}
+
+fn table_entry_view(entry: &crate::engine::ctfile::CtEntry) -> TableEntryView<'_> {
+    TableEntryView {
+        id: entry.id,
+        parent_id: entry.parent_id,
+        kind: if entry.group { "group" } else { "value" },
+        description: &entry.description,
+        address: &entry.address,
+        value_type: &entry.value_type,
+        count: entry.count,
+        value: entry.value.as_deref(),
+    }
+}
+
+fn render_address_table(
+    output: OutputFormat,
+    command: &'static str,
+    table: &crate::engine::ctfile::CtTable,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result(command, table);
+    }
+    let entries: Vec<_> = table.entries.iter().map(table_entry_view).collect();
+    crate::output::print_results(
+        output,
+        &entries,
+        &[
+            "ID",
+            "Parent",
+            "Kind",
+            "Description",
+            "Address",
+            "Type",
+            "Count",
+            "Value",
+        ],
+        |entry| {
+            vec![
+                entry.id.to_string(),
+                entry
+                    .parent_id
+                    .map_or_else(|| "-".into(), |id| id.to_string()),
+                entry.kind.to_string(),
+                entry.description.to_string(),
+                if entry.kind == "group" {
+                    "-"
+                } else {
+                    entry.address
+                }
+                .to_string(),
+                if entry.kind == "group" {
+                    "-"
+                } else {
+                    entry.value_type
+                }
+                .to_string(),
+                if entry.kind == "group" {
+                    "-".into()
+                } else {
+                    entry.count.to_string()
+                },
+                entry.value.unwrap_or("-").to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_table_mutation(
+    output: OutputFormat,
+    command: &'static str,
+    mutation: &crate::engine::ctfile::TableEntryMutation,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result(command, mutation);
+    }
+    let entry = table_entry_view(&mutation.entry);
+    crate::output::print_results(
+        output,
+        std::slice::from_ref(&entry),
+        &["ID", "Kind", "Description", "Address", "Type"],
+        |entry| {
+            vec![
+                entry.id.to_string(),
+                entry.kind.to_string(),
+                entry.description.to_string(),
+                entry.address.to_string(),
+                entry.value_type.to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_table_file_result(
+    output: OutputFormat,
+    result: &crate::engine::ctfile::TableFileResult,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("table.save", result);
+    }
+    crate::output::print_results(
+        output,
+        std::slice::from_ref(result),
+        &["Path", "Entries", "Symbols"],
+        |result| {
+            vec![
+                result.path.clone(),
+                result.entry_count.to_string(),
+                result.symbol_count.to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn format_bytes(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn render_assembly(
+    output: OutputFormat,
+    result: &crate::engine::asm::AssemblyResult,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("asm", result);
+    }
+    crate::output::print_results(
+        output,
+        &result.instructions,
+        &["Address", "Instruction", "Bytes"],
+        |instruction| {
+            vec![
+                instruction.address.clone(),
+                instruction.instruction.clone(),
+                format_bytes(&instruction.bytes),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn parse_u64_literal(value: &str) -> Result<u64> {
+    let value = value.trim();
+    if value.starts_with('-') {
+        bail!("Address cannot be negative");
+    }
+    if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).context("Invalid hexadecimal address")
     } else {
-        Ok((parts[0].to_string(), 52736))
+        value.parse::<u64>().context("Invalid decimal address")
     }
 }
 
-fn parse_address(s: &str) -> Result<usize> {
-    let s = s.trim().trim_start_matches("0x").trim_start_matches("0X");
-    Ok(usize::from_str_radix(s, 16)?)
-}
-
-fn parse_region(s: &str) -> Result<(usize, usize)> {
-    let parts: Vec<&str> = s.split("..").collect();
-    if parts.len() != 2 {
-        anyhow::bail!("Invalid region format. Use START..END (e.g. 0x400000..0x500000)");
+fn render_symbols(
+    output: OutputFormat,
+    symbols: &[crate::engine::ctfile::SymbolEntry],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("table.symbols", symbols);
     }
-    Ok((parse_address(parts[0])?, parse_address(parts[1])?))
+    crate::output::print_results(
+        output,
+        symbols,
+        &["Name", "Expression", "Address"],
+        |symbol| {
+            vec![
+                symbol.name.clone(),
+                symbol.expression.clone(),
+                symbol.resolved_address.clone(),
+            ]
+        },
+    );
+    Ok(())
 }
 
-/// Resolve a module name to its memory region (base..base+size).
-/// Returns None if no module specified; `-m` takes priority over `-r`.
-fn resolve_region(region: Option<String>, module: Option<String>) -> Result<Option<(usize, usize)>> {
-    if let Some(module_name) = &module {
-        let modules = crate::engine::process::list_modules_raw()?;
-        for (name, base, size) in &modules {
-            let fname = std::path::Path::new(name)
-                .file_name()
-                .map(|f| f.to_string_lossy().to_lowercase())
-                .unwrap_or_else(|| name.to_lowercase());
-            if fname.contains(&module_name.to_lowercase()) {
-                println!("Module '{}': base=0x{:X}, size=0x{:X}", name, base, size);
-                return Ok(Some((*base, base + size)));
+fn require_repl(mode: ExecutionMode, command: &str, hint: &str) -> Result<()> {
+    if mode == ExecutionMode::Repl {
+        Ok(())
+    } else {
+        bail!("'{command}' is available only in the REPL; {hint}")
+    }
+}
+
+fn resolve_address(engine: &crate::engine::Engine, value: &str) -> Result<usize> {
+    let expression = value
+        .parse::<crate::engine::address::AddressExpression>()
+        .context("Invalid address expression")?;
+    usize::try_from(expression.resolve(engine)?).context("Address exceeds host range")
+}
+
+fn parse_region(engine: &crate::engine::Engine, value: &str) -> Result<(usize, usize)> {
+    let (start, end) = value
+        .split_once("..")
+        .context("Invalid region; expected START..END")?;
+    let start = resolve_address(engine, start)?;
+    let end = resolve_address(engine, end)?;
+    if start >= end {
+        bail!("Invalid region: start must be less than end");
+    }
+    Ok((start, end))
+}
+
+fn resolve_region(
+    engine: &crate::engine::Engine,
+    region: Option<String>,
+    module: Option<String>,
+) -> Result<Option<(usize, usize)>> {
+    if let Some(module_name) = module {
+        let wanted = module_name.to_ascii_lowercase();
+        let matches: Vec<_> = crate::engine::process::list_modules_raw(engine)?
+            .into_iter()
+            .filter(|(path, _, _)| {
+                std::path::Path::new(path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&wanted))
+            })
+            .collect();
+        return match matches.as_slice() {
+            [(_, base, size)] => {
+                let end = base.checked_add(*size).context("Module range overflow")?;
+                Ok(Some((*base, end)))
             }
+            [] => bail!("Module '{module_name}' was not found"),
+            _ => bail!("Module name '{module_name}' is ambiguous"),
+        };
+    }
+    region
+        .as_deref()
+        .map(|region| parse_region(engine, region))
+        .transpose()
+}
+
+#[derive(Serialize)]
+struct ScanResultView {
+    address: String,
+    value: String,
+    value_type: String,
+}
+
+#[derive(Serialize)]
+struct ScanResultsPageView {
+    offset: u64,
+    limit: usize,
+    returned: usize,
+    total: u64,
+    has_more: bool,
+    next_offset: Option<u64>,
+    results: Vec<ScanResultView>,
+}
+
+fn render_scan_results(
+    engine: &crate::engine::Engine,
+    output: OutputFormat,
+    offset: usize,
+    limit: usize,
+) -> Result<()> {
+    let offset = offset as u64;
+    let page = crate::engine::scan::controller::get_scan_page(engine, offset, limit)?;
+    let target = crate::engine::process::get_attached(engine).context("No process attached")?;
+    let end = offset
+        .saturating_add(page.results.len() as u64)
+        .min(page.total);
+    let views: Vec<_> = page
+        .results
+        .iter()
+        .map(|result| ScanResultView {
+            address: format!("0x{:X}", result.address),
+            value: crate::engine::memory::format_value(
+                &result.raw_bytes,
+                &result.vtype,
+                target.is_64bit,
+            ),
+            value_type: result.vtype.to_string(),
+        })
+        .collect();
+
+    if output == OutputFormat::Json {
+        let has_more = end < page.total;
+        return crate::output::print_command_result(
+            "scan.results",
+            &ScanResultsPageView {
+                offset,
+                limit,
+                returned: views.len(),
+                total: page.total,
+                has_more,
+                next_offset: has_more.then_some(end),
+                results: views,
+            },
+        );
+    }
+    crate::output::print_results(output, &views, &["Address", "Value", "Type"], |result| {
+        vec![
+            result.address.clone(),
+            result.value.clone(),
+            result.value_type.clone(),
+        ]
+    });
+    if output == OutputFormat::Table {
+        if page.total == 0 {
+            println!("No scan results.");
+        } else {
+            println!("Showing results {}-{} of {}", offset + 1, end, page.total);
         }
-        anyhow::bail!(
-            "Module '{}' not found. Available modules: {}",
-            module_name,
-            modules.iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>().join(", ")
-        );
     }
-    region.map(|r| parse_region(&r)).transpose()
+    Ok(())
 }
 
-fn parse_output_format(s: &str) -> crate::cli::OutputFormat {
-    match s.to_lowercase().as_str() {
-        "json" => crate::cli::OutputFormat::Json,
-        "raw" => crate::cli::OutputFormat::Raw,
-        _ => crate::cli::OutputFormat::Table,
+#[derive(Serialize)]
+struct ScanStatusView {
+    scan_id: String,
+    generation: u64,
+    operation: String,
+    value_type: String,
+    match_count: u64,
+    complete: bool,
+    scanned_regions: usize,
+    skipped_regions: usize,
+    error_count: usize,
+    total_bytes: u64,
+    scanned_bytes: u64,
+    skipped_bytes: u64,
+    alignment: u32,
+}
+
+fn render_scan_summary(
+    output: OutputFormat,
+    summary: &crate::engine::scan::controller::ScanSummary,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("scan.summary", summary);
+    }
+    if output == OutputFormat::Raw {
+        println!("{}", summary.matches);
+        return Ok(());
+    }
+    crate::output::print_results(
+        output,
+        std::slice::from_ref(summary),
+        &[
+            "Generation",
+            "Operation",
+            "Previous",
+            "Matches",
+            "Complete",
+            "Skipped",
+            "Errors",
+        ],
+        |summary| {
+            vec![
+                summary.generation.to_string(),
+                summary.operation.clone(),
+                summary
+                    .previous_matches
+                    .map_or_else(|| "-".to_string(), |count| count.to_string()),
+                summary.matches.to_string(),
+                summary.metadata.complete.to_string(),
+                summary.metadata.skipped_regions.to_string(),
+                summary.metadata.error_count.to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_scan_status(
+    output: OutputFormat,
+    manifest: &crate::storage::scan_store::ScanManifest,
+) -> Result<()> {
+    let status = ScanStatusView {
+        scan_id: manifest.scan_id.clone(),
+        generation: manifest.generation,
+        operation: manifest.operation.clone(),
+        value_type: manifest.value_type.to_string(),
+        match_count: manifest.result_count,
+        complete: manifest.metadata.complete,
+        scanned_regions: manifest.metadata.scanned_regions,
+        skipped_regions: manifest.metadata.skipped_regions,
+        error_count: manifest.metadata.error_count,
+        total_bytes: manifest.metadata.total_bytes,
+        scanned_bytes: manifest.metadata.scanned_bytes,
+        skipped_bytes: manifest.metadata.skipped_bytes,
+        alignment: manifest.metadata.alignment,
+    };
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("scan.status", &status);
+    }
+    crate::output::print_results(
+        output,
+        std::slice::from_ref(&status),
+        &[
+            "Scan ID",
+            "Generation",
+            "Operation",
+            "Type",
+            "Matches",
+            "Complete",
+            "Scanned Regions",
+            "Skipped Regions",
+            "Errors",
+        ],
+        |status| {
+            vec![
+                status.scan_id.clone(),
+                status.generation.to_string(),
+                status.operation.clone(),
+                status.value_type.clone(),
+                status.match_count.to_string(),
+                status.complete.to_string(),
+                status.scanned_regions.to_string(),
+                status.skipped_regions.to_string(),
+                status.error_count.to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_process_list(
+    output: OutputFormat,
+    processes: &[crate::engine::process::ProcessInfo],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("process.list", processes);
+    }
+    crate::output::print_results(
+        output,
+        processes,
+        &["PID", "Name", "Arch", "Path"],
+        |process| {
+            vec![
+                process.pid.to_string(),
+                process.name.clone(),
+                architecture_name(process.is_64bit).to_string(),
+                process.path.clone(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_process_info(
+    output: OutputFormat,
+    info: &crate::engine::process::AttachedProcess,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("process.status", info);
+    }
+    crate::output::print_results(
+        output,
+        std::slice::from_ref(info),
+        &["PID", "Name", "Arch", "Pointer Size", "Path"],
+        |process| {
+            vec![
+                process.pid.to_string(),
+                process.name.clone(),
+                architecture_name(process.is_64bit).to_string(),
+                if process.is_64bit { "8" } else { "4" }.to_string(),
+                process.path.clone(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_modules(
+    output: OutputFormat,
+    modules: &[crate::engine::process::ModuleInfo],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("process.modules", modules);
+    }
+    crate::output::print_results(
+        output,
+        modules,
+        &["Name", "Base", "Size", "Path"],
+        |module| {
+            vec![
+                module.name.clone(),
+                module.base_address.clone(),
+                module.size.to_string(),
+                module.path.clone(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_memory_read(
+    output: OutputFormat,
+    result: &crate::engine::memory::MemoryReadResult,
+) -> Result<()> {
+    match output {
+        OutputFormat::Json => crate::output::print_command_result("memory.read", result),
+        OutputFormat::Table => {
+            crate::output::print_results(
+                output,
+                std::slice::from_ref(result),
+                &["Address", "Type", "Value", "Bytes"],
+                |result| {
+                    vec![
+                        result.address.clone(),
+                        result.value_type.clone(),
+                        result.value.clone(),
+                        result.bytes.clone(),
+                    ]
+                },
+            );
+            Ok(())
+        }
+        OutputFormat::Raw => {
+            println!("{}", result.value);
+            Ok(())
+        }
     }
 }
 
-fn parse_value_u64(s: &str) -> Result<u64> {
-    let s = s.trim().trim_start_matches("0x").trim_start_matches("0X");
-    u64::from_str_radix(s, 16)
-        .or_else(|_| s.parse::<u64>())
-        .context("Invalid number")
+fn render_memory_write(
+    output: OutputFormat,
+    result: &crate::engine::memory::MemoryWriteResult,
+) -> Result<()> {
+    match output {
+        OutputFormat::Json => crate::output::print_command_result("memory.write", result),
+        OutputFormat::Table => {
+            crate::output::print_results(
+                output,
+                std::slice::from_ref(result),
+                &["Address", "Type", "Value", "Bytes", "Written"],
+                |result| {
+                    vec![
+                        result.address.clone(),
+                        result.value_type.clone(),
+                        result.value.clone(),
+                        result.bytes.clone(),
+                        result.bytes_written.to_string(),
+                    ]
+                },
+            );
+            Ok(())
+        }
+        OutputFormat::Raw => {
+            println!("{}", result.bytes);
+            Ok(())
+        }
+    }
 }
 
-fn hex_to_bytes(hex: &str) -> Result<Vec<u8>> {
-    let hex = hex.replace(" ", "").replace(",", "");
-    if hex.len() % 2 != 0 {
-        anyhow::bail!("Hex string must have even number of hex digits");
+fn architecture_name(is_64bit: bool) -> &'static str {
+    if is_64bit {
+        "x64"
+    } else {
+        "x86"
     }
-    let mut bytes = Vec::with_capacity(hex.len() / 2);
-    for i in 0..hex.len() / 2 {
-        bytes.push(
-            u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
-                .context(format!("Invalid hex byte at position {}", i * 2))?,
-        );
+}
+
+fn parse_output_format(value: &str) -> Result<OutputFormat> {
+    value.parse().map_err(anyhow::Error::msg)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn result_limits_are_bounded() {
+        assert_eq!(crate::cli::app::parse_result_limit("20").unwrap(), 20);
+        assert!(crate::cli::app::parse_result_limit("0").is_err());
     }
-    Ok(bytes)
 }

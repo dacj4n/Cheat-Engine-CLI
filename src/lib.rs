@@ -2,6 +2,8 @@
 
 pub mod cli;
 pub mod engine;
-pub mod kernel;
+pub(crate) mod interrupt;
 pub mod output;
-pub mod remote;
+pub mod platform;
+pub mod state;
+pub mod storage;

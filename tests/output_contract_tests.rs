@@ -1,0 +1,509 @@
+//! End-to-end tests for the stable machine-output envelope.
+
+mod support;
+
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+
+use support::{configure_test_state, test_target_exe, unique_output_path, ManagedChild};
+
+fn start_memory_target() -> (ManagedChild, u32, String) {
+    configure_test_state();
+    let info_path = unique_output_path("output_contract_target", "txt");
+    let mut command = Command::new(test_target_exe("ce-target"));
+    command.arg(&info_path).stdout(std::process::Stdio::null());
+    let child = ManagedChild::spawn_with_cleanup(&mut command, [info_path.clone()])
+        .expect("failed to start ce-target.exe");
+    let pid = child.id();
+
+    for _ in 0..30 {
+        thread::sleep(Duration::from_millis(100));
+        if let Ok(content) = std::fs::read_to_string(&info_path) {
+            let mut lines = content.lines();
+            if lines.next().and_then(|line| line.parse::<u32>().ok()) != Some(pid) {
+                continue;
+            }
+            if let Some(address) = lines
+                .nth(1)
+                .and_then(|line| line.split(',').next())
+                .map(str::to_string)
+            {
+                return (child, pid, address);
+            }
+        }
+    }
+    panic!("ce-target.exe did not publish its memory addresses");
+}
+
+#[test]
+fn process_list_json_is_one_parseable_command_result() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "ps", "--name", "ce-output-no-match"])
+        .output()
+        .expect("failed to execute ce");
+
+    assert!(
+        output.status.success(),
+        "ce failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("stdout must contain exactly one JSON value");
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["command"], "process.list");
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["warnings"], serde_json::json!([]));
+    assert!(json["data"].is_array());
+}
+
+#[test]
+fn invalid_output_format_is_rejected() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "xml", "ps"])
+        .output()
+        .expect("failed to execute ce");
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid output format"));
+}
+
+#[test]
+fn default_help_contains_only_the_supported_command_surface() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .arg("--help")
+        .output()
+        .expect("failed to execute ce --help");
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    for command in [
+        "ps", "attach", "detach", "status", "modules", "read", "write", "scan", "dump", "disasm",
+        "freeze", "watch", "asm", "table", "repl",
+    ] {
+        assert!(help.contains(command), "help is missing {command}");
+    }
+    for removed in [
+        "  speed ",
+        "  inject ",
+        "  scanner ",
+        "  breakpoint ",
+        "  pointer ",
+        "  dissect ",
+        "  compare ",
+        "  connect ",
+        "experimental",
+    ] {
+        assert!(!help.contains(removed), "help still contains {removed}");
+    }
+}
+
+#[test]
+fn memory_read_write_honor_json_and_raw_output_contracts() {
+    let (_target, pid, address) = start_memory_target();
+    let pid = pid.to_string();
+
+    let read = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "json",
+            "read",
+            &address,
+            "--type",
+            "i32",
+        ])
+        .output()
+        .expect("failed to execute JSON memory read");
+    assert!(
+        read.status.success(),
+        "read failed: {}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let read_json: serde_json::Value =
+        serde_json::from_slice(&read.stdout).expect("read stdout must be one JSON value");
+    assert_eq!(read_json["schema_version"], 1);
+    assert_eq!(read_json["command"], "memory.read");
+    assert_eq!(read_json["data"]["pid"], pid.parse::<u32>().unwrap());
+    assert_eq!(read_json["data"]["address"], address);
+    assert_eq!(read_json["data"]["value_type"], "i32");
+    assert_eq!(read_json["data"]["bytes_read"], 4);
+
+    let write = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "json",
+            "write",
+            &address,
+            "777",
+            "--type",
+            "i32",
+        ])
+        .output()
+        .expect("failed to execute JSON memory write");
+    assert!(
+        write.status.success(),
+        "write failed: {}",
+        String::from_utf8_lossy(&write.stderr)
+    );
+    let write_json: serde_json::Value =
+        serde_json::from_slice(&write.stdout).expect("write stdout must be one JSON value");
+    assert_eq!(write_json["command"], "memory.write");
+    assert_eq!(write_json["data"]["value"], "777");
+    assert_eq!(write_json["data"]["bytes"], "09 03 00 00");
+    assert_eq!(write_json["data"]["bytes_written"], 4);
+
+    let raw = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "raw",
+            "read",
+            &address,
+            "--type",
+            "i32",
+        ])
+        .output()
+        .expect("failed to execute raw memory read");
+    assert!(raw.status.success());
+    assert_eq!(String::from_utf8_lossy(&raw.stdout).trim(), "777");
+
+    let dump = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "raw",
+            "dump",
+            &address,
+            "--count",
+            "4",
+        ])
+        .output()
+        .expect("failed to execute raw memory dump");
+    assert!(dump.status.success());
+    assert_eq!(dump.stdout, 777i32.to_le_bytes());
+
+    let disassembly = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "json",
+            "disasm",
+            &address,
+            "--count",
+            "1",
+        ])
+        .output()
+        .expect("failed to execute JSON disassembly");
+    assert!(
+        disassembly.status.success(),
+        "disasm failed: {}",
+        String::from_utf8_lossy(&disassembly.stderr)
+    );
+    let disassembly_json: serde_json::Value =
+        serde_json::from_slice(&disassembly.stdout).expect("disasm stdout must be one JSON value");
+    assert_eq!(disassembly_json["command"], "memory.disasm");
+    assert_eq!(disassembly_json["data"][0]["address"], address);
+    assert!(disassembly_json["data"][0]["bytes"].is_array());
+}
+
+#[test]
+fn scan_json_uses_summary_and_explicit_page_envelopes() {
+    let (_target, pid, address) = start_memory_target();
+    let pid = pid.to_string();
+    let start = usize::from_str_radix(address.trim_start_matches("0x"), 16).unwrap();
+    let region = format!("0x{start:X}..0x{:X}", start + 4);
+
+    let write = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "json",
+            "write",
+            &address,
+            "777",
+            "--type",
+            "i32",
+        ])
+        .output()
+        .expect("failed to seed scan value");
+    assert!(write.status.success());
+
+    let scan = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "json",
+            "scan",
+            "exact",
+            "777",
+            "--type",
+            "i32",
+            "--region",
+            &region,
+        ])
+        .output()
+        .expect("failed to execute exact scan");
+    assert!(
+        scan.status.success(),
+        "scan failed: {}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    let scan_json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(scan_json["command"], "scan.summary");
+    assert_eq!(scan_json["data"]["matches"], 1);
+    assert!(scan_json["data"]["scan_id"].is_string());
+
+    let results = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "json",
+            "scan",
+            "results",
+            "--offset",
+            "0",
+            "--limit",
+            "1",
+        ])
+        .output()
+        .expect("failed to read scan result page");
+    assert!(
+        results.status.success(),
+        "scan results failed: {}",
+        String::from_utf8_lossy(&results.stderr)
+    );
+    let results_json: serde_json::Value = serde_json::from_slice(&results.stdout).unwrap();
+    assert_eq!(results_json["command"], "scan.results");
+    assert_eq!(results_json["data"]["offset"], 0);
+    assert_eq!(results_json["data"]["limit"], 1);
+    assert_eq!(results_json["data"]["returned"], 1);
+    assert_eq!(results_json["data"]["total"], 1);
+    assert_eq!(results_json["data"]["has_more"], false);
+    assert_eq!(results_json["data"]["next_offset"], serde_json::Value::Null);
+    assert_eq!(results_json["data"]["results"][0]["address"], address);
+}
+
+#[test]
+fn one_shot_freeze_is_finite_and_reports_final_task_state() {
+    let (_target, pid, address) = start_memory_target();
+    let pid = pid.to_string();
+    let freeze = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "json",
+            "freeze",
+            "start",
+            &address,
+            "888",
+            "--type",
+            "i32",
+            "--interval",
+            "10",
+            "--ticks",
+            "3",
+        ])
+        .output()
+        .expect("failed to execute finite freeze");
+    assert!(
+        freeze.status.success(),
+        "freeze failed: {}",
+        String::from_utf8_lossy(&freeze.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&freeze.stdout).unwrap();
+    assert_eq!(json["command"], "freeze.start");
+    assert_eq!(json["data"][0]["state"], "completed");
+    assert_eq!(json["data"][0]["successful_ticks"], 3);
+    assert_eq!(json["data"][0]["value"], "888");
+
+    let missing_ticks = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--process", &pid, "freeze", "start", &address, "999"])
+        .output()
+        .expect("failed to execute invalid one-shot freeze");
+    assert!(!missing_ticks.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_ticks.stderr).contains("one-shot freeze requires --ticks")
+    );
+}
+
+#[test]
+fn watch_json_is_jsonl_with_exact_success_count_and_monotonic_sequence() {
+    let (_target, pid, address) = start_memory_target();
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "watch",
+            &address,
+            "--type",
+            "i32",
+            "--interval",
+            "10",
+            "--count",
+            "3",
+        ])
+        .output()
+        .expect("failed to execute watch");
+    assert!(
+        output.status.success(),
+        "watch failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    for (index, record) in lines.iter().enumerate() {
+        assert_eq!(record["schema_version"], 1);
+        assert_eq!(record["command"], "watch.snapshot");
+        assert_eq!(record["ok"], true);
+        assert_eq!(record["data"]["sequence"], (index + 1) as u64);
+        assert_eq!(record["data"]["values"][0]["address"], address);
+    }
+}
+
+#[test]
+fn global_table_makes_one_shot_table_freeze_usable() {
+    let (_target, pid, address) = start_memory_target();
+    let table_path = unique_output_path("one_shot_table", "cecli.json");
+    let table = serde_json::json!({
+        "version": 1,
+        "process_name": null,
+        "symbols": {},
+        "entries": [{
+            "id": 1,
+            "parent_id": null,
+            "group": false,
+            "description": "Health",
+            "address": address,
+            "value_type": "i32",
+            "count": 1,
+            "value": "41010000",
+            "frozen": false,
+            "freeze_interval": 100
+        }],
+        "scripts": [],
+        "metadata": {},
+        "next_entry_id": 2
+    });
+    std::fs::write(&table_path, serde_json::to_vec_pretty(&table).unwrap()).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--table",
+            table_path.to_str().unwrap(),
+            "--output",
+            "json",
+            "table",
+            "freeze",
+            "1",
+            "--interval",
+            "10",
+            "--ticks",
+            "2",
+        ])
+        .output()
+        .expect("failed to execute table freeze");
+    let _ = std::fs::remove_file(&table_path);
+    assert!(
+        output.status.success(),
+        "table freeze failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["command"], "table.freeze");
+    assert_eq!(json["data"][0]["state"], "completed");
+    assert_eq!(json["data"][0]["successful_ticks"], 2);
+    assert_eq!(json["data"][0]["value"], "321");
+}
+
+#[test]
+fn assembler_has_stable_json_and_failure_contracts() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output",
+            "json",
+            "asm",
+            "mov eax, 42",
+            "push r8",
+            "--bitness",
+            "64",
+            "--ip",
+            "0x1000",
+        ])
+        .output()
+        .expect("failed to execute assembler");
+    assert!(
+        output.status.success(),
+        "asm failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("asm stdout must be one JSON value");
+    assert_eq!(json["command"], "asm");
+    assert_eq!(json["data"]["origin"], "0x1000");
+    assert_eq!(json["data"]["instructions"][0]["address"], "0x1000");
+    assert_eq!(
+        json["data"]["instructions"][0]["bytes"],
+        serde_json::json!([184, 42, 0, 0, 0])
+    );
+    assert_eq!(
+        json["data"]["instructions"][1]["bytes"],
+        serde_json::json!([65, 80])
+    );
+
+    let failure = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "raw", "asm", "not-an-instruction"])
+        .output()
+        .expect("failed to execute invalid assembler input");
+    assert!(!failure.status.success());
+    assert_eq!(failure.status.code(), Some(2));
+    assert!(failure.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("Unsupported instruction syntax"));
+}
+
+#[test]
+fn json_errors_use_stderr_envelope_and_stable_exit_codes() {
+    let missing_target = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "read", "0x1000", "--type", "i32"])
+        .output()
+        .expect("failed to execute targetless read");
+    assert_eq!(missing_target.status.code(), Some(3));
+    assert!(missing_target.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&missing_target.stderr)
+        .expect("JSON error must be one parseable stderr value");
+    assert_eq!(error["schema_version"], 1);
+    assert_eq!(error["command"], "memory.read");
+    assert_eq!(error["ok"], false);
+    assert_eq!(error["error"]["code"], 3);
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("No process attached"));
+
+    let missing_process = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--process", "ce-process-that-does-not-exist", "status"])
+        .output()
+        .expect("failed to execute missing-process status");
+    assert_eq!(missing_process.status.code(), Some(5));
+    assert!(missing_process.stdout.is_empty());
+}

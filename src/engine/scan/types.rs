@@ -2,8 +2,9 @@
 //!
 //! Corresponds to CE's TVariableType and TScanOption.
 
-use anyhow::{Result, bail};
+use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 
 /// Value type — corresponding to CE's TVariableType
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,9 +29,10 @@ pub enum ValueType {
     Ptr,
 }
 
-impl ValueType {
-    /// Parse from CLI string argument
-    pub fn from_str(s: &str) -> Result<Self> {
+impl FromStr for ValueType {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
         match s.to_lowercase().as_str() {
             "i8" | "byte" | "char" => Ok(ValueType::I8),
             "u8" | "unsigned char" => Ok(ValueType::U8),
@@ -52,7 +54,9 @@ impl ValueType {
             ),
         }
     }
+}
 
+impl ValueType {
     /// Size of this type in bytes. Variable-size types return 0.
     pub fn size(&self, is_64bit: bool) -> usize {
         match self {
@@ -123,9 +127,10 @@ pub enum ScanCompareMode {
     DecreasedValueBy,
 }
 
-impl ScanCompareMode {
-    /// Parse from CLI string
-    pub fn from_str(s: &str) -> Result<Self> {
+impl FromStr for ScanCompareMode {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
         match s.to_lowercase().as_str() {
             "exact" | "equal" | "eq" => Ok(ScanCompareMode::ExactValue),
             "bigger" | "greater" | "gt" | "largerthan" => Ok(ScanCompareMode::BiggerThan),
@@ -143,7 +148,9 @@ impl ScanCompareMode {
             ),
         }
     }
+}
 
+impl ScanCompareMode {
     /// Whether this mode requires a comparison value
     pub fn requires_value(&self) -> bool {
         matches!(
@@ -182,6 +189,119 @@ pub struct ScanResult {
     pub address: usize,
     pub raw_bytes: Vec<u8>,
     pub vtype: ValueType,
+}
+
+pub const SCAN_SESSION_SCHEMA_VERSION: u32 = 4;
+pub const MIN_SUPPORTED_SCAN_SESSION_SCHEMA_VERSION: u32 = 1;
+
+/// Completeness information for one scan result set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanMetadata {
+    pub complete: bool,
+    pub truncated: bool,
+    pub total_regions: usize,
+    pub scanned_regions: usize,
+    pub skipped_regions: usize,
+    pub error_count: usize,
+    pub result_limit: Option<usize>,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub scanned_bytes: u64,
+    #[serde(default)]
+    pub skipped_bytes: u64,
+    #[serde(default = "default_scan_alignment")]
+    pub alignment: u32,
+}
+
+fn default_scan_alignment() -> u32 {
+    1
+}
+
+impl ScanMetadata {
+    pub fn complete(total_regions: usize) -> Self {
+        Self {
+            complete: true,
+            truncated: false,
+            total_regions,
+            scanned_regions: total_regions,
+            skipped_regions: 0,
+            error_count: 0,
+            result_limit: None,
+            total_bytes: 0,
+            scanned_bytes: 0,
+            skipped_bytes: 0,
+            alignment: default_scan_alignment(),
+        }
+    }
+
+    pub fn legacy_unknown() -> Self {
+        Self {
+            complete: false,
+            truncated: true,
+            total_regions: 0,
+            scanned_regions: 0,
+            skipped_regions: 0,
+            error_count: 0,
+            result_limit: None,
+            total_bytes: 0,
+            scanned_bytes: 0,
+            skipped_bytes: 0,
+            alignment: default_scan_alignment(),
+        }
+    }
+}
+
+impl Default for ScanMetadata {
+    fn default() -> Self {
+        Self::complete(0)
+    }
+}
+
+/// Versioned state persisted between first and next scans.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanSession {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub scan_id: Option<String>,
+    pub target_pid: u32,
+    #[serde(default)]
+    pub target_creation_time: Option<u64>,
+    #[serde(default)]
+    pub target_image_path: Option<String>,
+    #[serde(default)]
+    pub target_is_64bit: Option<bool>,
+    #[serde(default)]
+    pub target_pointer_width: Option<u8>,
+    pub scan_number: usize,
+    #[serde(default)]
+    pub result_count: u64,
+    #[serde(default)]
+    pub value_type: Option<ValueType>,
+    #[serde(default)]
+    pub value_size: usize,
+    pub results: Vec<ScanResult>,
+    pub metadata: ScanMetadata,
+}
+
+impl Default for ScanSession {
+    fn default() -> Self {
+        Self {
+            schema_version: SCAN_SESSION_SCHEMA_VERSION,
+            scan_id: None,
+            target_pid: 0,
+            target_creation_time: None,
+            target_image_path: None,
+            target_is_64bit: None,
+            target_pointer_width: None,
+            scan_number: 0,
+            result_count: 0,
+            value_type: None,
+            value_size: 0,
+            results: Vec::new(),
+            metadata: ScanMetadata::default(),
+        }
+    }
 }
 
 impl ScanResult {
@@ -335,5 +455,73 @@ mod tests {
         assert_eq!(r.address, 0x1234);
         assert_eq!(r.raw_bytes, vec![42, 0, 0, 0]);
         assert_eq!(r.vtype, ValueType::I32);
+    }
+
+    #[test]
+    fn test_scan_session_default_is_complete_and_versioned() {
+        let session = ScanSession::default();
+        assert_eq!(session.schema_version, SCAN_SESSION_SCHEMA_VERSION);
+        assert!(session.metadata.complete);
+        assert!(!session.metadata.truncated);
+    }
+
+    #[test]
+    fn test_scan_session_json_roundtrip_preserves_metadata() {
+        let session = ScanSession {
+            target_pid: 42,
+            target_creation_time: Some(123),
+            target_image_path: Some("c:\\game.exe".into()),
+            target_is_64bit: Some(true),
+            target_pointer_width: Some(8),
+            scan_number: 3,
+            results: vec![ScanResult::new(0x1234, vec![1, 2, 3, 4], ValueType::I32)],
+            metadata: ScanMetadata {
+                complete: false,
+                truncated: true,
+                total_regions: 10,
+                scanned_regions: 4,
+                skipped_regions: 0,
+                error_count: 1,
+                result_limit: Some(100),
+                total_bytes: 4096,
+                scanned_bytes: 2048,
+                skipped_bytes: 2048,
+                alignment: 1,
+            },
+            ..ScanSession::default()
+        };
+
+        let json = serde_json::to_string(&session).unwrap();
+        let restored: ScanSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.target_pid, 42);
+        assert_eq!(restored.target_image_path.as_deref(), Some("c:\\game.exe"));
+        assert_eq!(restored.target_pointer_width, Some(8));
+        assert_eq!(restored.scan_number, 3);
+        assert_eq!(restored.results.len(), 1);
+        assert_eq!(restored.metadata, session.metadata);
+    }
+
+    #[test]
+    fn test_v1_scan_session_deserializes_without_creation_time() {
+        let json = r#"{
+            "schema_version": 1,
+            "target_pid": 42,
+            "scan_number": 0,
+            "results": [],
+            "metadata": {
+                "complete": true,
+                "truncated": false,
+                "total_regions": 0,
+                "scanned_regions": 0,
+                "skipped_regions": 0,
+                "error_count": 0,
+                "result_limit": null
+            }
+        }"#;
+        let session: ScanSession = serde_json::from_str(json).unwrap();
+        assert_eq!(session.schema_version, 1);
+        assert_eq!(session.target_creation_time, None);
+        assert_eq!(session.target_image_path, None);
+        assert_eq!(session.target_pointer_width, None);
     }
 }

@@ -1,0 +1,123 @@
+[workspace]
+members = [".", "dll_a", "dll_b"]
+resolver = "2"
+
+[package]
+name = "ce-test-targets"
+version = "0.1.0"
+edition = "2021"
+
+# Original backward compatibility target (for existing integration tests)
+[[bin]]
+name = "ce-target"
+path = "src/main.rs"
+
+# Scene 1: Fixed integer health scan
+[[bin]]
+name = "ce-scene01"
+path = "src/scene01_fixed_health.rs"
+
+# Scene 2: Unknown initial value scan
+[[bin]]
+name = "ce-scene02"
+path = "src/scene02_random_health.rs"
+
+# Scene 3: Float scan
+[[bin]]
+name = "ce-scene03"
+path = "src/scene03_float_speed.rs"
+
+# Scene 4: Double scan
+[[bin]]
+name = "ce-scene04"
+path = "src/scene04_double_money.rs"
+
+# Scene 5: String scan
+[[bin]]
+name = "ce-scene05"
+path = "src/scene05_string_name.rs"
+
+# Scene 6: AOB pattern scan
+[[bin]]
+name = "ce-scene06"
+path = "src/scene06_aob_pattern.rs"
+
+# Scene 7: Multi-level pointer
+[[bin]]
+name = "ce-scene07"
+path = "src/scene07_multi_pointer.rs"
+
+# Scene 8: Module base offset
+[[bin]]
+name = "ce-scene08"
+path = "src/scene08_module_base.rs"
+
+# Scene 9: Memory Patch (NOP)
+[[bin]]
+name = "ce-scene09"
+path = "src/scene09_memory_patch.rs"
+
+# Scene 10: Code Hook
+[[bin]]
+name = "ce-scene10"
+path = "src/scene10_code_hook.rs"
+
+# Scene 11: Stress test (large array)
+[[bin]]
+name = "ce-scene11"
+path = "src/scene11_stress_test.rs"
+
+# Scene 12: Memory protect regions
+[[bin]]
+name = "ce-scene12"
+path = "src/scene12_memory_protect.rs"
+
+# Scene 13: Multi-threaded
+[[bin]]
+name = "ce-scene13"
+path = "src/scene13_multithread.rs"
+
+# Scene 14: Memory watch (growing)
+[[bin]]
+name = "ce-scene14"
+path = "src/scene14_watch.rs"
+
+# Scene 15: Region filter (heap/stack/data/mapped)
+[[bin]]
+name = "ce-scene15"
+path = "src/scene15_region_filter.rs"
+
+# Scene 16: Multi-module (DLLs)
+[[bin]]
+name = "ce-scene16"
+path = "src/scene16_multimodule.rs"
+
+# Scene 17: Process restart recovery
+[[bin]]
+name = "ce-scene17"
+path = "src/scene17_restart.rs"
+
+# Scene 18: Script automation (3 variables)
+[[bin]]
+name = "ce-scene18"
+path = "src/scene18_automation.rs"
+
+# Scene 19: Memory freeze
+[[bin]]
+name = "ce-scene19"
+path = "src/scene19_freeze.rs"
+
+# Scene 20: Code access trace
+[[bin]]
+name = "ce-scene20"
+path = "src/scene20_code_trace.rs"
+
+[dependencies]
+windows = { version = "0.58", features = [
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_Foundation",
+] }

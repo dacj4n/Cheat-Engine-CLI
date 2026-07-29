@@ -1,18 +1,20 @@
-# Docs
+# External reference trees and generated documentation artifacts
 docs/
 
 # Rust build artifacts (recursive)
 **/target/
+test_target/target2/
+test_target/target3/
 
 # IDE
 .codebuddy/
 
-# Test infrastructure (not part of CLI product)
-test_target/
-tests/
-
 # Test output (temporary files)
 test_output/
+target_info.txt
+test_target/*.txt
 
 # Temp output
 *.ct
+!src/engine/fixtures/
+!src/engine/fixtures/*.CT

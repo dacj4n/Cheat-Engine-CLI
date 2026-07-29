@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Build test targets
+        run: cargo build --manifest-path test_target/Cargo.toml --release --target-dir test_target/target3
+
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --features iced
+
+      - name: Clippy
+        # Existing modules are being migrated incrementally; Clippy still runs on every target,
+        # while semantic fixes take priority over bulk lint-only churn.
+        run: cargo clippy --workspace --all-targets --features iced
+
+      - name: Unit tests
+        run: cargo test --lib --features iced
+
+      - name: Integration tests
+        run: cargo test --tests --features iced -- --test-threads=1

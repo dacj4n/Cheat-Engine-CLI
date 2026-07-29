@@ -1,79 +1,75 @@
-//! x86/x64 disassembler using iced-x86 (feature: `iced`).
-//!
-//! Build: `cargo build --features iced`
+//! x86/x64 disassembly data produced by iced-x86.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use serde::Serialize;
 
+use crate::engine::memory;
 use crate::engine::process;
+use crate::engine::Engine;
 
-/// Disassemble `count` instructions starting at `address` in attached process
-pub fn disassemble(address: usize, count: usize) -> Result<()> {
-    let h = process::get_handle()
-        .context("No process attached. Use 'attach PID' first.")?;
+#[derive(Debug, Clone, Serialize)]
+pub struct InstructionView {
+    pub address: String,
+    pub bytes: Vec<u8>,
+    pub mnemonic: String,
+    pub operands: String,
+    pub length: usize,
+}
 
-    let is_64bit = process::get_attached()
-        .map(|a| a.is_64bit)
-        .unwrap_or(true);
-
-    // Read a reasonable chunk of memory
-    let read_size = count * 16; // max 16 bytes per instruction
-    let mut buffer = vec![0u8; read_size];
-    let mut bytes_read: usize = 0;
-
-    unsafe {
-        use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-        ReadProcessMemory(
-            h,
-            address as *const _,
-            buffer.as_mut_ptr() as *mut _,
-            buffer.len(),
-            Some(&mut bytes_read),
-        )
-        .context(format!("ReadProcessMemory failed at 0x{:X}", address))?;
+/// Disassemble at most `count` instructions starting at `address`.
+pub fn disassemble(engine: &Engine, address: usize, count: usize) -> Result<Vec<InstructionView>> {
+    if count == 0 {
+        bail!("Instruction count must be greater than zero");
     }
+    let target = process::get_target_process(engine)
+        .context("No process attached. Use --process TARGET or attach in the REPL")?;
+    let read_size = count
+        .checked_mul(15)
+        .context("Disassembly read size overflow")?;
+    let buffer = memory::read_raw(engine, address, read_size)?;
 
-    if bytes_read == 0 {
-        println!("No bytes read at 0x{:X}", address);
-        return Ok(());
-    }
-    buffer.truncate(bytes_read);
-
-    // Use iced-x86 to decode
     use iced_x86::Formatter;
-    let bitness = if is_64bit { 64 } else { 32 };
-    let mut decoder = iced_x86::Decoder::with_ip(bitness, &buffer, address as u64, iced_x86::DecoderOptions::NONE);
+    let bitness = if target.info().is_64bit { 64 } else { 32 };
+    let mut decoder = iced_x86::Decoder::with_ip(
+        bitness,
+        &buffer,
+        address as u64,
+        iced_x86::DecoderOptions::NONE,
+    );
     let mut formatter = iced_x86::IntelFormatter::new();
+    let mut result = Vec::with_capacity(count.min(buffer.len()));
 
-    let mut table = comfy_table::Table::new();
-    table.set_header(vec!["Address", "Bytes", "Instruction"]);
+    while result.len() < count && decoder.can_decode() {
+        let instruction = decoder.decode();
+        let offset = usize::try_from(instruction.ip() - address as u64)
+            .context("Decoded instruction address exceeds host range")?;
+        let end = offset
+            .checked_add(instruction.len())
+            .context("Decoded instruction range overflow")?;
+        let bytes = buffer
+            .get(offset..end)
+            .context("Decoder returned an instruction outside the read buffer")?
+            .to_vec();
 
-    let mut displayed = 0usize;
-    while displayed < count && decoder.can_decode() {
-        let inst = decoder.decode();
+        let mut text = String::new();
+        formatter.format(&instruction, &mut text);
+        let (mnemonic, operands) = text.split_once(char::is_whitespace).map_or_else(
+            || (text.as_str(), ""),
+            |(mnemonic, operands)| (mnemonic, operands.trim()),
+        );
+        result.push(InstructionView {
+            address: format!("0x{:X}", instruction.ip()),
+            bytes,
+            mnemonic: mnemonic.to_string(),
+            operands: operands.to_string(),
+            length: instruction.len(),
+        });
 
-        let mut output = String::new();
-        formatter.format(&inst, &mut output);
-
-        let hex_bytes: Vec<String> = buffer[inst.ip() as usize - address..inst.ip() as usize - address + inst.len()]
-            .iter()
-            .map(|b| format!("{:02X}", b))
-            .collect();
-
-        table.add_row(vec![
-            format!("0x{:X}", inst.ip()),
-            hex_bytes.join(" "),
-            output,
-        ]);
-
-        displayed += 1;
-        if inst.is_invalid() {
+        if instruction.is_invalid() {
             break;
         }
     }
-
-    println!("{}", table);
-    println!("Disassembled {} instructions at 0x{:X}", displayed, address);
-    Ok(())
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -82,8 +78,11 @@ mod tests {
 
     #[test]
     fn test_disasm_needs_attach() {
-        // Without an attached process, disassembler must error gracefully
-        let result = disassemble(0x401000, 10);
-        assert!(result.is_err(), "Should fail without process attach");
+        assert!(disassemble(&Engine::new(), 0x401000, 10).is_err());
+    }
+
+    #[test]
+    fn test_disasm_rejects_zero_count_before_reading() {
+        assert!(disassemble(&Engine::new(), 0x401000, 0).is_err());
     }
 }

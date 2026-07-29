@@ -1,281 +1,120 @@
 # Cheat Engine CLI (`ce`)
 
-> 纯命令行的内存修改工具 — 受 Cheat Engine 启发，用 Rust 构建。
+一个参考 Cheat Engine 核心工作流、面向 Windows 的命令行内存扫描与修改工具。
 
-`ce` 将 Cheat Engine 的核心工作流搬到终端：附加进程、扫描内存、定位数值、修改/冻结——全程无需 GUI。
+项目正在围绕少量稳定命令进行最终重构。当前基线支持本地进程发现、类型化内存读写、数值/AOB/字符串扫描、分页结果查看、内存转储、x86/x64 反汇编、指令编码，以及 REPL 会话内的 JSON 地址表。已删除的实验子系统不会作为命令暴露。
 
-## 功能概览
+## 环境要求
 
-| 类别 | 能力 |
-|------|------|
-| **进程** | 枚举进程列表、按名称/PID附加、模块枚举 |
-| **扫描** | 精确值、未知初始值、**区间扫描**、增加/减少/变化/不变、**增加N/减少N**、AOB（支持 `??` 通配符）、字符串（ASCII/UTF-16） |
-| **注入式扫描** | 注入 DLL 到目标进程，通过管道实现原生速度扫描（无需 ReadProcessMemory） |
-| **读写** | i8/u8/i16/u16/i32/u32/i64/u64/f32/f64/bytes/string/ptr |
-| **冻结** | 后台守护线程持续写入固定值 |
-| **指针扫描** | 多级指针链自动搜索，支持 **保存/断点恢复** |
-| **调试器** | 硬件断点（DR0-DR3）、寄存器读写、INT3 软件断点、单步执行 |
-| **反汇编** | x86/x64 反汇编（iced-x86，需 `--features iced`） |
-| **汇编** | 指令编码为字节码、将汇编写入目标进程 |
-| **Auto Assembler** | DSL 解析器：`aobscan`、`alloc`、`label`、`define`、`registersymbol` |
-| **代码补丁** | NOP、JMP、asm-write |
-| **结构体解析** | 定义基址+偏移 → 实时更新的属性表 |
-| **代码追踪** | 查找写入源 — 硬件断点优先 (DR0-DR3)，轮询兜底 |
-| **注入** | DLL 注入、Shellcode 注入 |
-| **变速** | 时间 API 操控 |
-| **CT 表** | 添加/列出/冻结/保存/加载条目 |
-| **远程** | ceserver TCP 协议（JSON over TCP） |
-| **交互模式** | 带历史记录的 REPL 终端 |
-| **输出格式** | JSON、Table、Raw |
-
-## 快速上手
-
-```bash
-# 构建
-cargo build --features iced       # 含反汇编的完整版
-cargo build                        # 基础版
-
-# 进入交互模式
-ce -i
-```
-
-### 典型 CE 工作流
-
-```bash
-# 1. 附加到目标进程
-ce attach Tutorial-x86_64
-
-# 2. 第一次扫描（精确值 100）
-ce scan exact 100 -t i32
-
-# 3. 在目标中改变数值，然后过滤
-ce scan next decreased
-
-# 4. 缩小到唯一地址 → 修改
-ce write 0x1A2B3C4D 9999 -t i32
-
-# 5. 冻结
-ce freeze 0x1A2B3C4D 9999 -t i32 -b
-```
-
-## 完整命令参考
-
-### 进程操作
-
-```bash
-ce list                          # 列出所有进程
-ce list -n game                  # 按名称过滤
-
-ce attach 1234                   # 按 PID 附加
-ce attach game.exe               # 按名称附加
-
-ce info                          # 显示已附加进程信息
-ce modules                       # 列出加载的模块
-ce modules -n d3d                # 按模块名过滤
-```
-
-### 内存扫描
-
-```bash
-ce scan exact 100 -t i32                          # 首次扫描（精确值）
-ce scan exact 100 -t i32 -r 0x400000..0x500000    # 限定内存区域
-ce scan exact 100 -t i32 -m game.dll              # 按模块过滤
-ce scan unknown -t f32                             # 未知初始值
-ce scan next decreased                             # 过滤：减少的值
-ce scan next increased                             # 过滤：增加的值
-ce scan next unchanged                             # 过滤：未变化的值
-ce scan next between -v 80..100                   # 过滤：区间范围
-ce scan next exact -v 90 -t i32                   # 过滤：精确新值
-ce scan next increased_by -v 10                   # 过滤：增加了 N
-ce scan next decreased_by -v 50                   # 过滤：减少了 N
-ce scan aob "48 8B 05 ?? ?? ?? 00"                # AOB 通配符扫描
-ce scan aob "48 8B 05 ?? ?? ?? 00" -m game.dll    # AOB 按模块过滤
-ce scan string "PlayerOne"                         # ASCII 字符串扫描
-ce scan string "玩家" -u                           # UTF-16 字符串扫描
-ce scan all 100                                    # 扫描所有数值类型
-```
-
-### 读写与冻结
-
-```bash
-ce read 0x1A2B3C4D -t i32          # 4 字节有符号整数
-ce read 0x1A2B3C4D -t f64          # 8 字节双精度浮点
-ce read 0x1A2B3C4D -t bytes -n 16  # 16 字节原始数据
-ce read 0x1A2B3C4D -t string -n 32 # 32 字节字符串
-
-ce write 0x1A2B3C4D 9999 -t i32
-ce write 0x1A2B3C4D 3.14 -t f32
-
-ce freeze 0x1A2B3C4D 9999 -t i32        # 前台冻结
-ce freeze 0x1A2B3C4D 9999 -t i32 -b     # 后台守护冻结
-ce freeze 0x1A2B3C4D 9999 -t i32 -i 50  # 50ms 间隔冻结
-```
-
-### 注入式扫描器（原生速度）
-
-```bash
-cargo build -p ce-scanner --release
-
-ce attach game.exe
-ce scanner                           # 注入 DLL 到目标
-ce scan exact 100 -t i32             # 通过管道扫描，速度极快
-```
-
-### 调试器
-
-```bash
-ce breakpoint set 0x401000 -t execute             # 执行断点
-ce breakpoint set 0x1A0000 -t write -s 4          # 写入监视（4 字节）
-ce breakpoint list                                 # 列出活动断点
-ce breakpoint remove 0                             # 按 ID 移除
-
-ce int3 0x401000                    # 软件断点（INT3）
-ce restore                          # 恢复所有 INT3
-ce step                             # 单步执行
-ce registers                        # 读取所有寄存器
-ce set-reg RAX 0xDEADBEEF           # 设置寄存器值
-```
-
-### 代码补丁（需 `--features iced`）
-
-```bash
-ce disasm 0x401000 -n 20            # 反汇编 20 条指令
-ce nop 0x401000 5                   # NOP 掉 5 字节
-ce jmp 0x401000 0x402000            # 写入 JMP 跳转指令
-ce asm "mov eax, 1" "ret"           # 汇编为字节码
-ce asm-write 0x401000 "xor eax, eax; ret"
-```
-
-### Auto Assembler 脚本
-
-```bash
-ce exec hack.aa                     # 运行 .aa 脚本文件
-ce exec -e "[ENABLE]\naobscan(hook, 48 8B 05 ?? ?? ?? 00)\n[DISABLE]\n"
-```
-
-### 指针扫描
-
-```bash
-ce pointer 0x1A2B3C4D               # 默认：深度 3，偏移范围 ±65536
-ce pointer 0x1A2B3C4D -d 5 -o 4096  # 深度 5，偏移范围 ±4096
-ce pointer 0x1A2B3C4D --save chains.json    # 保存结果供后续恢复
-ce pointer 0x --resume chains.json -d 2      # 从保存的链条恢复继续扫描
-```
-
-### 结构体解析
-
-```bash
-ce dissect add hp 0x1A0000 0x04 i32        # 生命值在基址+0x04
-ce dissect add x 0x1A0000 0x08 f32          # X坐标在基址+0x08
-ce dissect show                              # 显示实时值表格
-ce dissect watch -i 500                      # 每500ms刷新实时表格
-ce dissect save hero.json                    # 保存结构体到JSON
-ce dissect load hero.json                    # 从JSON加载结构体
-ce dissect clear                             # 清空当前结构体
-```
-
-### 代码追踪
-
-```bash
-ce trace 0x1A2B3C4D                  # 查找写入源（超时 30 秒）
-ce trace 0x1A2B3C4D -s 8 -t 10      # 监视 8 字节，超时 10 秒
-```
-
-### 注入
-
-```bash
-ce inject my_hack.dll                # DLL 注入
-ce inject "48 31 C0 C3" -m shellcode # Shellcode 注入
-```
-
-### CT 表
-
-```bash
-ce ct add "生命" 0x1A2B3C4D -t i32
-ce ct add "金币" 0x2B3C4D5E -t i32
-ce ct list
-ce ct freeze 0                       # 冻结索引 0 的条目
-ce ct save table.ct                  # 保存到文件
-ce ct load table.ct                  # 从文件加载
-ce ct rm 0                           # 移除索引 0 的条目
-```
-
-### 变速
-
-```bash
-ce speed 0.5     # 半速
-ce speed 2.0     # 双倍速度
-ce speed 1.0     # 恢复正常
-```
-
-### 远程连接
-
-```bash
-ce connect 192.168.1.5:52736
-ce disconnect
-```
-
-### 内存快照对比
-
-```bash
-ce compare save 0x1A0000 0x100 path.json          # 保存区域快照
-ce compare save 0x1A0000 0x80 --extra 0x200..0x40 path.json  # 多区域
-ce compare diff path.json                           # 快照 vs 实时内存
-ce compare diff-two snap1.json snap2.json           # 两份快照对比
-```
-
-### 输出与会话
-
-```bash
-ce attach game -o json               # JSON 格式输出
-ce scan exact 100 -t i32 -o table    # 表格格式（默认）
-ce reset                              # 重置扫描会话
-ce -i                                 # 进入交互 REPL 模式
-```
-
-## 架构
-
-```
-ce.exe (CLI + REPL)
-  ├─ process     — EnumProcesses / OpenProcess
-  ├─ memory      — ReadProcessMemory / WriteProcessMemory / 冻结守护
-  ├─ scan        — VirtualQueryEx + rayon 并行扫描
-  │   └─ scanner_client → ce_scanner.dll（进程内管道，原生速度）
-  ├─ autoasm     — Auto Assembler DSL 解析器 + 执行器
-  ├─ debugger    — 硬件断点（DR0-DR3）+ 寄存器读写
-  ├─ dissect     — 结构体解析（基址+偏移的实时属性表）
-  ├─ compare     — 内存快照与对比 (save / live-diff / two-snapshot)
-  ├─ speedhack   — 时间 API Hook（占位桩）
-  ├─ disasm/asm  — iced-x86（feature: iced）
-  ├─ inject      — DLL / Shellcode 注入
-  ├─ pointer     — 多级指针链扫描 + 保存/断点恢复
-  ├─ remote      — ceserver TCP 客户端（JSON 协议）
-  ├─ ctfile      — CT 表持久化
-  ├─ trace       — 查找写入某地址的代码
-  └─ output      — JSON / Table / Raw 输出格式化
-```
-
-## 目录结构
-
-```
-src/
-  cli/           — 参数解析、命令处理、REPL 交互
-  engine/        — 所有引擎模块（进程、内存、扫描等）
-  remote/        — ceserver TCP 客户端
-  output/        — 输出格式化
-crates/
-  ce-scanner/    — 可注入式原生速度扫描 DLL
-```
+- Windows x64 主机
+- Rust stable 工具链
+- 拥有查询、读取、写入目标进程及执行内存操作的权限
 
 ## 构建
 
-```bash
-cargo build                          # 基础功能
-cargo build --features iced          # + 反汇编/汇编/NOP/JMP
-cargo build --release                # 优化编译
-cargo build -p ce-scanner --release  # 构建扫描器 DLL
+```powershell
+cargo build --release
+target\release\ce.exe --help
 ```
 
-## 许可
+默认发布构建只产生一个可执行文件，不启动 agent、daemon、注入式扫描器或辅助服务。
 
-MIT
+## 核心工作流
+
+一次性命令必须显式指定目标：
+
+```powershell
+ce ps --name game
+ce --process 1234 status
+ce --process 1234 modules
+ce --process 1234 read 0x7FF612341000 --type i32
+ce --process 1234 write 0x7FF612341000 999 --type i32
+```
+
+需要持续附加、扫描和多轮缩小时使用 REPL：
+
+```text
+ce repl 1234
+scan exact 100 --type i32
+scan next decreased
+scan results --offset 0 --limit 20
+read 0x7FF612341000 --type i32
+write 0x7FF612341000 999 --type i32
+freeze start 0x7FF612341000 999 --type i32
+freeze list
+exit
+```
+
+扫描完成默认只输出一行摘要。只有显式执行 `scan results` 才会显示地址，并且结果始终分页。
+一次性 freeze 必须显式限制成功 tick 数，例如 `ce --process 1234 freeze start 0x7FF612341000 999 --ticks 100`。
+watch 会紧凑输出周期快照，并在达到指定的成功读取次数后停止：
+
+```powershell
+ce --process 1234 watch 0x7FF612341000 game.exe+0x1234 --type i32 --interval 500 --count 10
+```
+
+`--output json` 输出 JSON Lines（每个快照是一行完整 JSON），`--output raw` 输出带时间戳的 TSV。
+
+地址表使用稳定 ID 和内部 `.cecli.json` 格式，只有显式指定时才读取实时内存：
+
+```text
+table add 0x7FF612341000 --type i32 --description Health
+table list
+table list --live
+table set 1 999
+table freeze 1 --ticks 100
+table import-ct game.CT
+table export-ct game-export.CT
+```
+
+CT 导入绝不执行 Lua 或 Auto Assembler，所有不支持条目都会明确报告。修改导入表后，如果 opaque CT 内容无法保留，导出必须显式使用 `--allow-lossy`。
+一次性命令通过 `--table FILE.cecli.json` 加载条目和 symbols，例如 `ce --process 1234 --table game.cecli.json table set 1 999`。
+
+## 命令
+
+| 命令 | 用途 |
+|---|---|
+| `ps` | 枚举和筛选进程 |
+| `attach`、`detach`、`status` | 管理当前 REPL 目标 |
+| `modules` | 查看已加载模块 |
+| `read`、`write` | 按类型读取或写入值 |
+| `scan exact`、`scan unknown` | 开始数值扫描 |
+| `scan aob`、`scan string` | 开始字节模式或文本扫描 |
+| `scan next` | 缩小当前结果集 |
+| `scan results`、`scan status`、`scan undo`、`scan reset` | 查看、回退或清理扫描状态 |
+| `freeze start`、`freeze list`、`freeze stop` | 运行和管理会话所有的数值锁定任务 |
+| `watch` | 对一个或多个地址输出有限次数的周期快照 |
+| `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
+| `table` | 管理稳定地址条目、真实 freeze 任务、`.cecli.json` 和安全 CT 导入导出 |
+| `repl` | 启动交互会话 |
+
+标量类型包括 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`、`i64`、`u64`、`f32`、`f64` 和 `ptr`；字节与文本操作还可按场景使用 `bytes`、`string` 和 `unicode`。
+
+所有地址参数支持十进制/十六进制字面量、精确模块名、加减、括号和指针解引用，例如 `game.exe+0x1234` 或 `[[game.exe+0x1234]+0x10]`。模块名包含空格或运算符时必须加引号：`"my-game.exe"+0x20`。
+
+输出格式为 `table`、`json` 和 `raw`：
+
+```powershell
+ce --output json ps --name game
+ce --process 1234 --output raw read 0x7FF612341000 --type i32
+```
+
+可使用 `--state-dir PATH` 指定扫描状态和 REPL 历史目录。`--table FILE.cecli.json` 可为一次性命令或 REPL 初始会话加载地址表。
+
+## 产品边界
+
+1.0 明确不包含 debugger/trace、注入、speedhack、Auto Assembler/Lua 执行、自动指针扫描、structure dissect、内核驱动、远程协议和后台 agent。补丁事务只有在回滚与崩溃恢复语义完整后才会公开。
+
+当前实施状态见 [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md)，权威架构与完成标准见 [docs/FINAL_REFACTORING_PLAN.md](docs/FINAL_REFACTORING_PLAN.md)。
+
+## 验证
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+```
+
+## 许可证
+
+MIT。仓库内 `docs/cheat-engine` 是用于研究行为的上游源码快照，遵循其自身许可证，不属于本 Rust 实现的 MIT 源码。

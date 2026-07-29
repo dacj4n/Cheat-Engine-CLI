@@ -1,295 +1,120 @@
 # Cheat Engine CLI (`ce`)
 
-> A pure command-line memory modification tool — inspired by Cheat Engine, built in Rust.
+A Windows command-line memory scanner and editor inspired by Cheat Engine's core workflow.
 
-`ce` brings Cheat Engine's core workflow to the terminal: attach to a process, scan memory, pinpoint values, and modify them — all without a GUI.
+The project is being rebuilt around a small stable command surface. The current baseline supports local process discovery, typed memory reads and writes, value/AOB/string scans, paged result viewing, memory dumps, x86/x64 disassembly, instruction encoding, and an in-session JSON address table. Removed experimental subsystems are not exposed as commands.
 
----
+## Requirements
 
-## Features
-
-| Category | Capabilities |
-|----------|-------------|
-| **Process** | List, attach by name/PID, module enumeration |
-| **Scan** | Exact, bigger, smaller, **between**, increased/decreased/changed/unchanged, **increased_by/decreased_by**, AOB (with `??` wildcards), string (ASCII/UTF-16) |
-| **Scanner DLL** | In-process native-speed scanning via pipe (no ReadProcessMemory overhead) |
-| **Read/Write** | i8/u8/i16/u16/i32/u32/i64/u64/f32/f64/bytes/string/ptr |
-| **Freeze** | Background daemon that continuously writes a value |
-| **Pointer Scan** | Multi-level pointer chain discovery with **save/resume** |
-| **Debugger** | Hardware breakpoints (DR0-DR3), register read/write, INT3, single-step |
-| **Disassembler** | x86/x64 via iced-x86 (opt-in with `--features iced`) |
-| **Assembler** | Encode instructions to bytes, write assembly to target |
-| **Auto Assembler** | DSL parser: `aobscan`, `alloc`, `label`, `define`, `registersymbol` |
-| **Code Patch** | NOP, JMP, asm-write |
-| **Structure Dissect** | Define offsets from base → live-updating property table |
-| **Trace** | Find what writes — with hardware breakpoint support (DR0-DR3) |
-| **Inject** | DLL and shellcode injection |
-| **Speed Hack** | Time API manipulation |
-| **CT Table** | Add / list / freeze / save / load entries |
-| **Remote** | ceserver TCP protocol (JSON over TCP) |
-| **REPL** | Interactive shell with history |
-| **Output** | JSON, Table, Raw formatters |
-
----
-
-## Quick Start
-
-```bash
-# Build
-cargo build --features iced       # full build with disassembler
-cargo build                        # minimal build
-
-# Interactive REPL
-ce -i
-```
-
-### Typical CE Workflow
-
-```bash
-# 1. Attach to target process
-ce attach Tutorial-x86_64
-
-# 2. First scan (exact value 100)
-ce scan exact 100 -t i32
-
-# 3. Change the value in the target, then filter
-ce scan next decreased
-
-# 4. Narrow down to a single address → modify it
-ce write 0x1A2B3C4D 9999 -t i32
-
-# 5. Freeze it
-ce freeze 0x1A2B3C4D 9999 -t i32 -b
-```
-
----
-
-## Full Command Reference
-
-### Process
-
-```bash
-ce list                          # List all processes
-ce list -n game                  # Filter by name
-
-ce attach 1234                   # Attach by PID
-ce attach game.exe               # Attach by name
-
-ce info                          # Show attached process info
-ce modules                       # List loaded modules
-ce modules -n d3d                # Filter by module name
-```
-
-### Memory Scan
-
-```bash
-ce scan exact 100 -t i32                          # First scan (exact value)
-ce scan exact 100 -t i32 -r 0x400000..0x500000    # Scan within memory region
-ce scan exact 100 -t i32 -m game.dll              # Scan within module
-ce scan unknown -t f32                             # Unknown initial value
-ce scan next decreased                             # Filter: decreased
-ce scan next increased                             # Filter: increased
-ce scan next unchanged                             # Filter: unchanged
-ce scan next between -v 80..100                   # Filter: value between range
-ce scan next exact -v 90 -t i32                   # Filter: exact new value
-ce scan next increased_by -v 10                   # Filter: increased by N
-ce scan next decreased_by -v 50                   # Filter: decreased by N
-ce scan aob "48 8B 05 ?? ?? ?? 00"                # AOB with wildcards
-ce scan aob "48 8B 05 ?? ?? ?? 00" -m game.dll    # AOB within module
-ce scan string "PlayerOne"                         # ASCII string scan
-ce scan string "玩家" -u                           # UTF-16 string scan
-ce scan all 100                                    # Scan all numeric types
-```
-
-### Read / Write / Freeze
-
-```bash
-ce read 0x1A2B3C4D -t i32          # 4-byte signed int
-ce read 0x1A2B3C4D -t f64          # 8-byte double
-ce read 0x1A2B3C4D -t bytes -n 16  # 16 raw bytes
-ce read 0x1A2B3C4D -t string -n 32 # 32-byte string
-
-ce write 0x1A2B3C4D 9999 -t i32
-ce write 0x1A2B3C4D 3.14 -t f32
-
-ce freeze 0x1A2B3C4D 9999 -t i32        # Foreground freeze
-ce freeze 0x1A2B3C4D 9999 -t i32 -b     # Background daemon
-ce freeze 0x1A2B3C4D 9999 -t i32 -i 50  # 50ms interval
-```
-
-### Scanner DLL (Native Speed)
-
-```bash
-cargo build -p ce-scanner --release
-
-ce attach game.exe
-ce scanner                           # Inject DLL into target
-ce scan exact 100 -t i32             # Now scans via pipe (instant)
-```
-
-### Debugger
-
-```bash
-ce breakpoint set 0x401000 -t execute             # Execute breakpoint
-ce breakpoint set 0x1A0000 -t write -s 4          # Write watch (4 bytes)
-ce breakpoint list                                 # List active BPs
-ce breakpoint remove 0                             # Remove by ID
-
-ce int3 0x401000                    # Software breakpoint (INT3)
-ce restore                          # Restore all INT3
-ce step                             # Single-step
-ce registers                        # Read all registers
-ce set-reg RAX 0xDEADBEEF           # Set register value
-```
-
-### Code Patching (requires `--features iced`)
-
-```bash
-ce disasm 0x401000 -n 20            # Disassemble 20 instructions
-ce nop 0x401000 5                   # NOP 5 bytes
-ce jmp 0x401000 0x402000            # Write JMP instruction
-ce asm "mov eax, 1" "ret"           # Assemble to bytes
-ce asm-write 0x401000 "xor eax, eax; ret"
-```
-
-### Auto Assembler
-
-```bash
-ce exec hack.aa                     # Run .aa script file
-ce exec -e "[ENABLE]\naobscan(hook, 48 8B 05 ?? ?? ?? 00)\n[DISABLE]\n"
-```
-
-### Pointer Scan
-
-```bash
-ce pointer 0x1A2B3C4D               # Default: depth 3, max-offset 65536
-ce pointer 0x1A2B3C4D -d 5 -o 4096  # Depth 5, offset range ±4096
-ce pointer 0x1A2B3C4D --save chains.json    # Save results for later
-ce pointer 0x --resume chains.json -d 2      # Resume from saved chains
-```
-
-### Structure Dissect
-
-```bash
-ce dissect add hp 0x1A0000 0x04 i32        # health at base+0x04
-ce dissect add x 0x1A0000 0x08 f32          # x position at base+0x08
-ce dissect show                              # Show table with live values
-ce dissect watch -i 500                      # Live table, refresh every 500ms
-ce dissect save hero.json                    # Save structure to JSON
-ce dissect load hero.json                    # Load structure from JSON
-ce dissect clear                             # Clear current structure
-```
-
-### Code Trace
-
-```bash
-ce trace 0x1A2B3C4D                  # Find what writes (timeout 30s)
-ce trace 0x1A2B3C4D -s 8 -t 10      # Watch 8 bytes, timeout 10s
-```
-
-### Injection
-
-```bash
-ce inject my_hack.dll                # DLL injection
-ce inject "48 31 C0 C3" -m shellcode # Shellcode injection
-```
-
-### CT Table
-
-```bash
-ce ct add "Health" 0x1A2B3C4D -t i32
-ce ct add "Gold" 0x2B3C4D5E -t i32
-ce ct list
-ce ct freeze 0                       # Freeze entry 0
-ce ct save table.ct                  # Save to file
-ce ct load table.ct                  # Load from file
-ce ct rm 0                           # Remove entry 0
-```
-
-### Speed Hack
-
-```bash
-ce speed 0.5     # Half speed
-ce speed 2.0     # Double speed
-ce speed 1.0     # Reset to normal
-```
-
-### Remote
-
-```bash
-ce connect 192.168.1.5:52736
-ce disconnect
-```
-
-### Memory Compare
-
-```bash
-ce compare save 0x1A0000 0x100 path.json          # Save region snapshot
-ce compare save 0x1A0000 0x80 --extra 0x200..0x40 path.json  # Multi-region
-ce compare diff path.json                           # Diff snapshot vs live memory
-ce compare diff-two snap1.json snap2.json           # Diff two saved snapshots
-```
-
-### Output & Session
-
-```bash
-ce attach game -o json               # All output in JSON
-ce scan exact 100 -t i32 -o table    # Table format (default)
-ce reset                              # Reset scan session
-ce -i                                 # Interactive REPL mode
-```
-
----
-
-## Architecture
-
-```
-ce.exe (CLI + REPL)
-  ├─ process     — EnumProcesses / OpenProcess
-  ├─ memory      — ReadProcessMemory / WriteProcessMemory / Freeze daemon
-  ├─ scan        — VirtualQueryEx + rayon parallel scan
-  │   └─ scanner_client → ce_scanner.dll (in-process pipe, native speed)
-  ├─ autoasm     — Auto Assembler DSL parser + executor
-  ├─ debugger    — Hardware breakpoints (DR0-DR3) + Register I/O
-  ├─ dissect     — Structure dissect (typed fields at base+offset)
-  ├─ compare     — Memory snapshot & diff (save / live-diff / two-snapshot)
-  ├─ speedhack   — Time API hook (stub)
-  ├─ disasm/asm  — iced-x86 (feature: iced)
-  ├─ inject      — DLL / shellcode injection
-  ├─ pointer     — Multi-level pointer chain scanner + save/resume
-  ├─ remote      — ceserver TCP client (JSON protocol)
-  ├─ ctfile      — Cheat table persistence
-  ├─ trace       — Find what writes to an address
-  └─ output      — JSON / Table / Raw formatters
-```
-
----
-
-## File Structure
-
-```
-src/
-  cli/           — Argument parsing, command handling, REPL
-  engine/        — All engine modules (process, memory, scan, etc.)
-  remote/        — ceserver TCP client
-  output/        — Output formatters
-crates/
-  ce-scanner/    — Injectable DLL for native-speed scanning
-```
-
----
+- Windows x64 host
+- Rust stable toolchain
+- Permission to open the target process for query, read, write, and memory operations
 
 ## Build
 
-```bash
-cargo build                          # Minimal features
-cargo build --features iced          # + Disassembler / Assembler / NOP / JMP
-cargo build --release                # Optimized
-cargo build -p ce-scanner --release  # Scanner DLL
+```powershell
+cargo build --release
+target\release\ce.exe --help
 ```
 
----
+The default release build produces one executable and does not start an agent, daemon, injected scanner, or helper service.
+
+## Core Workflow
+
+One-shot commands select their target explicitly:
+
+```powershell
+ce ps --name game
+ce --process 1234 status
+ce --process 1234 modules
+ce --process 1234 read 0x7FF612341000 --type i32
+ce --process 1234 write 0x7FF612341000 999 --type i32
+```
+
+Use the REPL for a stateful attach/scan/refine workflow:
+
+```text
+ce repl 1234
+scan exact 100 --type i32
+scan next decreased
+scan results --offset 0 --limit 20
+read 0x7FF612341000 --type i32
+write 0x7FF612341000 999 --type i32
+freeze start 0x7FF612341000 999 --type i32
+freeze list
+exit
+```
+
+Scan completion prints one summary row. Addresses are shown only by `scan results`, which is explicitly paged.
+One-shot freeze is finite and explicit, for example `ce --process 1234 freeze start 0x7FF612341000 999 --ticks 100`.
+Watch prints compact periodic snapshots and stops after the requested number of successful reads:
+
+```powershell
+ce --process 1234 watch 0x7FF612341000 game.exe+0x1234 --type i32 --interval 500 --count 10
+```
+
+Use `--output json` for JSON Lines (one complete JSON object per snapshot) or `--output raw` for timestamped TSV.
+
+Address tables use stable IDs and the internal `.cecli.json` format. Live reads are explicit:
+
+```text
+table add 0x7FF612341000 --type i32 --description Health
+table list
+table list --live
+table set 1 999
+table freeze 1 --ticks 100
+table import-ct game.CT
+table export-ct game-export.CT
+```
+
+CT import never executes Lua or Auto Assembler. Unsupported entries are always reported. Modified imported tables require `table export-ct ... --allow-lossy` if opaque CT content cannot be preserved.
+For one-shot commands, load entries and symbols with `--table FILE.cecli.json`, for example `ce --process 1234 --table game.cecli.json table set 1 999`.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `ps` | List and filter running processes |
+| `attach`, `detach`, `status` | Manage the current REPL target |
+| `modules` | List loaded modules |
+| `read`, `write` | Read or write a typed value |
+| `scan exact`, `scan unknown` | Start a numeric scan |
+| `scan aob`, `scan string` | Start a byte-pattern or text scan |
+| `scan next` | Refine the current result set |
+| `scan results`, `scan status`, `scan undo`, `scan reset` | Inspect, roll back, or clear scan state |
+| `freeze start`, `freeze list`, `freeze stop` | Run and manage session-owned value locks |
+| `watch` | Stream finite, periodic snapshots for one or more addresses |
+| `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
+| `table` | Manage stable address entries, real freeze tasks, `.cecli.json`, and safe CT import/export |
+| `repl` | Start an interactive session |
+
+Supported scalar types are `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, and `ptr`; byte and text operations also accept `bytes`, `string`, and `unicode` where applicable.
+
+Address arguments accept decimal/hex literals, exact module names, arithmetic, parentheses, and pointer dereferences, for example `game.exe+0x1234` or `[[game.exe+0x1234]+0x10]`. Quote module names containing spaces or operators: `"my-game.exe"+0x20`.
+
+Output modes are `table`, `json`, and `raw`:
+
+```powershell
+ce --output json ps --name game
+ce --process 1234 --output raw read 0x7FF612341000 --type i32
+```
+
+Use `--state-dir PATH` to choose where scan state and REPL history are stored. Use `--table FILE.cecli.json` to load an address table for a one-shot command or as the initial REPL table.
+
+## Scope
+
+Version 1.0 intentionally excludes debugger/trace commands, injection, speedhack, Auto Assembler and Lua execution, automatic pointer scanning, structure dissect, kernel drivers, remote protocols, and background agents. Transactional patch workflows will only be exposed when their complete rollback and crash-recovery semantics are implemented.
+
+The current implementation status is in [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md). The authoritative architecture and completion criteria are in [docs/FINAL_REFACTORING_PLAN.md](docs/FINAL_REFACTORING_PLAN.md).
+
+## Verification
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+```
 
 ## License
 
-MIT
+MIT. The bundled `docs/cheat-engine` source snapshot is research material with its own upstream licensing terms and is not part of this Rust implementation's MIT source.

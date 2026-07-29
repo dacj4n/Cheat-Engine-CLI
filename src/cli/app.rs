@@ -1,22 +1,31 @@
-//! Clap command definitions.
+//! Public command-line schema.
 
 use clap::{Parser, Subcommand};
+use std::path::PathBuf;
 
-/// Cheat Engine CLI - Pure command-line memory modification tool
 #[derive(Parser, Debug)]
-#[command(name = "ce", version, about, long_about = None)]
+#[command(
+    name = "ce",
+    version,
+    about = "Command-line process memory scanner and editor",
+    disable_help_subcommand = true
+)]
 pub struct Cli {
-    /// Output format: json, table, raw
+    /// Target process ID or unambiguous process name for a one-shot command
+    #[arg(short = 'p', long = "process", global = true)]
+    pub process: Option<String>,
+
+    /// Output format
     #[arg(short = 'o', long = "output", global = true, default_value = "table")]
     pub output: String,
 
-    /// Remote server address (future)
-    #[arg(long = "remote", global = true)]
-    pub remote: Option<String>,
+    /// Directory for scan sessions, patch journals, and REPL history
+    #[arg(long = "state-dir", global = true)]
+    pub state_dir: Option<PathBuf>,
 
-    /// Enter interactive REPL mode
-    #[arg(short = 'i', long = "interactive")]
-    pub interactive: bool,
+    /// Internal .cecli.json address table to load for this process or REPL
+    #[arg(long = "table", global = true)]
+    pub table: Option<PathBuf>,
 
     #[command(subcommand)]
     pub command: Option<Cmd>,
@@ -24,468 +33,308 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
-    /// List all running processes
-    #[command(alias = "ls")]
-    List {
-        /// Filter by process name (case-insensitive)
+    /// List running processes
+    #[command(alias = "list", alias = "ls")]
+    Ps {
+        /// Case-insensitive process-name filter
         #[arg(short = 'n', long = "name")]
         name: Option<String>,
     },
 
-    /// Attach to a target process
-    Attach {
-        /// Process ID or name
-        target: String,
-    },
+    /// Attach the current REPL to a process
+    Attach { target: String },
 
-    /// Show attached process info
-    Info,
+    /// Detach the current REPL target
+    Detach,
 
-    /// List loaded modules in attached process
+    /// Show the current target
+    #[command(alias = "info")]
+    Status,
+
+    /// List modules in the target process
     Modules {
-        /// Filter by module name
         #[arg(short = 'n', long = "name")]
         name: Option<String>,
     },
 
-    /// Read value from memory address
+    /// Read a typed value
     Read {
-        /// Memory address (decimal or 0x hex)
         address: String,
-
-        /// Value type (i8/u8/i16/u16/i32/u32/i64/u64/f32/f64/bytes/string/ptr)
         #[arg(short = 't', long = "type", default_value = "i32")]
         value_type: String,
-
-        /// Number of bytes for bytes/string type
-        #[arg(short = 'n', default_value = "4")]
+        /// Byte count for bytes/UTF-8, or character count for UTF-16
+        #[arg(short = 'n', long = "count", default_value = "4")]
         count: usize,
     },
 
-    /// Write value to memory address
+    /// Write a typed value
     Write {
-        /// Memory address (decimal or 0x hex)
         address: String,
-
-        /// Value to write
         value: String,
-
-        /// Value type (i8/u8/i16/u16/i32/u32/i64/u64/f32/f64/bytes/string/ptr)
         #[arg(short = 't', long = "type", default_value = "i32")]
         value_type: String,
     },
 
-    /// Freeze a value at an address
-    Freeze {
-        /// Memory address (decimal or 0x hex)
-        address: String,
+    /// Scan process memory and manage scan results
+    #[command(subcommand)]
+    Scan(ScanCmd),
 
-        /// Value to freeze
-        value: String,
+    /// Maintain typed values with session-owned tasks
+    #[command(subcommand)]
+    Freeze(FreezeCmd),
 
-        /// Value type
+    /// Print repeated typed snapshots for one or more addresses
+    Watch {
+        #[arg(required = true)]
+        addresses: Vec<String>,
         #[arg(short = 't', long = "type", default_value = "i32")]
         value_type: String,
-
-        /// Freeze interval in milliseconds
-        #[arg(short = 'i', long = "interval", default_value = "100")]
-        interval_ms: u64,
-
-        /// Background daemon mode (return immediately, freeze runs in background)
-        #[arg(short = 'b', long = "bg", default_value = "false")]
-        bg: bool,
+        #[arg(long, default_value = "500", value_parser = parse_task_interval)]
+        interval: u64,
+        /// Number of successful snapshots
+        #[arg(long, default_value = "10", value_parser = parse_positive_u64)]
+        count: u64,
+        /// Byte count for bytes/UTF-8, or character count for UTF-16
+        #[arg(long, default_value = "4", value_parser = parse_positive_usize)]
+        size: usize,
     },
 
-    /// Scan memory for values
-    #[command(alias = "search")]
-    Scan {
-        /// Scan mode: exact, first, next, increased, decreased, changed, unchanged, bigger, smaller
-        #[command(subcommand)]
-        scan_cmd: ScanCmd,
-    },
-
-    /// Disassemble code at address
-    Disasm {
-        /// Memory address
+    /// Hex and ASCII memory dump
+    Dump {
         address: String,
-
-        /// Number of instructions to disassemble
-        #[arg(short = 'n', default_value = "10")]
-        count: usize,
-    },
-
-    /// Assemble instructions into bytes (Phase 2)
-    Asm {
-        /// Assembly instruction(s) to encode
-        instructions: Vec<String>,
-    },
-
-    /// Inject DLL or shellcode into target process
-    Inject {
-        /// Injection mode: dll or shellcode
-        #[arg(short = 'm', long = "mode", default_value = "dll")]
-        mode: String,
-
-        /// DLL path or hex shellcode bytes
-        payload: String,
-    },
-
-    /// Inject scanner DLL into target for native-speed scanning
-    #[command(name = "scanner")]
-    InjectScanner,
-
-    /// Hex dump memory with ASCII + disasm
-    #[command(name = "dump")]
-    HexDump {
-        /// Memory address
-        address: String,
-
-        /// Bytes to dump
         #[arg(short = 'n', long = "count", default_value = "256")]
         count: usize,
     },
 
-    /// Write assembled code to target
-    #[command(name = "asm-write")]
-    AsmWrite {
-        /// Target address
+    /// Disassemble target memory
+    Disasm {
         address: String,
-
-        /// Assembly instructions to assemble and write
-        instructions: Vec<String>,
-    },
-
-    /// NOP instructions at address
-    #[command(name = "nop")]
-    NopCode {
-        /// Address to NOP
-        address: String,
-
-        /// Number of bytes to NOP
-        #[arg(default_value = "5")]
+        #[arg(short = 'n', long = "count", default_value = "10")]
         count: usize,
     },
 
-    /// Write a JMP instruction
-    #[command(name = "jmp")]
-    JmpCode {
-        /// Source address
-        from: String,
-
-        /// Destination address
-        to: String,
+    /// Assemble x86/x64 instructions to bytes
+    Asm {
+        #[arg(required = true)]
+        instructions: Vec<String>,
+        #[arg(long, default_value = "64", value_parser = parse_bitness)]
+        bitness: u32,
+        /// Address where the first instruction will be placed (required for meaningful relative branches)
+        #[arg(long, default_value = "0")]
+        ip: String,
     },
 
-    /// Find what writes to an address
-    #[command(name = "trace")]
-    FindWrites {
-        /// Address to trace
-        address: String,
-
-        /// Size in bytes
-        #[arg(short = 's', long = "size", default_value = "4")]
-        size: usize,
-
-        /// Timeout in seconds
-        #[arg(short = 't', long = "timeout", default_value = "30")]
-        timeout: u64,
-    },
-
-    /// CT table file operations
+    /// Manage the current address table
     #[command(subcommand)]
-    Ct(CtCmd),
+    Table(TableCmd),
 
-    /// Reset scan session (clear previous scan results)
-    Reset,
-
-    /// Connect to remote ceserver (e.g. 192.168.1.5:52736)
-    #[command(name = "connect")]
-    Connect {
-        /// Host:port (default port 52736)
-        target: String,
+    /// Start an interactive session
+    Repl {
+        /// Optional initial target process
+        target: Option<String>,
     },
+}
 
-    /// Disconnect from remote ceserver
-    #[command(name = "disconnect")]
-    Disconnect,
-
-    /// Hardware breakpoints
-    #[command(subcommand)]
-    Breakpoint(BreakpointCmd),
-
-    /// Software breakpoint (INT3 at address)
-    #[command(name = "int3")]
-    SetInt3 {
+#[derive(Subcommand, Debug)]
+pub enum FreezeCmd {
+    /// Start a freeze task
+    Start {
         address: String,
-    },
-
-    /// Restore all INT3 breakpoints
-    #[command(name = "restore")]
-    RestoreInt3,
-
-    /// Single-step current instruction
-    #[command(name = "step")]
-    StepInto,
-
-    /// Read CPU registers
-    Registers,
-
-    /// Set CPU register value
-    SetReg {
-        /// Register name (RAX/RBX/RCX/RDX/RSI/RDI/RBP/RSP/RIP/R8-R15)
-        reg: String,
-
-        /// Value (hex or decimal)
         value: String,
-    },
-
-    /// Speed hack (time manipulation)
-    Speed {
-        /// Speed multiplier (0.5 = half, 2.0 = double, 1.0 = normal)
-        multiplier: f64,
-    },
-
-    /// Find pointer chains to a target address
-    Pointer {
-        /// Target address to find chains for
-        address: String,
-
-        /// Maximum chain depth
-        #[arg(short = 'd', long = "depth", default_value = "3")]
-        max_depth: usize,
-
-        /// Maximum offset per level
-        #[arg(short = 'o', long = "max-offset", default_value = "65536")]
-        max_offset: u32,
-
-        /// Save results to file for later resumption
-        #[arg(long = "save")]
-        save: Option<String>,
-
-        /// Resume from a saved pointer scan file
-        #[arg(long = "resume")]
-        resume: Option<String>,
-    },
-
-    /// Structure dissect — define offsets from a base address
-    #[command(name = "dissect")]
-    Dissect {
-        #[command(subcommand)]
-        cmd: DissectCmd,
-    },
-
-    /// Memory snapshot & diff — compare memory between two points
-    #[command(name = "compare")]
-    Compare {
-        #[command(subcommand)]
-        cmd: CompareCmd,
-    },
-
-    /// Run an Auto Assembler script
-    Exec {
-        /// Path to AA script file, or inline script with -e
-        file: Option<String>,
-
-        /// Inline AA script to execute
-        #[arg(short = 'e', long = "eval")]
-        inline: Option<String>,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum DissectCmd {
-    /// Add a field at base+offset with type
-    #[command(name = "add")]
-    Add {
-        /// Field name
-        name: String,
-        /// Base address
-        base: String,
-        /// Byte offset from base
-        offset: String,
-        /// Value type (i32, f32, ptr, etc.)
-        #[arg(default_value = "i32")]
-        vtype: String,
-    },
-    /// Show structure with current values
-    #[command(name = "show")]
-    Show,
-    /// Watch structure live (update every N ms)
-    Watch {
-        /// Update interval in ms
-        #[arg(short = 'i', long = "interval", default_value = "500")]
+        #[arg(short = 't', long = "type", default_value = "i32")]
+        value_type: String,
+        #[arg(long, default_value = "100", value_parser = parse_task_interval)]
         interval: u64,
-        /// Stop after N updates
-        #[arg(short = 'c', long = "count")]
-        count: Option<usize>,
+        /// Stop after this many successful ticks; required for one-shot use
+        #[arg(long, value_parser = parse_positive_u64)]
+        ticks: Option<u64>,
+        #[arg(long)]
+        no_verify: bool,
     },
-    /// Load structure definition from JSON
-    #[command(name = "load")]
-    Load {
-        path: String,
-    },
-    /// Save structure definition to JSON
-    #[command(name = "save")]
-    Save {
-        path: String,
-    },
-    /// Clear current structure
-    #[command(name = "clear")]
-    Clear,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum CompareCmd {
-    /// Save a memory region snapshot to file
-    #[command(name = "save")]
-    Save {
-        /// Base address
-        base: String,
-        /// Size in bytes
-        size: String,
-        /// Multiple base..size pairs (e.g. 0x1000..0x80)
-        #[arg(long = "extra")]
-        extra: Vec<String>,
-        /// Output file path
-        path: String,
-    },
-    /// Diff a saved snapshot against live memory
-    #[command(name = "diff")]
-    Diff {
-        /// Snapshot file to compare against
-        path: String,
-    },
-    /// Diff two saved snapshots (no live process needed)
-    #[command(name = "diff-two")]
-    DiffTwo {
-        /// First snapshot file
-        first: String,
-        /// Second snapshot file
-        second: String,
-    },
+    /// List tasks in the current REPL session
+    List,
+    /// Stop and join one task
+    Stop { id: u64 },
 }
 
 #[derive(Subcommand, Debug)]
 pub enum ScanCmd {
-    /// Array of Bytes pattern scan (supports ?? wildcards)
-    Aob {
-        /// AOB pattern parts (space-separated hex bytes)
-        pattern: Vec<String>,
-
-        /// Memory region
-        #[arg(short = 'r', long = "region")]
-        region: Option<String>,
-
-        /// Module name to restrict scan (e.g. game.dll)
-        #[arg(short = 'm', long = "module")]
-        module: Option<String>,
-    },
-
-    /// Unknown initial value scan (captures all addresses)
-    #[command(alias = "unk")]
-    Unknown {
-        /// Value type (4-byte aligned capture)
-        #[arg(short = 't', long = "type", default_value = "i32")]
-        value_type: String,
-    },
-
-    /// First scan for exact value
+    /// First scan for an exact value
     Exact {
-        /// Value to search for
         value: String,
-
-        /// Value type
         #[arg(short = 't', long = "type", default_value = "i32")]
         value_type: String,
-
-        /// Memory region (e.g. 0x400000..0x500000)
         #[arg(short = 'r', long = "region")]
         region: Option<String>,
-
-        /// Module name to restrict scan (e.g. game.dll)
-        #[arg(short = 'm', long = "module")]
+        #[arg(short = 'm', long = "module", conflicts_with = "region")]
         module: Option<String>,
     },
 
-    /// Next scan (filter previous results)
+    /// First scan with unknown initial values
+    Unknown {
+        #[arg(short = 't', long = "type", default_value = "i32")]
+        value_type: String,
+    },
+
+    /// Scan an array-of-bytes pattern; use ?? for wildcards
+    Aob {
+        #[arg(required = true)]
+        pattern: Vec<String>,
+        #[arg(short = 'r', long = "region")]
+        region: Option<String>,
+        #[arg(short = 'm', long = "module", conflicts_with = "region")]
+        module: Option<String>,
+    },
+
+    /// Scan UTF-8 or UTF-16 text
+    String {
+        text: String,
+        #[arg(long = "encoding", default_value = "utf8", value_parser = ["utf8", "utf16"])]
+        encoding: String,
+    },
+
+    /// Filter the current scan results
     Next {
         mode: String,
-        #[arg(short = 'v', long = "value")]
         value: Option<String>,
-        #[arg(short = 't', long = "type", default_value = "i32")]
-        value_type: Option<String>,
+        #[arg(long = "value2")]
+        value2: Option<String>,
     },
 
-    /// Scan for ASCII/Unicode text
-    #[command(name = "string")]
-    ScanString {
-        /// Text to search for
-        text: String,
-
-        /// Use UTF-16 (Unicode) encoding
-        #[arg(short = 'u', long = "unicode")]
-        unicode: bool,
+    /// Show a page of current results
+    Results {
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "20", value_parser = parse_result_limit)]
+        limit: usize,
     },
 
-    /// Scan one value against all numeric types
-    #[command(name = "all")]
-    ScanAll {
-        /// Value to scan
-        value: String,
-    },
+    /// Show current scan metadata
+    Status,
+
+    /// Restore the previous scan generation
+    Undo,
+
+    /// Clear the current scan
+    Reset,
 }
 
-/// Hardware breakpoint subcommands
-#[derive(Subcommand, Debug)]
-pub enum BreakpointCmd {
-    /// Set a hardware breakpoint
-    Set {
-        /// Address to break on
-        address: String,
-
-        /// Breakpoint type: execute, read, write
-        #[arg(short = 't', long = "type", default_value = "execute")]
-        bptype: String,
-
-        /// Size for read/write breakpoints (1, 2, 4, 8)
-        #[arg(short = 's', long = "size", default_value = "4")]
-        size: usize,
-    },
-    /// List active breakpoints
-    List,
-    /// Remove a breakpoint by ID
-    Remove {
-        id: usize,
-    },
+pub(crate) fn parse_result_limit(value: &str) -> Result<usize, String> {
+    let value = value
+        .parse::<usize>()
+        .map_err(|_| "limit must be an integer".to_string())?;
+    if (1..=10_000).contains(&value) {
+        Ok(value)
+    } else {
+        Err("limit must be between 1 and 10000".to_string())
+    }
 }
 
-/// CT table subcommands
+fn parse_bitness(value: &str) -> Result<u32, String> {
+    match value {
+        "32" => Ok(32),
+        "64" => Ok(64),
+        _ => Err("bitness must be 32 or 64".to_string()),
+    }
+}
+
+fn parse_task_interval(value: &str) -> Result<u64, String> {
+    let value = value
+        .parse::<u64>()
+        .map_err(|_| "interval must be an integer number of milliseconds".to_string())?;
+    if value >= 10 {
+        Ok(value)
+    } else {
+        Err("interval must be at least 10 milliseconds".to_string())
+    }
+}
+
+fn parse_positive_u64(value: &str) -> Result<u64, String> {
+    let value = value
+        .parse::<u64>()
+        .map_err(|_| "value must be a positive integer".to_string())?;
+    if value > 0 {
+        Ok(value)
+    } else {
+        Err("value must be greater than zero".to_string())
+    }
+}
+
+fn parse_positive_usize(value: &str) -> Result<usize, String> {
+    let value = value
+        .parse::<usize>()
+        .map_err(|_| "value must be a positive integer".to_string())?;
+    if value > 0 {
+        Ok(value)
+    } else {
+        Err("value must be greater than zero".to_string())
+    }
+}
+
 #[derive(Subcommand, Debug)]
-pub enum CtCmd {
-    /// Add an entry to the table
+pub enum TableCmd {
+    /// Add an address to the current table
     Add {
-        description: String,
         address: String,
         #[arg(short = 't', long = "type", default_value = "i32")]
         value_type: String,
+        #[arg(short = 'd', long = "description", default_value = "Address")]
+        description: String,
     },
-    /// Remove an entry by index
-    Rm {
-        index: usize,
+    /// List current entries without reading memory unless --live is set
+    List {
+        #[arg(long)]
+        live: bool,
     },
-    /// Freeze an entry by index
+    /// Write a value through an entry's address and type
+    Set { id: u64, value: String },
+    /// Freeze an entry using a real session-owned task
     Freeze {
-        index: usize,
+        id: u64,
+        value: Option<String>,
+        #[arg(long, default_value = "100", value_parser = parse_task_interval)]
+        interval: u64,
+        /// Stop after this many successful ticks; required for one-shot use
+        #[arg(long, value_parser = parse_positive_u64)]
+        ticks: Option<u64>,
+        #[arg(long)]
+        no_verify: bool,
     },
-    /// List all entries
+    /// Stop and join the task freezing an entry
+    Unfreeze { id: u64 },
+    /// Remove an entry by ID
+    Remove { id: u64 },
+    /// Save the internal JSON table
+    Save { path: String },
+    /// Load the internal JSON table
+    Load { path: String },
+    /// Safely import the supported subset of a Cheat Engine CT file
+    ImportCt {
+        path: String,
+        /// Reject the entire import if any entry is unsupported
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Export the current table to Cheat Engine CT XML
+    ExportCt {
+        path: String,
+        /// Permit omission of opaque unsupported content after modifications
+        #[arg(long)]
+        allow_lossy: bool,
+    },
+    /// Manage case-sensitive user symbols
+    Symbol {
+        #[command(subcommand)]
+        command: TableSymbolCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TableSymbolCmd {
+    /// Create or replace a symbol
+    Set { name: String, address: String },
+    /// List symbols and their current resolved addresses
     List,
-    /// Save table to file
-    Save {
-        #[arg(default_value = "table.ct")]
-        path: String,
-    },
-    /// Load table from file
-    Load {
-        path: String,
-    },
+    /// Remove a symbol
+    Remove { name: String },
 }

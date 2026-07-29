@@ -2,289 +2,282 @@
 //!
 //! Reference: CE's memscan.pas — TScanController.FirstScan / NextScan
 //!
-//! Sessions are persisted to disk via JSON in %LOCALAPPDATA%\ce\sessions\{pid}.json
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use anyhow::{bail, Context, Result};
+use serde::Serialize;
+use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, bail};
-use comfy_table::Table;
-use rayon::prelude::*;
-
+use crate::engine::context::{Engine, Session};
 use crate::engine::process;
-use crate::engine::scan::types::{ScanCompareMode, ScanResult, ValueType};
+use crate::engine::scan::types::{
+    ScanCompareMode, ScanMetadata, ScanResult, ScanSession, ValueType, SCAN_SESSION_SCHEMA_VERSION,
+};
 use crate::engine::scan::worker;
+use crate::storage::scan_store::{
+    GenerationSpec, GenerationWriter, ScanManifest, ScanParameters, ScanRange, ScanStore,
+};
 
-/// Global scan results for next scan iteration
-static SCAN_RESULTS: std::sync::LazyLock<Mutex<Vec<ScanResult>>> =
-    std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
-
-/// Global scan count
-static SCAN_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Global flag: persistence enabled
-static USE_PERSISTENCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
-// ─── Session Persistence ──────────────────────────────────────────────────────
-
-/// Get session file path for a PID
-fn session_path(pid: u32) -> PathBuf {
-    let dir = std::env::var("LOCALAPPDATA")
-        .map(|p| PathBuf::from(p).join("ce").join("sessions"))
-        .unwrap_or_else(|_| PathBuf::from("sessions"));
-    let _ = fs::create_dir_all(&dir);
-    dir.join(format!("{}.json", pid))
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanSummary {
+    pub scan_id: String,
+    pub generation: usize,
+    pub operation: String,
+    pub previous_matches: Option<u64>,
+    pub matches: u64,
+    pub metadata: ScanMetadata,
 }
 
-/// Save current scan results to session file
-fn save_session() -> Result<()> {
-    if !USE_PERSISTENCE.load(std::sync::atomic::Ordering::Relaxed) {
+#[derive(Debug, Clone)]
+pub struct ScanPage {
+    pub results: Vec<ScanResult>,
+    pub total: u64,
+}
+
+fn active_session(engine: &Engine) -> Result<std::sync::Arc<Session>> {
+    engine
+        .active_session()?
+        .context("No process attached. Use 'attach PID' first.")
+}
+
+fn load_session(owner: &Session) -> Result<()> {
+    let identity = owner.target().identity();
+    let store = ScanStore::from_state_dir();
+    let Some(manifest) = store.active_manifest(&identity)? else {
         return Ok(());
-    }
-    let pid = process::get_attached()
-        .map(|a| a.pid)
-        .or_else(process::load_session_pid);
-    if let Some(pid) = pid {
-        let path = session_path(pid);
-        let results = match SCAN_RESULTS.lock() {
-            Ok(g) => g.clone(),
-            Err(_) => return Ok(()),
-        };
-        let data = serde_json::to_string(&results)?;
-        fs::write(&path, &data).with_context(|| format!("Failed to write session: {:?}", path))?;
-        log::debug!("Session saved: {:?} ({} results)", path, results.len());
-    }
-    Ok(())
-}
-
-/// Load scan results from session file into SCAN_RESULTS
-fn load_session() -> Result<()> {
-    if !USE_PERSISTENCE.load(std::sync::atomic::Ordering::Relaxed) {
-        return Ok(());
-    }
-    let pid = process::get_attached()
-        .map(|a| a.pid)
-        .or_else(process::load_session_pid);
-    if let Some(pid) = pid {
-        let path = session_path(pid);
-        if !path.exists() {
-            return Ok(());
-        }
-        let data = fs::read_to_string(&path)
-            .with_context(|| format!("Failed to read session: {:?}", path))?;
-        let results: Vec<ScanResult> = serde_json::from_str(&data)?;
-        let count = results.len();
-        match SCAN_RESULTS.lock() {
-            Ok(mut g) => *g = results,
-            Err(e) => bail!("Lock poisoned: {}", e),
-        }
-        log::debug!("Session loaded: {:?} ({} results)", path, count);
-    }
-    Ok(())
-}
-
-/// Public AOB scan with optional region — used by Auto Assembler executor
-pub fn aob_scan_internal(pattern: &str, region: Option<(usize, usize)>) -> Result<Vec<ScanResult>> {
-    use crate::engine::scan::worker::{parse_aob_pattern, scan_aob};
-
-    let aob = parse_aob_pattern(pattern)
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
-
-    let h = process::get_handle()
-        .context("No process attached. Use 'attach PID' first.")?;
-
-    let regions = if let Some(r) = region {
-        vec![r]
-    } else {
-        enumerate_regions(h)?
     };
-
-    let mut results = Vec::new();
-    for &(start, end) in &regions {
-        if results.len() >= 10 { break; }
-        let region_size = end.saturating_sub(start);
-        if region_size < aob.len() { continue; }
-
-        let chunk_size = 65536;
-        let mut offset = 0usize;
-        while offset < region_size {
-            let read_size = (chunk_size + aob.len()).min(region_size - offset);
-            let addr = start + offset;
-            let buffer = match process::get_handle() {
-                Some(h) => {
-                    let mut buf = vec![0u8; read_size];
-                    let mut bytes_read: usize = 0;
-                    unsafe {
-                        let _ = windows::Win32::System::Diagnostics::Debug::ReadProcessMemory(
-                            h, addr as *const _, buf.as_mut_ptr() as *mut _,
-                            buf.len(), Some(&mut bytes_read),
-                        );
-                    }
-                    if bytes_read == 0 { offset += chunk_size; continue; }
-                    buf.truncate(bytes_read);
-                    buf
-                }
-                None => break,
-            };
-            let matches = scan_aob(&buffer, addr, &aob);
-            results.extend(matches);
-            if results.len() >= 10 { break; }
-            offset += chunk_size;
-        }
-    }
-    Ok(results)
-}
-
-/// Save scan results from scanner DLL for cross-process next_scan
-pub fn save_scanner_results(results: &[ScanResult]) -> Result<()> {
-    match SCAN_RESULTS.lock() {
-        Ok(mut guard) => *guard = results.to_vec(),
-        Err(e) => bail!("Lock poisoned: {}", e),
-    }
-    SCAN_COUNT.store(1, std::sync::atomic::Ordering::SeqCst);
-    let _ = save_session();
+    let scan = session_from_manifest(&manifest)?;
+    owner.replace_scan(scan)?;
     Ok(())
 }
 
-/// Get current scan results (for scanner DLL next_scan)
-pub fn get_scan_results() -> Vec<ScanResult> {
-    // Try memory first, then disk
-    match SCAN_RESULTS.lock() {
-        Ok(g) => {
-            if !g.is_empty() { return g.clone(); }
-        }
-        Err(_) => {}
-    }
-    let _ = load_session();
-    match SCAN_RESULTS.lock() {
-        Ok(g) => g.clone(),
-        Err(_) => vec![],
-    }
+fn begin_generation(
+    owner: &Session,
+    metadata: ScanMetadata,
+    scan_number: usize,
+    operation: &str,
+    value_type: ValueType,
+    value_size: usize,
+) -> Result<GenerationWriter> {
+    let identity = owner.target().identity();
+    let store = ScanStore::from_state_dir();
+    let scan_id = if scan_number == 1 {
+        store.create_scan_id(&identity)?
+    } else {
+        scan_session(owner)?
+            .scan_id
+            .context("Current scan has no scan ID; run 'scan reset' and rescan")?
+    };
+    store.begin_generation(GenerationSpec {
+        scan_id,
+        identity,
+        generation: scan_number as u64,
+        value_type,
+        value_size,
+        operation: operation.to_string(),
+        metadata,
+    })
 }
 
-/// Clear the session file for the currently attached PID
-pub fn reset_session() -> Result<()> {
-    if let Some(attached) = process::get_attached() {
-        let path = session_path(attached.pid);
-        if path.exists() {
-            fs::remove_file(&path)?;
-        }
-        match SCAN_RESULTS.lock() {
-            Ok(mut g) => *g = Vec::new(),
-            Err(_) => {}
-        }
-        SCAN_COUNT.store(0, std::sync::atomic::Ordering::SeqCst);
-        println!("Scan session reset for PID {}", attached.pid);
+fn finish_generation(
+    owner: &Session,
+    mut writer: GenerationWriter,
+    metadata: ScanMetadata,
+) -> Result<ScanManifest> {
+    writer.set_metadata(metadata);
+    let manifest = writer.commit()?;
+    owner.replace_scan(session_from_manifest(&manifest)?)?;
+    Ok(manifest)
+}
+
+fn session_from_manifest(manifest: &ScanManifest) -> Result<ScanSession> {
+    Ok(ScanSession {
+        schema_version: SCAN_SESSION_SCHEMA_VERSION,
+        scan_id: Some(manifest.scan_id.clone()),
+        target_pid: manifest.target.pid,
+        target_creation_time: Some(manifest.target.creation_time),
+        target_image_path: Some(manifest.target.normalized_image_path.clone()),
+        target_is_64bit: Some(manifest.target.is_64bit),
+        target_pointer_width: Some(manifest.target.pointer_width),
+        scan_number: usize::try_from(manifest.generation)?,
+        result_count: manifest.result_count,
+        value_type: Some(manifest.value_type),
+        value_size: manifest.value_size as usize,
+        results: Vec::new(),
+        metadata: manifest.metadata.clone(),
+    })
+}
+
+fn scan_session(owner: &Session) -> Result<ScanSession> {
+    let in_memory = owner.scan_snapshot()?;
+    if in_memory.scan_number > 0 {
+        return Ok(in_memory);
+    }
+    load_session(owner)?;
+    owner.scan_snapshot()
+}
+
+/// Get current scan results.
+pub fn get_scan_results(engine: &Engine) -> Vec<ScanResult> {
+    get_scan_manifest(engine)
+        .and_then(|manifest| ScanStore::from_state_dir().read_all(&manifest))
+        .unwrap_or_else(|error| {
+            log::warn!("Failed to load scan session: {error:#}");
+            Vec::new()
+        })
+}
+
+pub fn get_scan_session(engine: &Engine) -> Result<ScanSession> {
+    let owner = active_session(engine)?;
+    scan_session(&owner)
+}
+
+pub fn get_scan_page(engine: &Engine, offset: u64, limit: usize) -> Result<ScanPage> {
+    let owner = active_session(engine)?;
+    let identity = owner.target().identity();
+    let store = ScanStore::from_state_dir();
+    let manifest = store
+        .active_manifest(&identity)?
+        .context("No previous scan results. Run 'scan exact' first")?;
+    Ok(ScanPage {
+        results: store.read_page(&manifest, offset, limit)?,
+        total: manifest.result_count,
+    })
+}
+
+pub fn get_scan_manifest(engine: &Engine) -> Result<ScanManifest> {
+    let owner = active_session(engine)?;
+    ScanStore::from_state_dir()
+        .active_manifest(&owner.target().identity())?
+        .context("No previous scan results. Run 'scan exact' first")
+}
+
+pub fn reset_session(engine: &Engine) -> Result<()> {
+    if engine.active_target()?.is_some() {
+        let owner = active_session(engine)?;
+        ScanStore::from_state_dir().reset_active(&owner.target().identity())?;
+        owner.reset_scan()?;
     }
     Ok(())
+}
+
+pub fn undo_scan(engine: &Engine) -> Result<ScanSummary> {
+    let owner = active_session(engine)?;
+    let identity = owner.target().identity();
+    let store = ScanStore::from_state_dir();
+    let current = store
+        .active_manifest(&identity)?
+        .context("No previous scan results. Run 'scan exact' first")?;
+    let manifest = store.undo_active(&identity)?;
+    owner.replace_scan(session_from_manifest(&manifest)?)?;
+    Ok(ScanSummary {
+        scan_id: manifest.scan_id.clone(),
+        generation: usize::try_from(manifest.generation)?,
+        operation: "undo".to_string(),
+        previous_matches: Some(current.result_count),
+        matches: manifest.result_count,
+        metadata: manifest.metadata,
+    })
 }
 
 /// Run an "unknown initial value" scan — capture all memory values
-pub fn first_scan_unknown(vtype: &ValueType) -> Result<()> {
-    let h = process::get_handle()
-        .context("No process attached. Use 'attach PID' first.")?;
-
-    let is_64bit = process::get_attached()
-        .map(|a| a.is_64bit)
-        .unwrap_or(true);
+pub fn first_scan_unknown(engine: &Engine, vtype: &ValueType) -> Result<ScanSummary> {
+    let owner = active_session(engine)?;
+    let target = owner.target();
+    let is_64bit = target.info().is_64bit;
 
     let value_size = vtype.size(is_64bit).max(1);
-    let regions = enumerate_regions(h)?;
+    let regions = enumerate_regions(&target, None)?;
 
-    println!(
-        "Unknown initial scan: {} regions, {} bytes per value...",
-        regions.len(), value_size
-    );
-
-    let raw_handle = h.0 as usize;
-
-    // Sequential scan with generous global result cap
-    let max_total = 3_000_000usize;
-    let mut results: Vec<ScanResult> = Vec::with_capacity(max_total);
+    let mut metadata = ScanMetadata {
+        complete: true,
+        truncated: false,
+        total_regions: regions.len(),
+        scanned_regions: 0,
+        skipped_regions: 0,
+        error_count: 0,
+        result_limit: None,
+        total_bytes: total_region_bytes(&regions),
+        scanned_bytes: 0,
+        skipped_bytes: 0,
+        alignment: 1,
+    };
+    let operation = format!("unknown:{vtype}");
+    let mut writer = begin_generation(&owner, metadata.clone(), 1, &operation, *vtype, value_size)?;
+    writer.set_parameters(scan_parameters("unknown", None, None, None));
 
     for &(start, end) in &regions {
-        if results.len() >= max_total { break; }
-        if let Ok(mut rgn) = unknown_scan_region(raw_handle, start, end, value_size, vtype) {
-            let remaining = max_total.saturating_sub(results.len());
-            if rgn.len() > remaining {
-                rgn.truncate(remaining);
-            }
-            results.extend(rgn);
+        let outcome = unknown_scan_region(&target, start, end, value_size, &mut writer)?;
+        metadata.error_count += outcome.error_count;
+        metadata.scanned_bytes = metadata.scanned_bytes.saturating_add(outcome.scanned_bytes);
+        metadata.skipped_bytes = metadata.skipped_bytes.saturating_add(outcome.skipped_bytes);
+        if outcome.read_succeeded {
+            metadata.scanned_regions += 1;
+        } else {
+            metadata.skipped_regions += 1;
         }
     }
+    metadata.complete = !metadata.truncated
+        && metadata.error_count == 0
+        && metadata.skipped_regions == 0
+        && metadata.skipped_bytes == 0;
 
-    match SCAN_RESULTS.lock() {
-        Ok(mut guard) => *guard = results.clone(),
-        Err(e) => bail!("Failed to store scan results: {}", e),
-    }
-    SCAN_COUNT.store(1, std::sync::atomic::Ordering::SeqCst);
-    let _ = save_session();
-
-    println!("Captured {} addresses.", results.len());
-    Ok(())
+    let manifest = finish_generation(&owner, writer, metadata.clone())?;
+    Ok(ScanSummary {
+        scan_id: manifest.scan_id.clone(),
+        generation: 1,
+        operation,
+        previous_matches: None,
+        matches: manifest.result_count,
+        metadata,
+    })
 }
 
 /// Scan a region capturing all addresses
-fn unknown_scan_region(_raw_handle: usize, start: usize, end: usize, value_size: usize, vtype: &ValueType) -> Result<Vec<ScanResult>> {
+fn unknown_scan_region(
+    target: &process::TargetProcess,
+    start: usize,
+    end: usize,
+    value_size: usize,
+    writer: &mut GenerationWriter,
+) -> Result<RegionScanOutcome> {
     let region_size = end.saturating_sub(start);
-    if region_size < value_size { return Ok(vec![]); }
-
-    let chunk_size = 524288; // 512KB
-    let mut offset = 0usize;
-    let mut results = Vec::with_capacity(65536);
-
-    let region_size = region_size.min(16 * 1024 * 1024); // cap at 16MB per region
-    'outer: while offset < region_size {
-        let read_size = (chunk_size + value_size).min(region_size - offset);
-        let addr = start + offset;
-
-        let buffer = match process::get_handle() {
-            Some(h) => {
-                let mut buf = vec![0u8; read_size];
-                let mut bytes_read: usize = 0;
-                let result = unsafe {
-                    windows::Win32::System::Diagnostics::Debug::ReadProcessMemory(
-                        h, addr as *const _, buf.as_mut_ptr() as *mut _,
-                        buf.len(), Some(&mut bytes_read),
-                    )
-                };
-                if result.is_err() { offset += chunk_size; continue; }
-                buf.truncate(bytes_read);
-                buf
-            }
-            None => break,
-        };
-        if buffer.is_empty() { offset += chunk_size; continue; }
-
-        let end_pos = buffer.len().saturating_sub(value_size) + 1;
-        for i in (0..end_pos).step_by(1) {
-            if results.len() >= 500_000 {
-                break 'outer;
-            }
-            results.push(ScanResult::new(
-                addr + i,
-                buffer[i..i + value_size].to_vec(),
-                *vtype,
-            ));
-        }
-        offset += chunk_size;
+    if region_size < value_size {
+        return Ok(RegionScanOutcome {
+            read_succeeded: true,
+            scanned_bytes: region_size as u64,
+            ..RegionScanOutcome::default()
+        });
     }
-    Ok(results)
+
+    scan_region_windows(
+        target,
+        start,
+        end,
+        512 * 1024,
+        value_size.saturating_sub(1),
+        |buffer, addr, primary_len| {
+            if buffer.len() < value_size {
+                return Ok(());
+            }
+            let end_pos = (buffer.len() - value_size + 1).min(primary_len);
+            for i in 0..end_pos {
+                writer.push_raw(addr + i, &buffer[i..i + value_size])?;
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Run the first exact-value scan across memory regions
 pub fn first_scan_exact(
+    engine: &Engine,
     value: &str,
     vtype: &ValueType,
     region: Option<(usize, usize)>,
-) -> Result<()> {
-    let h = process::get_handle()
-        .context("No process attached. Use 'attach PID' first.")?;
-
-    let is_64bit = process::get_attached()
-        .map(|a| a.is_64bit)
-        .unwrap_or(true);
+) -> Result<ScanSummary> {
+    let owner = active_session(engine)?;
+    let target = owner.target();
+    let is_64bit = target.info().is_64bit;
 
     let target_bytes = parse_scan_value(value, vtype, is_64bit)?;
     let value_size = if vtype.size(is_64bit) > 0 {
@@ -299,51 +292,55 @@ pub fn first_scan_exact(
     };
 
     // Enumerate memory regions
-    let regions = if let Some((start, end)) = region {
-        vec![(start, end)]
-    } else {
-        enumerate_regions(h)?
+    let regions = enumerate_regions(&target, region)?;
+
+    let operation = format!("exact:{vtype}");
+    let mut metadata = ScanMetadata {
+        complete: true,
+        truncated: false,
+        total_regions: regions.len(),
+        scanned_regions: 0,
+        skipped_regions: 0,
+        error_count: 0,
+        result_limit: None,
+        total_bytes: total_region_bytes(&regions),
+        scanned_bytes: 0,
+        skipped_bytes: 0,
+        alignment: 1,
     };
-
-    println!(
-        "Scanning {} memory regions for {} value '{}' ({} bytes)...",
-        regions.len(),
-        vtype,
-        value,
-        value_size,
-    );
-
-    let total_memory: usize = regions.iter().map(|(s, e)| e - s).sum();
-    println!(
-        "Total scannable memory: {:.2} MB",
-        total_memory as f64 / 1024.0 / 1024.0
-    );
-
-    // Convert HANDLE to raw value for Send+Sync across threads
-    let raw_handle = h.0 as usize;
-
-    // Parallel scan across all regions
-    let results: Vec<ScanResult> = regions
-        .par_iter()
-        .flat_map(|&(start, end)| {
-            scan_region(raw_handle, start, end, &target_bytes, vtype, is_64bit, value_size)
-                .unwrap_or_default()
-        })
-        .collect();
-
-    // Store for next scan
-    match SCAN_RESULTS.lock() {
-        Ok(mut guard) => *guard = results.clone(),
-        Err(e) => bail!("Failed to acquire scan results lock: {}", e),
+    let mut writer = begin_generation(&owner, metadata.clone(), 1, &operation, *vtype, value_size)?;
+    writer.set_parameters(scan_parameters("exact", Some(value), region, None));
+    for &(start, end) in &regions {
+        let outcome = scan_region(
+            &target,
+            start,
+            end,
+            &target_bytes,
+            vtype,
+            value_size,
+            &mut writer,
+        )?;
+        metadata.error_count += outcome.error_count;
+        metadata.scanned_bytes = metadata.scanned_bytes.saturating_add(outcome.scanned_bytes);
+        metadata.skipped_bytes = metadata.skipped_bytes.saturating_add(outcome.skipped_bytes);
+        if outcome.read_succeeded {
+            metadata.scanned_regions += 1;
+        } else {
+            metadata.skipped_regions += 1;
+        }
     }
-    SCAN_COUNT.store(1, std::sync::atomic::Ordering::SeqCst);
+    metadata.complete =
+        metadata.error_count == 0 && metadata.skipped_regions == 0 && metadata.skipped_bytes == 0;
 
-    // Persist to disk
-    let _ = save_session();
-
-    // Display results
-    display_results(&results, vtype, is_64bit, 1)?;
-    Ok(())
+    let manifest = finish_generation(&owner, writer, metadata.clone())?;
+    Ok(ScanSummary {
+        scan_id: manifest.scan_id.clone(),
+        generation: 1,
+        operation,
+        previous_matches: None,
+        matches: manifest.result_count,
+        metadata,
+    })
 }
 
 /// Parse a ValueBetween pair like "90..100" or "90 100"
@@ -353,12 +350,19 @@ fn parse_between_pair(value: &str, vtype: &ValueType, is_64bit: bool) -> Result<
     } else if let Some((a, b)) = value.split_once(' ') {
         (a.trim(), b.trim())
     } else {
-        bail!("ValueBetween requires two values like '90..100' or '90 100', got '{}'", value);
+        bail!(
+            "ValueBetween requires two values like '90..100' or '90 100', got '{}'",
+            value
+        );
     };
     let min_bytes = parse_scan_value(min_str, vtype, is_64bit)?;
     let max_bytes = parse_scan_value(max_str, vtype, is_64bit)?;
     if min_bytes.len() != max_bytes.len() {
-        bail!("ValueBetween: min and max must have same type ({} vs {} bytes)", min_bytes.len(), max_bytes.len());
+        bail!(
+            "ValueBetween: min and max must have same type ({} vs {} bytes)",
+            min_bytes.len(),
+            max_bytes.len()
+        );
     }
     // Concatenate: [min_bytes][max_bytes]
     let mut combined = min_bytes;
@@ -370,45 +374,36 @@ fn parse_between_pair(value: &str, vtype: &ValueType, is_64bit: bool) -> Result<
 /// Uses page-aligned batch reads: groups addresses by 4KB page,
 /// reads the entire page once, then extracts individual values.
 pub fn next_scan(
+    engine: &Engine,
     mode: ScanCompareMode,
     value: Option<&str>,
     vtype: Option<&ValueType>,
-) -> Result<()> {
-    let _h = process::get_handle()
-        .context("No process attached. Use 'attach PID' first.")?;
-
-    let is_64bit = process::get_attached()
-        .map(|a| a.is_64bit)
-        .unwrap_or(true);
-
-    // Try loading from disk if memory is empty (cross-process session)
-    {
-        let in_memory = match SCAN_RESULTS.lock() {
-            Ok(g) => g.is_empty(),
-            Err(_) => true,
-        };
-        if in_memory {
-            let _ = load_session();
-        }
-    }
-
-    let prev_results = match SCAN_RESULTS.lock() {
-        Ok(guard) => guard.clone(),
-        Err(e) => bail!("Failed to acquire scan results lock: {}", e),
-    };
-
-    if prev_results.is_empty() {
+) -> Result<ScanSummary> {
+    let owner = active_session(engine)?;
+    let target = owner.target();
+    let is_64bit = target.info().is_64bit;
+    let store = ScanStore::from_state_dir();
+    let previous_manifest = store
+        .active_manifest(&target.identity())?
+        .context("No previous scan results. Run 'scan exact' first.")?;
+    if previous_manifest.result_count == 0 {
         bail!("No previous scan results. Run 'scan exact' first.");
     }
-
-    let prev_count = prev_results.len();
-
-    let actual_vtype = vtype
-        .copied()
-        .or_else(|| prev_results.first().map(|r| r.vtype))
-        .unwrap_or(ValueType::I32);
-
-    let value_size = actual_vtype.size(is_64bit).max(1);
+    if !previous_manifest.metadata.complete {
+        bail!(
+            "The previous scan is incomplete ({} skipped regions, {} read errors); reset and run a complete first scan before filtering",
+            previous_manifest.metadata.skipped_regions,
+            previous_manifest.metadata.error_count
+        );
+    }
+    if vtype.is_some_and(|requested| *requested != previous_manifest.value_type) {
+        bail!(
+            "Next scan type must remain {} (requested {})",
+            previous_manifest.value_type,
+            vtype.unwrap()
+        );
+    }
+    let actual_vtype = previous_manifest.value_type;
 
     // Parse comparison value, with special handling for ValueBetween
     let compare_bytes: Option<Vec<u8>> = if let Some(val_str) = value {
@@ -420,439 +415,406 @@ pub fn next_scan(
         None
     };
 
-    let scan_num = SCAN_COUNT
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-        + 1;
-
-    println!(
-        "Next scan #{}: {} on {} addresses...",
-        scan_num, mode, prev_count
-    );
-
-    // ── Batch read optimization: works only for integer types ──
-    // Float/binary types fall back to per-address reads
-    let use_batch = matches!(actual_vtype,
-        ValueType::I8 | ValueType::U8 | ValueType::I16 | ValueType::U16
-        | ValueType::I32 | ValueType::U32 | ValueType::I64 | ValueType::U64
-    );
-
-    const PAGE_SIZE: usize = 4096;
-
-    let new_results: Vec<ScanResult> = if use_batch {
-        // Group addresses by 4KB page for batch ReadProcessMemory
-        let mut page_groups: std::collections::HashMap<usize, Vec<(usize, usize, ValueType, Vec<u8>)>> =
-            std::collections::HashMap::new();
-        for (i, prev) in prev_results.iter().enumerate() {
-            let page = prev.address / PAGE_SIZE;
-            page_groups.entry(page).or_default().push((
-                i, prev.address, prev.vtype, prev.raw_bytes.clone()
-            ));
-        }
-        let batch_entries: Vec<_> = page_groups.into_iter().collect();
-        batch_entries
-            .par_chunks(64)
-            .flat_map(|batch| {
-                let mut local = Vec::new();
-                for (page, entries) in batch {
-                    let page_base = page * PAGE_SIZE;
-                    let page_data = match crate::engine::memory::read_raw(page_base, PAGE_SIZE) {
-                        Ok(data) => data,
-                        Err(_) => {
-                            for (_idx, addr, vtype, old_bytes) in entries {
-                                if let Ok(bytes) = crate::engine::memory::read_raw(*addr, vtype.size(true).max(1)) {
-                                    if worker::compare_value(old_bytes, &bytes, mode, compare_bytes.as_deref()) {
-                                        local.push(ScanResult::new(*addr, bytes, *vtype));
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                    };
-                    for (_idx, addr, vtype, old_bytes) in entries {
-                        let offset = addr - page_base;
-                        let vs = vtype.size(true).max(1);
-                        if offset + vs > page_data.len() { continue; }
-                        let current_bytes = &page_data[offset..offset + vs];
-                        if worker::compare_value(old_bytes, current_bytes, mode, compare_bytes.as_deref()) {
-                            local.push(ScanResult::new(*addr, current_bytes.to_vec(), *vtype));
-                        }
-                    }
-                }
-                local
-            })
-            .collect()
-    } else {
-        // Per-address read for float/binary/string types
-        let chunk_size = 4096usize.max(1);
-        prev_results
-            .par_chunks(chunk_size)
-            .flat_map(|chunk| {
-                let mut local = Vec::new();
-                for prev in chunk {
-                    if let Ok(bytes) = crate::engine::memory::read_raw(prev.address, prev.vtype.size(is_64bit).max(1)) {
-                        if worker::compare_value(&prev.raw_bytes, &bytes, mode, compare_bytes.as_deref()) {
-                            local.push(ScanResult::new(prev.address, bytes, prev.vtype));
-                        }
-                    }
-                }
-                local
-            })
-            .collect()
+    let scan_generation = previous_manifest
+        .generation
+        .checked_add(1)
+        .context("Scan generation overflow")?;
+    let scan_num =
+        usize::try_from(scan_generation).context("Scan generation exceeds host range")?;
+    let operation = mode.to_string();
+    let mut metadata = previous_manifest.metadata.clone();
+    let value_size = previous_manifest.value_size as usize;
+    let mut writer = begin_generation(
+        &owner,
+        metadata.clone(),
+        scan_num,
+        &operation,
+        actual_vtype,
+        value_size,
+    )?;
+    writer.set_parameters(ScanParameters {
+        mode: Some(mode.to_string()),
+        operand: value.map(str::to_string),
+        region: previous_manifest.parameters.region,
+        encoding: None,
+        alignment: previous_manifest.parameters.alignment.max(1),
+    });
+    let mut reader = store.open_generation(&previous_manifest)?;
+    let mut current_errors = 0usize;
+    let filter = NextScanFilter {
+        mode,
+        value_type: actual_vtype,
+        operand: compare_bytes.as_deref(),
+        is_64bit,
+        value_size,
     };
-
-    let new_count = new_results.len();
-
-    // Store new results
-    match SCAN_RESULTS.lock() {
-        Ok(mut guard) => *guard = new_results.clone(),
-        Err(e) => bail!("Failed to acquire scan results lock: {}", e),
+    const RESULT_BATCH_SIZE: usize = 65_536;
+    while reader.remaining() > 0 {
+        let previous = reader.read_batch(RESULT_BATCH_SIZE)?;
+        current_errors = current_errors.saturating_add(filter_next_batch(
+            &target,
+            previous,
+            &filter,
+            &mut writer,
+        )?);
     }
 
-    // Persist to disk
-    let _ = save_session();
+    let current_errors_u64 = current_errors as u64;
+    metadata.error_count = current_errors;
+    metadata.total_bytes = previous_manifest
+        .result_count
+        .saturating_mul(value_size as u64);
+    metadata.skipped_bytes = current_errors_u64.saturating_mul(value_size as u64);
+    metadata.scanned_bytes = metadata.total_bytes.saturating_sub(metadata.skipped_bytes);
+    metadata.complete = current_errors == 0;
+    metadata.truncated = false;
+    metadata.result_limit = None;
+    let manifest = finish_generation(&owner, writer, metadata.clone())?;
+    Ok(ScanSummary {
+        scan_id: manifest.scan_id.clone(),
+        generation: scan_num,
+        operation,
+        previous_matches: Some(previous_manifest.result_count),
+        matches: manifest.result_count,
+        metadata,
+    })
+}
 
-    println!(
-        "Found {} results (filtered from {})",
-        new_count,
-        prev_count
-    );
+struct NextScanFilter<'a> {
+    mode: ScanCompareMode,
+    value_type: ValueType,
+    operand: Option<&'a [u8]>,
+    is_64bit: bool,
+    value_size: usize,
+}
 
-    display_results(&new_results, &actual_vtype, is_64bit, scan_num)?;
-    Ok(())
+fn filter_next_batch(
+    target: &process::TargetProcess,
+    previous: Vec<ScanResult>,
+    filter: &NextScanFilter<'_>,
+    writer: &mut GenerationWriter,
+) -> Result<usize> {
+    const PAGE_SIZE: usize = 4096;
+    let mut page_groups: BTreeMap<usize, Vec<ScanResult>> = BTreeMap::new();
+    for result in previous {
+        page_groups
+            .entry(result.address / PAGE_SIZE)
+            .or_default()
+            .push(result);
+    }
+
+    let mut read_errors = 0usize;
+    for (page, entries) in page_groups {
+        let page_base = page
+            .checked_mul(PAGE_SIZE)
+            .context("Scan page address overflow")?;
+        let page_data =
+            crate::engine::memory::read_raw_with_target(target, page_base, PAGE_SIZE).ok();
+        for previous in entries {
+            let offset = previous.address.saturating_sub(page_base);
+            let current = page_data
+                .as_deref()
+                .and_then(|data| data.get(offset..offset.saturating_add(filter.value_size)))
+                .map(|bytes| bytes.to_vec())
+                .or_else(|| {
+                    crate::engine::memory::read_raw_with_target(
+                        target,
+                        previous.address,
+                        filter.value_size,
+                    )
+                    .ok()
+                    .filter(|bytes| bytes.len() == filter.value_size)
+                });
+            let Some(current) = current else {
+                read_errors = read_errors.saturating_add(1);
+                continue;
+            };
+            if worker::compare_value(
+                &previous.raw_bytes,
+                &current,
+                filter.mode,
+                filter.value_type,
+                filter.operand,
+                filter.is_64bit,
+            ) {
+                writer.push_raw(previous.address, &current)?;
+            }
+        }
+    }
+    Ok(read_errors)
 }
 
 /// String scan — search for ASCII or UTF-16 text in memory
-pub fn scan_string(text: &str, is_unicode: bool) -> Result<()> {
-    let h = process::get_handle().context("No process attached")?;
-    let regions = enumerate_regions(h)?;
+pub fn scan_string(engine: &Engine, text: &str, is_unicode: bool) -> Result<ScanSummary> {
+    if text.is_empty() {
+        bail!("String scan value cannot be empty");
+    }
+    let owner = active_session(engine)?;
+    let target = owner.target();
+    let regions = enumerate_regions(&target, None)?;
     let target_bytes: Vec<u8> = if is_unicode {
         text.encode_utf16().flat_map(|c| c.to_le_bytes()).collect()
     } else {
         text.as_bytes().to_vec()
     };
 
-    println!("Scanning {} regions for {} \"{}\" ({} bytes)...",
-        regions.len(), if is_unicode { "UTF-16" } else { "ASCII" }, text, target_bytes.len());
-
-    let mut results: Vec<ScanResult> = Vec::new();
-    let max_results = 500;
+    let result_type = if is_unicode {
+        ValueType::UnicodeString
+    } else {
+        ValueType::String
+    };
+    let mut metadata = ScanMetadata {
+        complete: true,
+        truncated: false,
+        total_regions: regions.len(),
+        scanned_regions: 0,
+        skipped_regions: 0,
+        error_count: 0,
+        result_limit: None,
+        total_bytes: total_region_bytes(&regions),
+        scanned_bytes: 0,
+        skipped_bytes: 0,
+        alignment: 1,
+    };
+    let operation = if is_unicode {
+        "string:utf16".to_string()
+    } else {
+        "string:utf8".to_string()
+    };
+    let mut writer = begin_generation(
+        &owner,
+        metadata.clone(),
+        1,
+        &operation,
+        result_type,
+        target_bytes.len(),
+    )?;
+    writer.set_parameters(scan_parameters(
+        "exact",
+        Some(text),
+        None,
+        Some(if is_unicode { "utf16" } else { "utf8" }),
+    ));
 
     for &(start, end) in &regions {
-        if results.len() >= max_results { break; }
-        let region_size = end.saturating_sub(start);
-        if region_size < target_bytes.len() { continue; }
-        let chunk_size = 65536;
-        let mut offset = 0usize;
-
-        while offset < region_size && results.len() < max_results {
-            let read_size = (chunk_size + target_bytes.len()).min(region_size - offset);
-            let addr = start + offset;
-            let buffer = match process::get_handle() {
-                Some(h) => {
-                    let mut buf = vec![0u8; read_size];
-                    let mut bytes_read: usize = 0;
-                    unsafe {
-                        let _ = windows::Win32::System::Diagnostics::Debug::ReadProcessMemory(
-                            h, addr as *const _, buf.as_mut_ptr() as *mut _, buf.len(), Some(&mut bytes_read),
-                        );
-                    }
-                    if bytes_read == 0 { offset += chunk_size; continue; }
-                    buf.truncate(bytes_read);
-                    buf
-                }
-                None => break,
-            };
-
-            let scan_end = buffer.len().saturating_sub(target_bytes.len()) + 1;
-            for i in 0..scan_end {
-                if buffer[i..i + target_bytes.len()] == target_bytes[..] {
-                    results.push(ScanResult {
-                        address: addr + i,
-                        raw_bytes: buffer[i..i + target_bytes.len()].to_vec(),
-                        vtype: if is_unicode { ValueType::UnicodeString } else { ValueType::String },
-                    });
-                    if results.len() >= max_results { break; }
-                }
-            }
-            offset += chunk_size;
+        let outcome = scan_region(
+            &target,
+            start,
+            end,
+            &target_bytes,
+            &result_type,
+            target_bytes.len(),
+            &mut writer,
+        )?;
+        metadata.error_count += outcome.error_count;
+        metadata.scanned_bytes = metadata.scanned_bytes.saturating_add(outcome.scanned_bytes);
+        metadata.skipped_bytes = metadata.skipped_bytes.saturating_add(outcome.skipped_bytes);
+        if outcome.read_succeeded {
+            metadata.scanned_regions += 1;
+        } else {
+            metadata.skipped_regions += 1;
         }
     }
+    metadata.complete = !metadata.truncated
+        && metadata.error_count == 0
+        && metadata.skipped_regions == 0
+        && metadata.skipped_bytes == 0;
 
-    // Save for next scan
-    match SCAN_RESULTS.lock() {
-        Ok(mut g) => *g = results.clone(),
-        Err(_) => {}
-    }
-    SCAN_COUNT.store(1, std::sync::atomic::Ordering::SeqCst);
-    let _ = save_session();
-
-    display_string_results(&results, text);
-    Ok(())
+    let manifest = finish_generation(&owner, writer, metadata.clone())?;
+    Ok(ScanSummary {
+        scan_id: manifest.scan_id.clone(),
+        generation: 1,
+        operation,
+        previous_matches: None,
+        matches: manifest.result_count,
+        metadata,
+    })
 }
 
-fn display_string_results(results: &[ScanResult], _text: &str) {
-    if results.is_empty() {
-        println!("No string matches found.");
-        return;
-    }
-    let mut table = comfy_table::Table::new();
-    table.set_header(vec!["#", "Address", "Preview"]);
-    let limit = results.len().min(100);
-    for (i, r) in results[..limit].iter().enumerate() {
-        let preview: String = r.raw_bytes.iter()
-            .take(40)
-            .map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' })
-            .collect();
-        table.add_row(vec![(i + 1).to_string(), format!("0x{:X}", r.address), preview]);
-    }
-    println!("{}", table);
-    if results.len() > limit { println!("... and {} more", results.len() - limit); }
-    println!("Total: {} string matches", results.len());
-}
-
-/// "All" type scan — scan one value against byte/2byte/4byte/8byte/float/double
-pub fn scan_all_types(value: &str) -> Result<()> {
-    let h = process::get_handle().context("No process attached")?;
-
-    // Parse value as multiple representations
-    let v_i32: i32 = value.parse().unwrap_or(0);
-    let v_u64: u64 = value.parse().unwrap_or(0);
-    let v_f32: f32 = value.parse().unwrap_or(0.0);
-    let v_f64: f64 = value.parse().unwrap_or(0.0);
-
-    // Build scan targets for each type
-    let targets: Vec<(&str, Vec<u8>)> = vec![
-        ("byte", vec![v_i32 as u8]),
-        // 2byte, 4byte, 8byte use same value in different widths
-        ("2bytes", (v_i32 as u16).to_le_bytes().to_vec()),
-        ("4bytes", v_i32.to_le_bytes().to_vec()),
-        ("8bytes", v_u64.to_le_bytes().to_vec()),
-        ("float", v_f32.to_le_bytes().to_vec()),
-        ("double", v_f64.to_le_bytes().to_vec()),
-    ];
-
-    let regions = enumerate_regions(h)?;
-    let mut all_results: std::collections::HashMap<String, Vec<ScanResult>> = std::collections::HashMap::new();
-
-    for (type_name, target) in &targets {
-        let mut results = Vec::new();
-        let value_size = target.len();
-        let max_results = 200;
-
-        for &(start, end) in &regions {
-            if results.len() >= max_results { break; }
-            let region_size = end.saturating_sub(start);
-            if region_size < value_size { continue; }
-            let chunk_size = 65536;
-            let mut offset = 0usize;
-
-            while offset < region_size && results.len() < max_results {
-                let read_size = (chunk_size + value_size).min(region_size - offset);
-                let addr = start + offset;
-                let buffer = match process::get_handle() {
-                    Some(h) => {
-                        let mut buf = vec![0u8; read_size];
-                        let mut bytes_read: usize = 0;
-                        unsafe {
-                            let _ = windows::Win32::System::Diagnostics::Debug::ReadProcessMemory(
-                                h, addr as *const _, buf.as_mut_ptr() as *mut _, buf.len(), Some(&mut bytes_read),
-                            );
-                        }
-                        if bytes_read == 0 { offset += chunk_size; continue; }
-                        buf.truncate(bytes_read);
-                        buf
-                    }
-                    None => break,
-                };
-
-                let scan_end = buffer.len().saturating_sub(value_size) + 1;
-                for i in 0..scan_end {
-                    if buffer[i..i + value_size] == target[..] {
-                        results.push(ScanResult {
-                            address: addr + i,
-                            raw_bytes: target.clone(),
-                            vtype: ValueType::I32,
-                        });
-                        if results.len() >= max_results { break; }
-                    }
-                }
-                offset += chunk_size;
-            }
-        }
-        all_results.insert(type_name.to_string(), results);
-    }
-
-    // Display summary
-    println!("All-type scan for value: {}", value);
-    let mut table = comfy_table::Table::new();
-    table.set_header(vec!["Type", "Matches"]);
-    for (tn, r) in &all_results {
-        table.add_row(vec![tn.to_string(), format!("{}", r.len())]);
-    }
-    println!("{}", table);
-
-    // Show top matches for each type
-    for (tn, r) in &all_results {
-        if r.is_empty() { continue; }
-        println!("\n[{}] {} matches:", tn, r.len());
-        let limit = r.len().min(5);
-        for i in 0..limit {
-            let raw = crate::engine::memory::read_raw(r[i].address, 8).unwrap_or_default();
-            let hex = raw.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
-            println!("  0x{:X} → {}", r[i].address, hex);
-        }
-    }
-
-    Ok(())
-}
-
-/// Public wrapper for pointer chain scanner
-pub fn enumerate_regions_public(
-    process_handle: windows::Win32::Foundation::HANDLE,
+/// Enumerate readable regions through the target backend.
+fn enumerate_regions(
+    target: &process::TargetProcess,
+    range: Option<(usize, usize)>,
 ) -> Result<Vec<(usize, usize)>> {
-    enumerate_regions(process_handle)
-}
-
-/// Enumerate all readable committed memory regions via VirtualQueryEx
-fn enumerate_regions(process_handle: windows::Win32::Foundation::HANDLE) -> Result<Vec<(usize, usize)>> {
-    use windows::Win32::System::Memory::{
-        VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_MAPPED,
-        PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE,
-        PAGE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS,
-    };
-
-    let mut regions = Vec::new();
-    let mut address: usize = 0;
-
-    #[cfg(target_pointer_width = "64")]
-    let max_addr: usize = 0x7FFFFFFFFFFF;
-    #[cfg(not(target_pointer_width = "64"))]
-    let max_addr: usize = 0x7FFFFFFF;
-
-    loop {
-        let mut mbi = MEMORY_BASIC_INFORMATION::default();
-
-        let result = unsafe {
-            VirtualQueryEx(
-                process_handle,
-                Some(address as *const _),
-                &mut mbi,
-                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
-            )
-        };
-
-        if result == 0 {
-            address = address.saturating_add(0x10000);
-            if address >= max_addr {
-                break;
-            }
-            continue;
-        }
-
-        let base = mbi.BaseAddress as usize;
-        let size = mbi.RegionSize;
-
-        let state = mbi.State.0;
-        let protect = mbi.Protect.0;
-
-        let is_committed = (state & MEM_COMMIT.0) != 0;
-        let is_mapped = (state & MEM_MAPPED.0) != 0;
-        let is_guard = (protect & PAGE_GUARD.0) != 0;
-        let is_noaccess = (protect & PAGE_NOACCESS.0) != 0;
-
-        if (is_committed || is_mapped) && !is_guard && !is_noaccess {
-            let readable = matches!(
-                mbi.Protect.0,
-                v if v == PAGE_READONLY.0
-                    || v == PAGE_READWRITE.0
-                    || v == PAGE_WRITECOPY.0
-                    || v == PAGE_EXECUTE_READ.0
-                    || v == PAGE_EXECUTE_READWRITE.0
-            );
-
-            if readable {
-                regions.push((base, base.saturating_add(size)));
-            }
-        }
-
-        address = base.saturating_add(size);
-        if address >= max_addr {
-            break;
+    let range = range
+        .map(|(start, end)| crate::engine::backend::AddressRange::new(start as u64, end as u64))
+        .transpose()?;
+    let mut regions = target
+        .backend()
+        .regions(range)?
+        .into_iter()
+        .map(|region| {
+            Ok((
+                usize::try_from(region.start).context("Region start exceeds host range")?,
+                usize::try_from(region.end).context("Region end exceeds host range")?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    regions.sort_unstable_by_key(|&(start, end)| (start, end));
+    for pair in regions.windows(2) {
+        if pair[0].1 > pair[1].0 {
+            bail!("Target backend returned overlapping scan regions");
         }
     }
-
     Ok(regions)
 }
 
-/// Scan a single memory region for matching values
-fn scan_region(
-    _raw_handle: usize,
+fn total_region_bytes(regions: &[(usize, usize)]) -> u64 {
+    regions.iter().fold(0u64, |total, &(start, end)| {
+        total.saturating_add(end.saturating_sub(start) as u64)
+    })
+}
+
+fn scan_parameters(
+    mode: &str,
+    operand: Option<&str>,
+    region: Option<(usize, usize)>,
+    encoding: Option<&str>,
+) -> ScanParameters {
+    ScanParameters {
+        mode: Some(mode.to_string()),
+        operand: operand.map(str::to_string),
+        region: region.map(|(start, end)| ScanRange {
+            start: start as u64,
+            end: end as u64,
+        }),
+        encoding: encoding.map(str::to_string),
+        alignment: 1,
+    }
+}
+
+#[derive(Default)]
+struct RegionScanOutcome {
+    error_count: usize,
+    read_succeeded: bool,
+    scanned_bytes: u64,
+    skipped_bytes: u64,
+}
+
+fn scan_region_windows(
+    target: &process::TargetProcess,
     start: usize,
     end: usize,
-    target: &[u8],
-    vtype: &ValueType,
-    _is_64bit: bool,
-    value_size: usize,
-) -> Result<Vec<ScanResult>> {
-    let region_size = end.saturating_sub(start);
-    if region_size == 0 || target.is_empty() {
-        return Ok(vec![]);
-    }
-
-    // Read the entire region in chunks
-    let chunk_size = 1024 * 1024; // 1MB read chunks
-    let mut offset = 0usize;
-    let mut results = Vec::new();
-
-    while offset < region_size {
-        let read_size = chunk_size.min(region_size - offset);
-        let addr = start + offset;
-
-        // Reopen handle for each thread
-        let buffer = match process::get_handle() {
-            Some(h) => {
-                let mut buf = vec![0u8; read_size];
-                let mut bytes_read: usize = 0;
-                let result = unsafe {
-                    windows::Win32::System::Diagnostics::Debug::ReadProcessMemory(
-                        h,
-                        addr as *const _,
-                        buf.as_mut_ptr() as *mut _,
-                        buf.len(),
-                        Some(&mut bytes_read),
-                    )
-                };
-                if result.is_err() {
-                    offset += chunk_size;
-                    continue;
-                }
-                buf.truncate(bytes_read);
-                buf
-            }
-            None => {
-                offset += chunk_size;
-                continue;
-            }
-        };
-
-        if buffer.is_empty() {
-            offset += chunk_size;
-            continue;
-        }
-
-        let scan_results = worker::scan_buffer(
-            &buffer,
-            addr,
+    chunk_size: usize,
+    overlap: usize,
+    mut scan: impl FnMut(&[u8], usize, usize) -> Result<()>,
+) -> Result<RegionScanOutcome> {
+    let mut outcome = RegionScanOutcome::default();
+    let mut address = start;
+    while address < end {
+        let primary_len = chunk_size.min(end - address);
+        scan_window_with_recovery(
             target,
-            value_size,
-            vtype,
-        );
+            address,
+            primary_len,
+            end,
+            overlap,
+            &mut outcome,
+            &mut scan,
+        )?;
+        address = address
+            .checked_add(primary_len)
+            .context("Scan address overflow")?;
+    }
+    Ok(outcome)
+}
 
-        results.extend(scan_results);
-        offset += read_size;
+fn scan_window_with_recovery(
+    target: &process::TargetProcess,
+    address: usize,
+    primary_len: usize,
+    region_end: usize,
+    overlap: usize,
+    outcome: &mut RegionScanOutcome,
+    scan: &mut impl FnMut(&[u8], usize, usize) -> Result<()>,
+) -> Result<()> {
+    const RECOVERY_WINDOW_SIZE: usize = 4096;
+    let available = region_end.saturating_sub(address);
+    let read_size = primary_len.saturating_add(overlap).min(available);
+    let read = crate::engine::memory::read_raw_with_target(target, address, read_size);
+    let complete = read.as_ref().is_ok_and(|buffer| buffer.len() == read_size);
+
+    if !complete && primary_len > RECOVERY_WINDOW_SIZE {
+        let mut recovered = 0usize;
+        while recovered < primary_len {
+            let child_len = RECOVERY_WINDOW_SIZE.min(primary_len - recovered);
+            scan_window_with_recovery(
+                target,
+                address
+                    .checked_add(recovered)
+                    .context("Recovery scan address overflow")?,
+                child_len,
+                region_end,
+                overlap,
+                outcome,
+                scan,
+            )?;
+            recovered += child_len;
+        }
+        return Ok(());
     }
 
-    Ok(results)
+    let buffer = match read {
+        Ok(buffer) if !buffer.is_empty() => buffer,
+        _ => {
+            outcome.error_count = outcome.error_count.saturating_add(1);
+            outcome.skipped_bytes = outcome.skipped_bytes.saturating_add(primary_len as u64);
+            return Ok(());
+        }
+    };
+    outcome.read_succeeded = true;
+    let primary_read = buffer.len().min(primary_len);
+    outcome.scanned_bytes = outcome.scanned_bytes.saturating_add(primary_read as u64);
+    outcome.skipped_bytes = outcome
+        .skipped_bytes
+        .saturating_add(primary_len.saturating_sub(primary_read) as u64);
+    if buffer.len() < read_size {
+        outcome.error_count = outcome.error_count.saturating_add(1);
+    }
+    scan(&buffer, address, primary_read)
+}
+
+/// Scan a single memory region for matching values.
+fn scan_region(
+    process: &process::TargetProcess,
+    start: usize,
+    end: usize,
+    target_bytes: &[u8],
+    vtype: &ValueType,
+    value_size: usize,
+    writer: &mut GenerationWriter,
+) -> Result<RegionScanOutcome> {
+    let region_size = end.saturating_sub(start);
+    if region_size == 0 || target_bytes.is_empty() {
+        return Ok(RegionScanOutcome {
+            read_succeeded: true,
+            scanned_bytes: region_size as u64,
+            ..RegionScanOutcome::default()
+        });
+    }
+
+    scan_region_windows(
+        process,
+        start,
+        end,
+        1024 * 1024,
+        value_size.saturating_sub(1),
+        |buffer, addr, primary_len| {
+            let scan_results = worker::scan_buffer_window(
+                buffer,
+                addr,
+                target_bytes,
+                value_size,
+                vtype,
+                primary_len,
+            );
+
+            for result in scan_results {
+                writer.push(&result)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Parse scan value string into bytes
@@ -861,167 +823,100 @@ fn parse_scan_value(value: &str, vtype: &ValueType, is_64bit: bool) -> Result<Ve
 }
 
 /// Run an AOB (Array of Bytes) pattern scan
-pub fn aob_scan(pattern: &str, region: Option<(usize, usize)>) -> Result<()> {
+pub fn aob_scan(
+    engine: &Engine,
+    pattern: &str,
+    region: Option<(usize, usize)>,
+) -> Result<ScanSummary> {
     use crate::engine::scan::worker::parse_aob_pattern;
 
-    let aob = parse_aob_pattern(pattern)
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let aob = parse_aob_pattern(pattern).map_err(|e| anyhow::anyhow!("{}", e))?;
+    if aob.is_empty() {
+        bail!("AOB pattern cannot be empty");
+    }
 
-    let h = process::get_handle()
-        .context("No process attached. Use 'attach PID' first.")?;
-
-    let _is_64bit = process::get_attached()
-        .map(|a| a.is_64bit)
-        .unwrap_or(true);
+    let owner = active_session(engine)?;
+    let target = owner.target();
 
     // Enumerate memory regions
-    let regions = if let Some((start, end)) = region {
-        vec![(start, end)]
-    } else {
-        enumerate_regions(h)?
+    let regions = enumerate_regions(&target, region)?;
+
+    let mut metadata = ScanMetadata {
+        complete: true,
+        truncated: false,
+        total_regions: regions.len(),
+        scanned_regions: 0,
+        skipped_regions: 0,
+        error_count: 0,
+        result_limit: None,
+        total_bytes: total_region_bytes(&regions),
+        scanned_bytes: 0,
+        skipped_bytes: 0,
+        alignment: 1,
     };
-
-    println!(
-        "AOB scan: \"{}\" ({} bytes) across {} regions...",
-        pattern,
+    let mut writer = begin_generation(
+        &owner,
+        metadata.clone(),
+        1,
+        "aob",
+        ValueType::Bytes,
         aob.len(),
-        regions.len()
-    );
-
-    // Use same handle approach as first_scan_exact
-    let raw_handle = h.0 as usize;
-
-    let results: Vec<ScanResult> = regions
-        .par_iter()
-        .flat_map(|&(start, end)| {
-            aob_scan_region(raw_handle, start, end, &aob)
-                .unwrap_or_default()
-        })
-        .collect();
-
-    // Store for potential next scan
-    match SCAN_RESULTS.lock() {
-        Ok(mut guard) => *guard = results.clone(),
-        Err(e) => bail!("Failed to acquire scan results lock: {}", e),
-    }
-    SCAN_COUNT.store(1, std::sync::atomic::Ordering::SeqCst);
-
-    if results.is_empty() {
-        println!("No AOB matches found.");
-    } else {
-        let mut table = Table::new();
-        table.set_header(vec!["#", "Address", "Bytes"]);
-        let limit = results.len().min(100);
-        for (i, r) in results[..limit].iter().enumerate() {
-            let hex = r.raw_bytes.iter()
-                .map(|b| format!("{:02X}", b))
-                .collect::<Vec<_>>().join(" ");
-            table.add_row(vec![
-                (i + 1).to_string(),
-                format!("0x{:X}", r.address),
-                hex,
-            ]);
+    )?;
+    writer.set_parameters(scan_parameters("aob", Some(pattern), region, None));
+    for &(start, end) in &regions {
+        let outcome = aob_scan_region(&target, start, end, &aob, &mut writer)?;
+        metadata.error_count += outcome.error_count;
+        metadata.scanned_bytes = metadata.scanned_bytes.saturating_add(outcome.scanned_bytes);
+        metadata.skipped_bytes = metadata.skipped_bytes.saturating_add(outcome.skipped_bytes);
+        if outcome.read_succeeded {
+            metadata.scanned_regions += 1;
+        } else {
+            metadata.skipped_regions += 1;
         }
-        println!("{}", table);
-        if results.len() > limit {
-            println!("... and {} more", results.len() - limit);
-        }
-        println!("Total: {} AOB matches", results.len());
     }
-    Ok(())
+    metadata.complete =
+        metadata.error_count == 0 && metadata.skipped_regions == 0 && metadata.skipped_bytes == 0;
+
+    let manifest = finish_generation(&owner, writer, metadata.clone())?;
+    Ok(ScanSummary {
+        scan_id: manifest.scan_id.clone(),
+        generation: 1,
+        operation: "aob".to_string(),
+        previous_matches: None,
+        matches: manifest.result_count,
+        metadata,
+    })
 }
 
 /// Scan a single region for AOB
 fn aob_scan_region(
-    _raw_handle: usize,
+    target: &process::TargetProcess,
     start: usize,
     end: usize,
     pattern: &[crate::engine::scan::worker::AobByte],
-) -> Result<Vec<ScanResult>> {
-    use crate::engine::scan::worker::scan_aob;
-
+    writer: &mut GenerationWriter,
+) -> Result<RegionScanOutcome> {
     let region_size = end.saturating_sub(start);
     if region_size < pattern.len() {
-        return Ok(vec![]);
+        return Ok(RegionScanOutcome {
+            read_succeeded: true,
+            scanned_bytes: region_size as u64,
+            ..RegionScanOutcome::default()
+        });
     }
 
-    let chunk_size = 1024 * 1024; // 1MB
-    let mut offset = 0usize;
-    let mut results = Vec::new();
-    let overlap = pattern.len(); // overlap to catch cross-chunk matches
-
-    while offset < region_size {
-        let read_size = (chunk_size + overlap).min(region_size - offset);
-        let addr = start + offset;
-
-        let buffer = match process::get_handle() {
-            Some(h) => {
-                let mut buf = vec![0u8; read_size];
-                let mut bytes_read: usize = 0;
-                let result = unsafe {
-                    windows::Win32::System::Diagnostics::Debug::ReadProcessMemory(
-                        h, addr as *const _, buf.as_mut_ptr() as *mut _,
-                        buf.len(), Some(&mut bytes_read),
-                    )
-                };
-                if result.is_err() { offset += chunk_size; continue; }
-                buf.truncate(bytes_read);
-                buf
+    scan_region_windows(
+        target,
+        start,
+        end,
+        1024 * 1024,
+        pattern.len().saturating_sub(1),
+        |buffer, addr, primary_len| {
+            let matches = worker::scan_aob_window(buffer, addr, pattern, primary_len);
+            for result in matches {
+                writer.push(&result)?;
             }
-            None => { offset += chunk_size; continue; }
-        };
-
-        if buffer.is_empty() { offset += chunk_size; continue; }
-
-        let matches = scan_aob(&buffer, addr, pattern);
-        results.extend(matches);
-        offset += chunk_size;
-    }
-
-    Ok(results)
-}
-
-/// Display scan results in a table
-fn display_results(
-    results: &[ScanResult],
-    vtype: &ValueType,
-    is_64bit: bool,
-    scan_num: usize,
-) -> Result<()> {
-    if results.is_empty() {
-        println!("No results found.");
-        return Ok(());
-    }
-
-    let display_limit = results.len().min(100);
-    let mut table = Table::new();
-    table.set_header(vec![
-        "Scan#",
-        "Address",
-        "Value",
-        "Type",
-    ]);
-
-    for r in &results[..display_limit] {
-        let formatted = crate::engine::memory::format_value(&r.raw_bytes, vtype, is_64bit);
-        table.add_row(vec![
-            scan_num.to_string(),
-            format!("0x{:X}", r.address),
-            formatted,
-            vtype.to_string(),
-        ]);
-    }
-
-    println!("{}", table);
-
-    if results.len() > display_limit {
-        println!(
-            "... and {} more results (showing first {})",
-            results.len() - display_limit,
-            display_limit
-        );
-    }
-
-    println!("Total: {} results", results.len());
-    Ok(())
+            Ok(())
+        },
+    )
 }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ce-scanner"]
+members = []
 exclude = ["test_target"]
 resolver = "2"
 
@@ -8,10 +8,6 @@ name = "ce"
 version = "0.1.0"
 edition = "2021"
 description = "Cheat Engine CLI - Pure command-line memory modification tool"
-
-[features]
-default = []
-iced = ["dep:iced-x86"]
 
 [[bin]]
 name = "ce"
@@ -25,17 +21,16 @@ windows = { version = "0.58", features = [
     "Win32_System_Memory",
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
-    "Win32_System_LibraryLoader",
     "Win32_System_SystemServices",
-    "Win32_System_Pipes",
-    "Win32_System_IO",
-    "Win32_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Kernel",
+    "Win32_System_Console",
+    "Win32_System_Com",
+    "Win32_Data_Xml_MsXml",
+    "Win32_Storage_FileSystem",
 ] }
 clap = { version = "4.5", features = ["derive"] }
-rayon = "1.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 comfy-table = "7.1"
@@ -44,7 +39,7 @@ anyhow = "1.0"
 indicatif = "0.17"
 log = "0.4"
 env_logger = "0.11"
-iced-x86 = { version = "1", features = ["code_asm"], optional = true }
+iced-x86 = { version = "1", features = ["code_asm"] }
 
 [dev-dependencies]
 tempfile = "3.0"
@@ -53,3 +48,4 @@ tempfile = "3.0"
 opt-level = 3
 lto = true
 codegen-units = 1
+strip = true

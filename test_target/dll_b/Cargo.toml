@@ -1,0 +1,11 @@
+[package]
+name = "ce_test_dll_b"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+name = "ce_test_dll_b"
+path = "src/lib.rs"
+
+[dependencies]

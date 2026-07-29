@@ -137,7 +137,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 ```
 
-真实 REPL soak 门槛可通过 `./scripts/run-repl-soak.ps1` 执行，默认持续 30 分钟。发布版本前请检查 [MIGRATION.md](MIGRATION.md) 和 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)。
+编译独立 Windows 验证目标并运行真实跨进程 E2E：
+
+```powershell
+New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+rustc --edition 2021 -C opt-level=2 -C debuginfo=0 tools\validation-target.rs -o artifacts\ce-validation-target.exe
+cargo build --release --locked
+.\scripts\run-independent-e2e.ps1
+```
+
+独立测试覆盖 22 个进程发现、类型化 I/O、地址表达式、扫描、watch、freeze、patch、汇编、补全、错误处理和输出契约场景。生成的 EXE、状态和命令日志保存在 `artifacts/` 下，不进入版本控制。
+
+真实 REPL soak 门槛可通过 `./scripts/run-repl-soak.ps1` 执行，默认持续 30 分钟。当前仓库基线为 178 项 Rust 测试和 22/22 项独立 E2E 全部通过。发布版本前请检查 [MIGRATION.md](MIGRATION.md) 和 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)。
 
 ## 许可证
 

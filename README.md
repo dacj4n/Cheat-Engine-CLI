@@ -137,7 +137,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 ```
 
-Run the real REPL soak gate with `./scripts/run-repl-soak.ps1`; it defaults to 30 minutes. See [MIGRATION.md](MIGRATION.md) and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) before publishing a version.
+Build the independent Windows validation target and run the real cross-process E2E suite with:
+
+```powershell
+New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+rustc --edition 2021 -C opt-level=2 -C debuginfo=0 tools\validation-target.rs -o artifacts\ce-validation-target.exe
+cargo build --release --locked
+.\scripts\run-independent-e2e.ps1
+```
+
+The independent suite covers 22 process discovery, typed I/O, address-expression, scan, watch, freeze, patch, assembly, completion, error, and output-contract scenarios. Generated EXEs, state, and command logs are written below `artifacts/` and are not committed.
+
+Run the real REPL soak gate with `./scripts/run-repl-soak.ps1`; it defaults to 30 minutes. The current repository baseline is 178 passing Rust tests plus 22/22 passing independent E2E scenarios. See [MIGRATION.md](MIGRATION.md) and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) before publishing a version.
 
 ## License
 

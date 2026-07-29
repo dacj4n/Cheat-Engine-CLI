@@ -30,7 +30,17 @@ jobs:
         run: cargo test --workspace --all-targets -- --test-threads=1
 
       - name: Release build
-        run: cargo build --workspace --release
+        run: cargo build --workspace --release --locked
+
+      - name: Build independent validation target
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+          rustc --edition 2021 -C opt-level=2 -C debuginfo=0 tools/validation-target.rs -o artifacts/ce-validation-target.exe
+
+      - name: Independent Windows E2E
+        shell: pwsh
+        run: ./scripts/run-independent-e2e.ps1
 
       - name: Dependency audit
         uses: rustsec/audit-check@v2

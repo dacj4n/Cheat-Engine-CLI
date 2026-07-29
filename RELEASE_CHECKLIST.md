@@ -6,6 +6,8 @@
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
+- [x] 178 Rust tests pass with 0 failed and 0 ignored
+- [x] Independent Windows target E2E passes 22/22 scenarios
 - [x] Clean target-directory release reproduction
 - [x] 0 ignored tests and no public stubs
 - [x] 10,000,000-result ResultStore pressure test

@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::io::{self, Write};
 use std::str::FromStr;
 
-use crate::cli::app::{Cli, Cmd, FreezeCmd, ScanCmd, TableCmd, TableSymbolCmd};
+use crate::cli::app::{Cli, Cmd, FreezeCmd, PatchCmd, ScanCmd, TableCmd, TableSymbolCmd};
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
 use crate::output::OutputFormat;
@@ -90,11 +90,13 @@ fn command_name(command: &Cmd) -> &'static str {
         Cmd::Write { .. } => "memory.write",
         Cmd::Scan(_) => "scan",
         Cmd::Freeze(_) => "freeze",
+        Cmd::Patch(_) => "patch",
         Cmd::Watch { .. } => "watch",
         Cmd::Dump { .. } => "memory.dump",
         Cmd::Disasm { .. } => "memory.disasm",
         Cmd::Asm { .. } => "asm",
         Cmd::Table(_) => "table",
+        Cmd::Completion { .. } => "completion",
         Cmd::Repl { .. } => "repl",
     }
 }
@@ -169,6 +171,10 @@ fn classify_exit_code(error: &anyhow::Error) -> i32 {
         "does not belong to the attached process",
         "unsupported scan session version",
         "scan target mismatch",
+        "restore conflict",
+        "stale target identity",
+        "different target identity",
+        "patch repository operation is already running",
     ]
     .iter()
     .any(|needle| message.contains(needle))
@@ -247,6 +253,7 @@ fn handle_cmd(
         }
         Cmd::Scan(scan) => handle_scan(engine, scan, output)?,
         Cmd::Freeze(freeze) => handle_freeze(engine, freeze, output, mode)?,
+        Cmd::Patch(patch) => handle_patch(engine, patch, output)?,
         Cmd::Watch {
             addresses,
             value_type,
@@ -288,8 +295,144 @@ fn handle_cmd(
             render_assembly(output, &result)?;
         }
         Cmd::Table(table) => handle_table(engine, table, output, mode)?,
+        Cmd::Completion { shell } => {
+            require_one_shot(mode, "completion")?;
+            match shell {
+                crate::cli::app::CompletionShell::Powershell => {
+                    crate::cli::completion::generate_powershell(
+                        Cli::command(),
+                        "ce",
+                        &mut io::stdout(),
+                    )?;
+                }
+            }
+        }
         Cmd::Repl { .. } => bail!("a REPL cannot be started from inside the REPL"),
     }
+    Ok(())
+}
+
+fn require_one_shot(mode: ExecutionMode, command: &str) -> Result<()> {
+    if mode == ExecutionMode::Repl {
+        bail!("{command} is available only as a one-shot command");
+    }
+    Ok(())
+}
+
+fn handle_patch(
+    engine: &crate::engine::Engine,
+    command: PatchCmd,
+    output: OutputFormat,
+) -> Result<()> {
+    match command {
+        PatchCmd::Write { address, bytes } => {
+            let bytes = crate::engine::patch::parse_hex(&bytes.join(" "))?;
+            let record = crate::engine::patch::apply(
+                engine,
+                crate::engine::patch::PatchRequest {
+                    address_expression: address,
+                    expected_address: None,
+                    bytes,
+                },
+            )?;
+            render_patch_records(output, "patch.write", &[patch_view_for_result(record)])
+        }
+        PatchCmd::Nop { address, count } => {
+            let record = crate::engine::patch::apply(
+                engine,
+                crate::engine::patch::PatchRequest {
+                    address_expression: address,
+                    expected_address: None,
+                    bytes: vec![0x90; count],
+                },
+            )?;
+            render_patch_records(output, "patch.nop", &[patch_view_for_result(record)])
+        }
+        PatchCmd::Jump {
+            address,
+            target,
+            overwrite,
+        } => {
+            let source = resolve_address(engine, &address)? as u64;
+            let destination = resolve_address(engine, &target)? as u64;
+            let bitness = if engine
+                .active_target()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?
+                .info()
+                .is_64bit
+            {
+                64
+            } else {
+                32
+            };
+            let mut bytes = crate::engine::asm::assemble_jump(source, destination, bitness)?;
+            if bytes.len() > overwrite {
+                bail!(
+                    "Encoded jump requires {} bytes but overwrite length is {overwrite}",
+                    bytes.len()
+                );
+            }
+            bytes.resize(overwrite, 0x90);
+            let record = crate::engine::patch::apply(
+                engine,
+                crate::engine::patch::PatchRequest {
+                    address_expression: address,
+                    expected_address: Some(source),
+                    bytes,
+                },
+            )?;
+            render_patch_records(output, "patch.jump", &[patch_view_for_result(record)])
+        }
+        PatchCmd::List => {
+            let patches = crate::engine::patch::list(engine)?;
+            render_patch_records(output, "patch.list", &patches)
+        }
+        PatchCmd::Restore { id, force } => {
+            let record = crate::engine::patch::restore(engine, &id, force)?;
+            render_patch_records(output, "patch.restore", &[patch_view_for_result(record)])
+        }
+    }
+}
+
+fn patch_view_for_result(
+    record: crate::engine::patch::PatchRecord,
+) -> crate::engine::patch::PatchView {
+    crate::engine::patch::PatchView {
+        record,
+        target_status: "current",
+    }
+}
+
+fn render_patch_records(
+    output: OutputFormat,
+    command: &'static str,
+    patches: &[crate::engine::patch::PatchView],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result(command, patches);
+    }
+    crate::output::print_results(
+        output,
+        patches,
+        &[
+            "ID", "State", "Target", "Address", "Bytes", "Status", "Error",
+        ],
+        |patch| {
+            vec![
+                patch.record.id.clone(),
+                patch.record.state.as_str().to_string(),
+                patch.record.target.pid.to_string(),
+                patch.record.resolved_address.clone(),
+                patch.record.patched_bytes.clone(),
+                patch.target_status.to_string(),
+                patch
+                    .record
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "-".into()),
+            ]
+        },
+    );
     Ok(())
 }
 

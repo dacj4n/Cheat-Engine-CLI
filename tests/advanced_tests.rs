@@ -77,6 +77,54 @@ fn memory_protection_write_test() {
 }
 
 #[test]
+fn patch_restores_bytes_and_protection_on_readonly_and_executable_pages() {
+    let (mut child, pid, info_path) = start_scene("ce-scene12");
+    let engine = attach(pid);
+    let info = std::fs::read_to_string(&info_path).unwrap();
+    let addresses = [
+        parse_address(&info, "page_readonly"),
+        parse_address(&info, "page_execute_read"),
+    ];
+
+    for address in addresses {
+        let target = engine.active_target().unwrap().unwrap();
+        let before = target
+            .backend()
+            .protection_regions(address as u64, 4)
+            .unwrap();
+        let original = read_raw(&engine, address, 4).unwrap();
+        let patch = ce::engine::patch::apply(
+            &engine,
+            ce::engine::patch::PatchRequest {
+                address_expression: format!("0x{address:X}"),
+                expected_address: None,
+                bytes: vec![0x90, 0x90, 0xCC, 0xCC],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            read_raw(&engine, address, 4).unwrap(),
+            [0x90, 0x90, 0xCC, 0xCC]
+        );
+        let after_apply = target
+            .backend()
+            .protection_regions(address as u64, 4)
+            .unwrap();
+        assert_eq!(after_apply[0].protection, before[0].protection);
+
+        ce::engine::patch::restore(&engine, &patch.id, false).unwrap();
+        assert_eq!(read_raw(&engine, address, 4).unwrap(), original);
+        let after_restore = target
+            .backend()
+            .protection_regions(address as u64, 4)
+            .unwrap();
+        assert_eq!(after_restore[0].protection, before[0].protection);
+    }
+
+    let _ = child.kill();
+}
+
+#[test]
 fn hex_dump_test() {
     let (mut child, pid, info_path) = start_scene("ce-scene01");
     let engine = attach(pid);

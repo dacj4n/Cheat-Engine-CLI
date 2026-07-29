@@ -21,15 +21,25 @@ jobs:
         run: cargo build --manifest-path test_target/Cargo.toml --release --target-dir test_target/target3
 
       - name: Check workspace
-        run: cargo check --workspace --all-targets --features iced
+        run: cargo check --workspace --all-targets
 
       - name: Clippy
-        # Existing modules are being migrated incrementally; Clippy still runs on every target,
-        # while semantic fixes take priority over bulk lint-only churn.
-        run: cargo clippy --workspace --all-targets --features iced
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Unit tests
-        run: cargo test --lib --features iced
+      - name: Tests
+        run: cargo test --workspace --all-targets -- --test-threads=1
 
-      - name: Integration tests
-        run: cargo test --tests --features iced -- --test-threads=1
+      - name: Release build
+        run: cargo build --workspace --release
+
+      - name: Dependency audit
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify release artifact
+        shell: pwsh
+        run: |
+          if (-not (Test-Path target/release/ce.exe)) {
+            throw "target/release/ce.exe was not produced"
+          }

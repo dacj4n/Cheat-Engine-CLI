@@ -331,9 +331,11 @@ fn normalize_ce_address(address: &str) -> Result<String> {
     let mut index = 0usize;
     while index < characters.len() {
         let character = characters[index];
-        let numeric_position =
-            index == 0 || matches!(characters[index.saturating_sub(1)], '+' | '-' | '[' | '(');
-        if numeric_position && character.is_ascii_digit() {
+        let follows_numeric_delimiter =
+            index > 0 && matches!(characters[index.saturating_sub(1)], '+' | '-' | '[' | '(');
+        let numeric_start = character.is_ascii_digit()
+            || (follows_numeric_delimiter && matches!(character, 'a'..='f' | 'A'..='F'));
+        if (index == 0 || follows_numeric_delimiter) && numeric_start {
             let start = index;
             if character == '0'
                 && characters
@@ -654,5 +656,49 @@ mod tests {
             }],
         };
         assert_eq!(apply_offsets("1000", &node).unwrap(), "[0x1000]-0x8");
+    }
+
+    #[test]
+    fn generated_ce_module_offsets_normalize_without_decimal_ambiguity() {
+        let mut state = 0x243F_6A88_85A3_08D3u64;
+        for _ in 0..10_000 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let offset = state & 0x000F_FFFF_FFFF;
+            let source = format!("game.exe+{offset:X}");
+            assert_eq!(
+                normalize_ce_address(&source).unwrap(),
+                format!("game.exe+0x{offset:X}")
+            );
+        }
+    }
+
+    #[test]
+    fn mutated_ct_xml_corpus_never_panics_or_enables_declarations() {
+        let mut state = 0x1319_8A2E_0370_7344u64;
+        for case in 0..2_000usize {
+            let length = 1 + state as usize % 384;
+            let input = (0..length)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    char::from(0x20 + (state % 95) as u8)
+                })
+                .collect::<String>();
+            if let Ok(root) = parse_xml(&input) {
+                assert!(!root.name.is_empty(), "mutation case {case}");
+            }
+        }
+
+        for declaration in [
+            "<!DOCTYPE x><CheatTable/>",
+            "<!doctype x><CheatTable/>",
+            "<!ENTITY x 'value'><CheatTable/>",
+            "<!entity x 'value'><CheatTable/>",
+        ] {
+            assert!(parse_xml(declaration).is_err());
+        }
     }
 }

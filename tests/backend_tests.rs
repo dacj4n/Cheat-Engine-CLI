@@ -1,21 +1,27 @@
 //! Backend contract tests that require no real process or Win32 memory access.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::os::windows::ffi::OsStrExt;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use ce::engine::backend::{
-    AddressRange, AttachedProcess, BackendModule, MemoryRegion, ProcessBackend, ProcessInfo,
-    ProcessProvider, ReadOutcome, TargetIdentity, WriteOutcome,
+    AddressRange, AttachedProcess, BackendModule, MemoryProtection, MemoryRegion, ProcessBackend,
+    ProcessInfo, ProcessProvider, ProtectionRegion, ReadOutcome, TargetIdentity, WriteOutcome,
 };
 use ce::engine::process;
 use ce::engine::scan::controller;
 use ce::engine::scan::types::{ScanCompareMode, ValueType};
 use ce::engine::task::{FreezeConfig, TaskState, WatchConfig};
 use ce::engine::Engine;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE, OPEN_EXISTING,
+};
 
 const BASE: u64 = 0x1000;
 
@@ -27,6 +33,15 @@ struct FakeBackend {
     partial_read_limit: Option<usize>,
     fail_reads_above: Option<usize>,
     available: AtomicBool,
+    write_failures_remaining: AtomicUsize,
+    protect_calls: AtomicUsize,
+    fail_protect_call: AtomicUsize,
+    protection_split: Option<usize>,
+    arm_corrupt_read_after_write: AtomicBool,
+    corrupt_reads_remaining: AtomicUsize,
+    flush_failures_remaining: AtomicUsize,
+    lock_patch_journal_on_write: AtomicBool,
+    patch_journal_lock: Mutex<Option<isize>>,
 }
 
 impl FakeBackend {
@@ -49,6 +64,15 @@ impl FakeBackend {
             partial_read_limit: None,
             fail_reads_above: None,
             available: AtomicBool::new(true),
+            write_failures_remaining: AtomicUsize::new(0),
+            protect_calls: AtomicUsize::new(0),
+            fail_protect_call: AtomicUsize::new(0),
+            protection_split: None,
+            arm_corrupt_read_after_write: AtomicBool::new(false),
+            corrupt_reads_remaining: AtomicUsize::new(0),
+            flush_failures_remaining: AtomicUsize::new(0),
+            lock_patch_journal_on_write: AtomicBool::new(false),
+            patch_journal_lock: Mutex::new(None),
         }
     }
 
@@ -62,12 +86,85 @@ impl FakeBackend {
         self
     }
 
+    fn with_protection_split(mut self, offset: usize) -> Self {
+        self.protection_split = Some(offset);
+        self
+    }
+
     fn bytes(&self) -> Vec<u8> {
         self.memory.lock().unwrap().clone()
     }
 
     fn exit(&self) {
         self.available.store(false, Ordering::Release);
+    }
+
+    fn fail_next_writes(&self, count: usize) {
+        self.write_failures_remaining
+            .store(count, Ordering::Release);
+    }
+
+    fn fail_protect_in(&self, calls_from_now: usize) {
+        let current = self.protect_calls.load(Ordering::Acquire);
+        self.fail_protect_call
+            .store(current.saturating_add(calls_from_now), Ordering::Release);
+    }
+
+    fn corrupt_read_after_next_write(&self) {
+        self.arm_corrupt_read_after_write
+            .store(true, Ordering::Release);
+    }
+
+    fn fail_next_flushes(&self, count: usize) {
+        self.flush_failures_remaining
+            .store(count, Ordering::Release);
+    }
+
+    fn lock_patch_journal_on_next_write(&self) {
+        self.lock_patch_journal_on_write
+            .store(true, Ordering::Release);
+    }
+
+    fn release_patch_journal_lock(&self) {
+        if let Some(handle) = self.patch_journal_lock.lock().unwrap().take() {
+            unsafe {
+                // SAFETY: handle is uniquely owned by this backend and closed exactly once.
+                CloseHandle(HANDLE(handle as *mut std::ffi::c_void)).unwrap();
+            }
+        }
+    }
+
+    fn maybe_lock_patch_journal(&self) -> Result<()> {
+        if !self
+            .lock_patch_journal_on_write
+            .swap(false, Ordering::AcqRel)
+        {
+            return Ok(());
+        }
+        let journal = std::fs::read_dir(ce::state::root().join("patches"))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().and_then(|value| value.to_str()) == Some("json"))
+            .context("prepared patch journal was not found")?;
+        let wide = journal
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        let handle = unsafe {
+            // SAFETY: journal path is NUL-terminated and the handle is stored for later release.
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                GENERIC_READ.0,
+                FILE_SHARE_MODE(0),
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }?;
+        *self.patch_journal_lock.lock().unwrap() = Some(handle.0 as isize);
+        Ok(())
     }
 }
 
@@ -129,6 +226,16 @@ impl ProcessBackend for FakeBackend {
             .get(offset..offset + actual)
             .context("fake read outside memory")?;
         buffer[..actual].copy_from_slice(source);
+        if actual > 0
+            && self
+                .corrupt_reads_remaining
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
+                    remaining.checked_sub(1)
+                })
+                .is_ok()
+        {
+            buffer[0] ^= 0xFF;
+        }
         Ok(ReadOutcome {
             requested: buffer.len(),
             actual,
@@ -139,6 +246,16 @@ impl ProcessBackend for FakeBackend {
         if !self.available.load(Ordering::Acquire) {
             anyhow::bail!("target process has exited");
         }
+        if self
+            .write_failures_remaining
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
+                remaining.checked_sub(1)
+            })
+            .is_ok()
+        {
+            anyhow::bail!("simulated patch write failure");
+        }
+        self.maybe_lock_patch_journal()?;
         let offset = usize::try_from(
             address
                 .checked_sub(BASE)
@@ -150,10 +267,81 @@ impl ProcessBackend for FakeBackend {
             .get_mut(offset..offset + actual)
             .context("fake write outside memory")?;
         destination.copy_from_slice(&bytes[..actual]);
+        if self
+            .arm_corrupt_read_after_write
+            .swap(false, Ordering::AcqRel)
+        {
+            self.corrupt_reads_remaining.store(1, Ordering::Release);
+        }
         Ok(WriteOutcome {
             requested: bytes.len(),
             actual,
         })
+    }
+
+    fn protection_regions(&self, address: u64, size: usize) -> Result<Vec<ProtectionRegion>> {
+        let offset = usize::try_from(
+            address
+                .checked_sub(BASE)
+                .context("address before fake base")?,
+        )?;
+        if let Some(split) = self.protection_split {
+            if offset < split && offset.saturating_add(size) > split {
+                let first = split - offset;
+                return Ok(vec![
+                    ProtectionRegion {
+                        start: address,
+                        size: u64::try_from(first)?,
+                        protection: MemoryProtection(0x02),
+                    },
+                    ProtectionRegion {
+                        start: address + u64::try_from(first)?,
+                        size: u64::try_from(size - first)?,
+                        protection: MemoryProtection(0x20),
+                    },
+                ]);
+            }
+        }
+        Ok(vec![ProtectionRegion {
+            start: address,
+            size: u64::try_from(size)?,
+            protection: MemoryProtection(0x04),
+        }])
+    }
+
+    fn protect(
+        &self,
+        address: u64,
+        _size: usize,
+        _protection: MemoryProtection,
+    ) -> Result<MemoryProtection> {
+        let call = self.protect_calls.fetch_add(1, Ordering::AcqRel) + 1;
+        if self.fail_protect_call.load(Ordering::Acquire) == call {
+            anyhow::bail!("simulated protection failure");
+        }
+        if self
+            .protection_split
+            .is_some_and(|split| address < BASE + split as u64)
+        {
+            Ok(MemoryProtection(0x02))
+        } else if self.protection_split.is_some() {
+            Ok(MemoryProtection(0x20))
+        } else {
+            Ok(MemoryProtection(0x04))
+        }
+    }
+
+    fn flush_instruction_cache(&self, _address: u64, _size: usize) -> Result<()> {
+        if self
+            .flush_failures_remaining
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
+                remaining.checked_sub(1)
+            })
+            .is_ok()
+        {
+            anyhow::bail!("simulated instruction cache flush failure");
+        }
+        Ok(())
     }
 }
 
@@ -418,6 +606,47 @@ fn watch_emits_exactly_the_requested_successful_snapshots() {
 }
 
 #[test]
+fn repeated_finite_freeze_and_watch_tasks_all_join_cleanly() {
+    let backend = Arc::new(FakeBackend::new(641, 3041, 123i32.to_le_bytes().to_vec()));
+    let engine = engine_with(vec![backend]);
+    process::attach_by_pid(&engine, 641).unwrap();
+    let session = engine.active_session().unwrap().unwrap();
+
+    for iteration in 0..100 {
+        let freeze = session
+            .start_freeze(FreezeConfig {
+                address: format!("0x{BASE:X}"),
+                value: iteration.to_string(),
+                value_type: ValueType::I32,
+                interval_ms: 10,
+                verify: true,
+                max_ticks: Some(1),
+            })
+            .unwrap();
+        let completed = session.wait_task(freeze.id).unwrap();
+        assert_eq!(completed.state, TaskState::Completed);
+
+        let watch = session
+            .start_watch(WatchConfig {
+                addresses: vec![format!("0x{BASE:X}")],
+                value_type: ValueType::I32,
+                count: 1,
+                interval_ms: 10,
+                max_snapshots: 1,
+            })
+            .unwrap();
+        let watch_id = watch.task.id;
+        assert_eq!(watch.snapshots.into_iter().count(), 1);
+        let completed = session.wait_task(watch_id).unwrap();
+        assert_eq!(completed.state, TaskState::Completed);
+    }
+
+    let tasks = session.list_tasks().unwrap();
+    assert_eq!(tasks.len(), 200);
+    assert!(tasks.iter().all(|task| task.state == TaskState::Completed));
+}
+
+#[test]
 fn target_exit_fails_freeze_and_watch_after_three_errors() {
     let backend = Arc::new(FakeBackend::new(65, 3005, 123i32.to_le_bytes().to_vec()));
     let engine = engine_with(vec![backend.clone()]);
@@ -573,4 +802,211 @@ fn ct_adapter_is_safe_transactional_and_requires_explicit_lossy_export() {
     assert!(exported.contains("<GroupHeader>1</GroupHeader>"));
     assert!(exported.contains("<Description>\"Health\"</Description>"));
     assert!(!exported.contains("AssemblerScript"));
+}
+
+#[test]
+fn patch_apply_restore_conflict_and_rollback_are_transactional() {
+    let state = tempfile::tempdir().unwrap();
+    ce::state::configure(state.path());
+    let backend = Arc::new(FakeBackend::new(69, 3009, vec![1, 2, 3, 4, 5, 6, 7, 8]));
+    let engine = engine_with(vec![backend.clone()]);
+    process::attach_by_pid(&engine, 69).unwrap();
+
+    let applied = ce::engine::patch::apply(
+        &engine,
+        ce::engine::patch::PatchRequest {
+            address_expression: "0x1000".into(),
+            expected_address: None,
+            bytes: vec![0x90, 0x90, 0xCC, 0xCC],
+        },
+    )
+    .unwrap();
+    assert_eq!(applied.state, ce::engine::patch::PatchState::Applied);
+    assert_eq!(&backend.bytes()[..4], &[0x90, 0x90, 0xCC, 0xCC]);
+    assert_eq!(ce::engine::patch::list(&engine).unwrap().len(), 1);
+
+    backend.write(BASE, &[9, 9, 9, 9]).unwrap();
+    assert!(ce::engine::patch::restore(&engine, &applied.id, false).is_err());
+    let restored = ce::engine::patch::restore(&engine, &applied.id, true).unwrap();
+    assert_eq!(restored.state, ce::engine::patch::PatchState::Restored);
+    assert_eq!(&backend.bytes()[..4], &[1, 2, 3, 4]);
+
+    backend.fail_next_writes(1);
+    let error = ce::engine::patch::apply(
+        &engine,
+        ce::engine::patch::PatchRequest {
+            address_expression: "0x1004".into(),
+            expected_address: None,
+            bytes: vec![0xAA, 0xBB, 0xCC, 0xDD],
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("failed_rolled_back"));
+    assert_eq!(&backend.bytes()[4..8], &[5, 6, 7, 8]);
+    let patches = ce::engine::patch::list(&engine).unwrap();
+    assert_eq!(patches.len(), 2);
+    assert!(patches
+        .iter()
+        .any(|patch| { patch.record.state == ce::engine::patch::PatchState::FailedRolledBack }));
+
+    backend.fail_protect_in(2);
+    let error = ce::engine::patch::apply(
+        &engine,
+        ce::engine::patch::PatchRequest {
+            address_expression: "0x1004".into(),
+            expected_address: None,
+            bytes: vec![0x10, 0x20, 0x30, 0x40],
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("failed_rolled_back"));
+    assert_eq!(&backend.bytes()[4..8], &[5, 6, 7, 8]);
+
+    let applied = ce::engine::patch::apply(
+        &engine,
+        ce::engine::patch::PatchRequest {
+            address_expression: "0x1004".into(),
+            expected_address: None,
+            bytes: vec![0x21, 0x22, 0x23, 0x24],
+        },
+    )
+    .unwrap();
+    backend.fail_next_writes(1);
+    assert!(ce::engine::patch::restore(&engine, &applied.id, false).is_err());
+    assert_eq!(&backend.bytes()[4..8], &[0x21, 0x22, 0x23, 0x24]);
+    let listed = ce::engine::patch::list(&engine).unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .find(|patch| patch.record.id == applied.id)
+            .unwrap()
+            .record
+            .state,
+        ce::engine::patch::PatchState::Applied
+    );
+    ce::engine::patch::restore(&engine, &applied.id, false).unwrap();
+    assert_eq!(&backend.bytes()[4..8], &[5, 6, 7, 8]);
+
+    for failure in 0..3 {
+        match failure {
+            0 => backend.fail_protect_in(1),
+            1 => backend.corrupt_read_after_next_write(),
+            2 => backend.fail_next_flushes(1),
+            _ => unreachable!(),
+        }
+        let error = ce::engine::patch::apply(
+            &engine,
+            ce::engine::patch::PatchRequest {
+                address_expression: "0x1004".into(),
+                expected_address: None,
+                bytes: vec![0x31, 0x32, 0x33, 0x34],
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("failed_rolled_back"));
+        assert_eq!(&backend.bytes()[4..8], &[5, 6, 7, 8]);
+    }
+}
+
+#[test]
+fn prepared_patch_recovers_as_unknown_and_stale_identity_cannot_restore() {
+    let state = tempfile::tempdir().unwrap();
+    ce::state::configure(state.path());
+    let first = Arc::new(FakeBackend::new(70, 3010, vec![1, 2, 3, 4]));
+    let second = Arc::new(FakeBackend::new(71, 3011, vec![5, 6, 7, 8]));
+    let engine = engine_with(vec![first.clone(), second]);
+    process::attach_by_pid(&engine, 70).unwrap();
+    let applied = ce::engine::patch::apply(
+        &engine,
+        ce::engine::patch::PatchRequest {
+            address_expression: "0x1000".into(),
+            expected_address: None,
+            bytes: vec![9, 9, 9, 9],
+        },
+    )
+    .unwrap();
+    let journal = state
+        .path()
+        .join("patches")
+        .join(format!("{}.json", applied.id));
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+    json["state"] = serde_json::json!("prepared");
+    std::fs::write(&journal, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+
+    let listed = ce::engine::patch::list(&engine).unwrap();
+    assert_eq!(
+        listed[0].record.state,
+        ce::engine::patch::PatchState::Unknown
+    );
+    assert_eq!(listed[0].target_status, "current");
+
+    process::attach_by_pid(&engine, 71).unwrap();
+    let listed = ce::engine::patch::list(&engine).unwrap();
+    assert_eq!(listed[0].target_status, "stale");
+    assert!(ce::engine::patch::restore(&engine, &applied.id, false).is_err());
+
+    process::attach_by_pid(&engine, 70).unwrap();
+    let restored = ce::engine::patch::restore(&engine, &applied.id, false).unwrap();
+    assert_eq!(restored.state, ce::engine::patch::PatchState::Restored);
+    assert_eq!(first.bytes(), vec![1, 2, 3, 4]);
+}
+
+#[test]
+fn failed_patch_journal_commit_recovers_from_prepared_state() {
+    let state = tempfile::tempdir().unwrap();
+    ce::state::configure(state.path());
+    let backend = Arc::new(FakeBackend::new(701, 3012, vec![1, 2, 3, 4]));
+    let engine = engine_with(vec![backend.clone()]);
+    process::attach_by_pid(&engine, 701).unwrap();
+    backend.lock_patch_journal_on_next_write();
+
+    let error = ce::engine::patch::apply(
+        &engine,
+        ce::engine::patch::PatchRequest {
+            address_expression: "0x1000".into(),
+            expected_address: None,
+            bytes: vec![9, 9, 9, 9],
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("atomically replace"));
+    assert_eq!(backend.bytes(), vec![9, 9, 9, 9]);
+
+    backend.release_patch_journal_lock();
+    let listed = ce::engine::patch::list(&engine).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].record.state,
+        ce::engine::patch::PatchState::Unknown
+    );
+    let restored = ce::engine::patch::restore(&engine, &listed[0].record.id, false).unwrap();
+    assert_eq!(restored.state, ce::engine::patch::PatchState::Restored);
+    assert_eq!(backend.bytes(), vec![1, 2, 3, 4]);
+}
+
+#[test]
+fn patch_preserves_each_cross_region_protection() {
+    let state = tempfile::tempdir().unwrap();
+    ce::state::configure(state.path());
+    let backend =
+        Arc::new(FakeBackend::new(72, 3012, vec![1, 2, 3, 4, 5, 6, 7, 8]).with_protection_split(4));
+    let engine = engine_with(vec![backend.clone()]);
+    process::attach_by_pid(&engine, 72).unwrap();
+    let patch = ce::engine::patch::apply(
+        &engine,
+        ce::engine::patch::PatchRequest {
+            address_expression: "0x1000".into(),
+            expected_address: None,
+            bytes: vec![9; 8],
+        },
+    )
+    .unwrap();
+    assert_eq!(patch.protections.len(), 2);
+    assert_eq!(patch.protections[0].protection, MemoryProtection(0x02));
+    assert_eq!(patch.protections[1].protection, MemoryProtection(0x20));
+    assert_eq!(backend.protect_calls.load(Ordering::Acquire), 4);
+    ce::engine::patch::restore(&engine, &patch.id, false).unwrap();
+    assert_eq!(backend.bytes(), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(backend.protect_calls.load(Ordering::Acquire), 8);
 }

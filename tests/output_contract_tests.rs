@@ -6,6 +6,14 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
+use windows::Win32::System::Threading::{
+    CreateProcessW, GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+    CREATE_NEW_PROCESS_GROUP, PROCESS_INFORMATION, STARTUPINFOW,
+};
+
 use support::{configure_test_state, test_target_exe, unique_output_path, ManagedChild};
 
 fn start_memory_target() -> (ManagedChild, u32, String) {
@@ -80,8 +88,23 @@ fn default_help_contains_only_the_supported_command_surface() {
     assert!(output.status.success());
     let help = String::from_utf8_lossy(&output.stdout);
     for command in [
-        "ps", "attach", "detach", "status", "modules", "read", "write", "scan", "dump", "disasm",
-        "freeze", "watch", "asm", "table", "repl",
+        "ps",
+        "attach",
+        "detach",
+        "status",
+        "modules",
+        "read",
+        "write",
+        "scan",
+        "dump",
+        "disasm",
+        "freeze",
+        "patch",
+        "watch",
+        "asm",
+        "table",
+        "completion",
+        "repl",
     ] {
         assert!(help.contains(command), "help is missing {command}");
     }
@@ -98,6 +121,28 @@ fn default_help_contains_only_the_supported_command_surface() {
     ] {
         assert!(!help.contains(removed), "help still contains {removed}");
     }
+}
+
+#[test]
+fn completion_generates_nonempty_scripts_for_supported_shells() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["completion", "powershell"])
+        .output()
+        .expect("failed to generate PowerShell completion");
+    assert!(
+        output.status.success(),
+        "PowerShell completion failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    assert!(
+        output.stdout.len() > 100,
+        "PowerShell completion was unexpectedly short"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("ce"),
+        "PowerShell completion does not reference ce"
+    );
 }
 
 #[test]
@@ -434,6 +479,242 @@ fn global_table_makes_one_shot_table_freeze_usable() {
     assert_eq!(json["data"][0]["state"], "completed");
     assert_eq!(json["data"][0]["successful_ticks"], 2);
     assert_eq!(json["data"][0]["value"], "321");
+}
+
+#[test]
+fn patch_journal_restores_across_one_shot_processes() {
+    let (_target, pid, address) = start_memory_target();
+    let pid = pid.to_string();
+    let read_bytes = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+            .args([
+                "--process",
+                &pid,
+                "--output",
+                "json",
+                "read",
+                &address,
+                "--type",
+                "bytes",
+                "--count",
+                "4",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["data"]["bytes"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let original = read_bytes();
+
+    let applied = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "json",
+            "patch",
+            "write",
+            &address,
+            "90",
+            "90",
+            "CC",
+            "CC",
+        ])
+        .output()
+        .expect("failed to apply patch");
+    assert!(
+        applied.status.success(),
+        "patch failed: {}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let applied: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(applied["command"], "patch.write");
+    assert_eq!(applied["data"][0]["state"], "applied");
+    let patch_id = applied["data"][0]["id"].as_str().unwrap();
+    assert_eq!(read_bytes(), "90 90 CC CC");
+
+    let listed = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--process", &pid, "--output", "json", "patch", "list"])
+        .output()
+        .expect("failed to list patches");
+    assert!(listed.status.success());
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert!(listed["data"].as_array().unwrap().iter().any(|patch| {
+        patch["id"] == patch_id
+            && patch["state"] == "applied"
+            && patch["target_status"] == "current"
+    }));
+
+    let restored = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid,
+            "--output",
+            "json",
+            "patch",
+            "restore",
+            patch_id,
+        ])
+        .output()
+        .expect("failed to restore patch");
+    assert!(
+        restored.status.success(),
+        "restore failed: {}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    let restored: serde_json::Value = serde_json::from_slice(&restored.stdout).unwrap();
+    assert_eq!(restored["command"], "patch.restore");
+    assert_eq!(restored["data"][0]["state"], "restored");
+    assert_eq!(read_bytes(), original);
+}
+
+#[test]
+fn corrupt_patch_journal_uses_stable_json_error_contract() {
+    let state = tempfile::tempdir().unwrap();
+    let patches = state.path().join("patches");
+    std::fs::create_dir_all(&patches).unwrap();
+    std::fs::write(patches.join("corrupt.json"), b"{").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--state-dir",
+            &state.path().to_string_lossy(),
+            "--output",
+            "json",
+            "patch",
+            "list",
+        ])
+        .output()
+        .expect("failed to list corrupt patch repository");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["schema_version"], 1);
+    assert_eq!(error["command"], "patch");
+    assert_eq!(error["ok"], false);
+    assert!(error["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("Invalid patch journal")));
+}
+
+#[test]
+fn ctrl_break_cancels_unknown_scan_without_publishing_partial_state() {
+    use std::os::windows::ffi::OsStrExt;
+
+    let (_target, pid, _address) = start_memory_target();
+    let state = tempfile::tempdir().unwrap();
+    let executable = std::path::PathBuf::from(env!("CARGO_BIN_EXE_ce"));
+    let application = executable
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let command = format!(
+        "\"{}\" --process {pid} --state-dir \"{}\" scan unknown --type u8",
+        executable.display(),
+        state.path().display()
+    );
+    let mut command = std::ffi::OsStr::new(&command)
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut process = PROCESS_INFORMATION::default();
+
+    unsafe {
+        // SAFETY: application and command are NUL-terminated and remain alive for CreateProcessW;
+        // output structures are writable, and the returned handles are closed below.
+        CreateProcessW(
+            PCWSTR(application.as_ptr()),
+            PWSTR(command.as_mut_ptr()),
+            None,
+            None,
+            false,
+            CREATE_NEW_PROCESS_GROUP,
+            None,
+            PCWSTR::null(),
+            &startup,
+            &mut process,
+        )
+        .expect("failed to start cancellable scan process");
+        CloseHandle(process.hThread).unwrap();
+    }
+
+    thread::sleep(Duration::from_millis(250));
+    unsafe {
+        // SAFETY: the child PID is also the process-group ID created above.
+        GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, process.dwProcessId)
+            .expect("failed to send CTRL_BREAK_EVENT");
+    }
+    let wait = unsafe {
+        // SAFETY: process.hProcess remains valid until it is closed below.
+        WaitForSingleObject(process.hProcess, 15_000)
+    };
+    if wait != WAIT_OBJECT_0 {
+        unsafe {
+            // SAFETY: process.hProcess is a valid owned process handle.
+            TerminateProcess(process.hProcess, 99).unwrap();
+            let _ = WaitForSingleObject(process.hProcess, 5_000);
+            CloseHandle(process.hProcess).unwrap();
+        }
+        panic!("cancelled scan process did not exit within 15 seconds");
+    }
+    let mut exit_code = 0;
+    unsafe {
+        // SAFETY: the process has exited and the handle remains valid for querying and closing.
+        GetExitCodeProcess(process.hProcess, &mut exit_code).unwrap();
+        CloseHandle(process.hProcess).unwrap();
+    }
+    assert_eq!(exit_code, 130);
+
+    let scans = state.path().join("scans");
+    let active_files = std::fs::read_dir(scans.join("active"))
+        .map(|entries| entries.filter_map(Result::ok).count())
+        .unwrap_or(0);
+    assert_eq!(
+        active_files, 0,
+        "cancelled first scan published active state"
+    );
+    let temporary_directories = if scans.exists() {
+        walkdir_count_generation_temporaries(&scans)
+    } else {
+        0
+    };
+    assert_eq!(
+        temporary_directories, 0,
+        "cancelled scan left temporary state"
+    );
+}
+
+fn walkdir_count_generation_temporaries(root: &std::path::Path) -> usize {
+    let mut pending = vec![root.to_path_buf()];
+    let mut count = 0;
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(".generation.tmp-"))
+                {
+                    count += 1;
+                }
+                pending.push(path);
+            }
+        }
+    }
+    count
 }
 
 #[test]

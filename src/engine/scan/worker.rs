@@ -709,6 +709,51 @@ mod tests {
     }
 
     #[test]
+    fn generated_aob_scans_match_reference_implementation() {
+        let mut state = 0xD1B5_4A32_D192_ED03u64;
+        for case in 0..2_000usize {
+            let mut next = || {
+                state = state
+                    .wrapping_mul(2_862_933_555_777_941_757)
+                    .wrapping_add(3_037_000_493);
+                state
+            };
+            let buffer = (0..256).map(|_| (next() >> 32) as u8).collect::<Vec<_>>();
+            let pattern_len = 1 + next() as usize % 24;
+            let start = next() as usize % (buffer.len() - pattern_len + 1);
+            let pattern = (0..pattern_len)
+                .map(|offset| {
+                    if next().is_multiple_of(5) {
+                        AobByte {
+                            value: 0,
+                            is_wildcard: true,
+                        }
+                    } else {
+                        AobByte {
+                            value: buffer[start + offset],
+                            is_wildcard: false,
+                        }
+                    }
+                })
+                .collect::<Vec<_>>();
+
+            let expected = (0..=buffer.len() - pattern.len())
+                .filter(|offset| {
+                    pattern.iter().enumerate().all(|(index, byte)| {
+                        byte.is_wildcard || buffer[*offset + index] == byte.value
+                    })
+                })
+                .map(|offset| 0x4000 + offset)
+                .collect::<Vec<_>>();
+            let actual = scan_aob(&buffer, 0x4000, &pattern)
+                .into_iter()
+                .map(|result| result.address)
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "generated AOB case {case}");
+        }
+    }
+
+    #[test]
     fn test_parse_aob_invalid() {
         assert!(parse_aob_pattern("XYZ").is_err());
         assert!(parse_aob_pattern("48 8B G5").is_err());

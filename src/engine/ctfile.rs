@@ -643,6 +643,12 @@ fn temporary_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_READ};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE, OPEN_EXISTING,
+    };
 
     #[test]
     fn test_save_load_roundtrip() {
@@ -682,6 +688,69 @@ mod tests {
             loaded.symbols.get("health_address").map(String::as_str),
             Some("\"game-client.exe\"+0x123ABC")
         );
+    }
+
+    #[test]
+    fn locked_destination_preserves_previous_table_and_cleans_temporary_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("locked.cecli.json");
+        let original = CtTable {
+            metadata: CtMetadata {
+                title: Some("original".into()),
+                ..CtMetadata::default()
+            },
+            ..CtTable::default()
+        };
+        save_table(path.to_str().unwrap(), &original).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        let wide = path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        let handle = unsafe {
+            // SAFETY: path is NUL-terminated and the returned handle is closed below.
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                GENERIC_READ.0,
+                FILE_SHARE_MODE(0),
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }
+        .unwrap();
+
+        let modified = CtTable {
+            metadata: CtMetadata {
+                title: Some("modified".into()),
+                ..CtMetadata::default()
+            },
+            ..CtTable::default()
+        };
+        assert!(save_table(path.to_str().unwrap(), &modified).is_err());
+        unsafe {
+            // SAFETY: handle is uniquely owned by this test and closed exactly once.
+            CloseHandle(handle).unwrap();
+        }
+
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            load_table(path.to_str().unwrap())
+                .unwrap()
+                .metadata
+                .title
+                .as_deref(),
+            Some("original")
+        );
+        let temporary_count = fs::read_dir(directory.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .count();
+        assert_eq!(temporary_count, 0);
     }
 
     #[test]

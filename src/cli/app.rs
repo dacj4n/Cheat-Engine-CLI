@@ -1,6 +1,6 @@
 //! Public command-line schema.
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
@@ -83,6 +83,10 @@ pub enum Cmd {
     #[command(subcommand)]
     Freeze(FreezeCmd),
 
+    /// Apply and restore transactional memory patches
+    #[command(subcommand)]
+    Patch(PatchCmd),
+
     /// Print repeated typed snapshots for one or more addresses
     Watch {
         #[arg(required = true)]
@@ -128,11 +132,23 @@ pub enum Cmd {
     #[command(subcommand)]
     Table(TableCmd),
 
+    /// Generate a shell completion script
+    Completion {
+        #[arg(value_enum)]
+        shell: CompletionShell,
+    },
+
     /// Start an interactive session
     Repl {
         /// Optional initial target process
         target: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum CompletionShell {
+    /// Native PowerShell argument completion
+    Powershell,
 }
 
 #[derive(Subcommand, Debug)]
@@ -155,6 +171,38 @@ pub enum FreezeCmd {
     List,
     /// Stop and join one task
     Stop { id: u64 },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PatchCmd {
+    /// Apply explicit hexadecimal bytes
+    Write {
+        address: String,
+        #[arg(required = true)]
+        bytes: Vec<String>,
+    },
+    /// Replace a range with NOP instructions
+    Nop {
+        address: String,
+        #[arg(short = 'n', long = "count", value_parser = parse_patch_size)]
+        count: usize,
+    },
+    /// Encode a relative jump and fill unused overwrite bytes with NOPs
+    Jump {
+        address: String,
+        target: String,
+        #[arg(long, default_value = "5", value_parser = parse_patch_size)]
+        overwrite: usize,
+    },
+    /// List persistent patch journals
+    List,
+    /// Restore a patch by journal ID
+    Restore {
+        id: String,
+        /// Overwrite bytes even when they conflict with the journal's patched bytes
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -268,6 +316,15 @@ fn parse_positive_usize(value: &str) -> Result<usize, String> {
         Ok(value)
     } else {
         Err("value must be greater than zero".to_string())
+    }
+}
+
+fn parse_patch_size(value: &str) -> Result<usize, String> {
+    let value = parse_positive_usize(value)?;
+    if value <= 1024 * 1024 {
+        Ok(value)
+    } else {
+        Err("patch size must not exceed 1048576 bytes".to_string())
     }
 }
 

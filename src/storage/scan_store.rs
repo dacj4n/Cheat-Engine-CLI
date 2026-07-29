@@ -1113,6 +1113,56 @@ mod tests {
     }
 
     #[test]
+    fn ten_million_result_generation_is_paged_without_loading_all_results() {
+        const RESULT_COUNT: usize = 10_000_000;
+        let directory = tempfile::tempdir().unwrap();
+        let store = ScanStore::new(directory.path());
+        let identity = identity();
+        let scan_id = store.create_scan_id(&identity).unwrap();
+        let mut writer = store
+            .begin_generation(GenerationSpec {
+                scan_id,
+                identity,
+                generation: 1,
+                value_type: ValueType::I32,
+                value_size: 4,
+                operation: "stage9-pressure".into(),
+                metadata: ScanMetadata::complete(RESULT_COUNT),
+            })
+            .unwrap();
+
+        for index in 0..RESULT_COUNT {
+            writer
+                .push_raw(0x1000 + index * 4, &(index as u32).to_le_bytes())
+                .unwrap();
+        }
+        let manifest = writer.commit().unwrap();
+        assert_eq!(manifest.result_count, RESULT_COUNT as u64);
+
+        let page = store
+            .read_page(&manifest, RESULT_COUNT as u64 - 20, 20)
+            .unwrap();
+        assert_eq!(page.len(), 20);
+        assert_eq!(page[0].address, 0x1000 + (RESULT_COUNT - 20) * 4);
+        assert_eq!(
+            page[19].raw_bytes,
+            ((RESULT_COUNT - 1) as u32).to_le_bytes()
+        );
+
+        let generation = store.generation_dir(&manifest.scan_id, manifest.generation);
+        assert_eq!(
+            fs::metadata(generation.join("addresses.bin"))
+                .unwrap()
+                .len(),
+            HEADER_SIZE + RESULT_COUNT as u64 * 8
+        );
+        assert_eq!(
+            fs::metadata(generation.join("values.bin")).unwrap().len(),
+            HEADER_SIZE + RESULT_COUNT as u64 * 4
+        );
+    }
+
+    #[test]
     fn corrupt_file_length_is_rejected() {
         let directory = tempfile::tempdir().unwrap();
         let store = ScanStore::new(directory.path());
@@ -1224,6 +1274,73 @@ mod tests {
     }
 
     #[test]
+    fn active_pointer_publish_failure_removes_new_scan_generation() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ScanStore::new(directory.path());
+        let identity = identity();
+        let scan_id = store.create_scan_id(&identity).unwrap();
+        let mut writer = store
+            .begin_generation(GenerationSpec {
+                scan_id: scan_id.clone(),
+                identity: identity.clone(),
+                generation: 1,
+                value_type: ValueType::I32,
+                value_size: 4,
+                operation: "publish-failure".into(),
+                metadata: ScanMetadata::complete(1),
+            })
+            .unwrap();
+        writer.push_raw(0x1000, &1i32.to_le_bytes()).unwrap();
+
+        fs::create_dir(store.active_path(&identity)).unwrap();
+        assert!(writer.commit().is_err());
+        assert!(!store.scan_dir(&scan_id).exists());
+        assert!(store.active_manifest(&identity).is_err());
+    }
+
+    #[test]
+    fn corrupt_manifest_active_pointer_and_checksum_fail_explicitly() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ScanStore::new(directory.path());
+        let identity = identity();
+        let scan_id = store.create_scan_id(&identity).unwrap();
+        let mut writer = store
+            .begin_generation(GenerationSpec {
+                scan_id: scan_id.clone(),
+                identity: identity.clone(),
+                generation: 1,
+                value_type: ValueType::I32,
+                value_size: 4,
+                operation: "corruption-contract".into(),
+                metadata: ScanMetadata::complete(1),
+            })
+            .unwrap();
+        writer.push_raw(0x1000, &1i32.to_le_bytes()).unwrap();
+        let manifest = writer.commit().unwrap();
+
+        let manifest_path = store.scan_dir(&scan_id).join("manifest.json");
+        let valid_manifest = fs::read(&manifest_path).unwrap();
+        fs::write(&manifest_path, b"{").unwrap();
+        let error = store.manifest(&scan_id).unwrap_err().to_string();
+        assert!(error.contains("Invalid scan manifest"));
+        fs::write(&manifest_path, valid_manifest).unwrap();
+
+        let active_path = store.active_path(&identity);
+        let valid_active = fs::read(&active_path).unwrap();
+        fs::write(&active_path, b"not-json").unwrap();
+        let error = store.active_manifest(&identity).unwrap_err().to_string();
+        assert!(error.contains("Invalid active scan pointer"));
+        fs::write(&active_path, valid_active).unwrap();
+
+        let checksum_path = store
+            .generation_dir(&scan_id, manifest.generation)
+            .join("checksum.json");
+        fs::write(&checksum_path, b"[]").unwrap();
+        let error = store.read_page(&manifest, 0, 1).unwrap_err().to_string();
+        assert!(error.contains("Invalid generation checksum"));
+    }
+
+    #[test]
     fn undo_restores_previous_generation_and_removes_the_abandoned_tip() {
         let directory = tempfile::tempdir().unwrap();
         let store = ScanStore::new(directory.path());
@@ -1305,6 +1422,60 @@ mod tests {
 
         assert_eq!(store.cleanup_orphaned_temporary().unwrap(), 1);
         assert!(!orphan.exists());
+    }
+
+    #[test]
+    fn dropping_uncommitted_generation_removes_temporary_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ScanStore::new(directory.path());
+        let identity = identity();
+        let scan_id = store.create_scan_id(&identity).unwrap();
+        let temporary = {
+            let mut writer = store
+                .begin_generation(GenerationSpec {
+                    scan_id,
+                    identity,
+                    generation: 1,
+                    value_type: ValueType::I32,
+                    value_size: 4,
+                    operation: "cancelled".into(),
+                    metadata: ScanMetadata::complete(1),
+                })
+                .unwrap();
+            writer.push_raw(0x1000, &1i32.to_le_bytes()).unwrap();
+            writer.temporary.clone()
+        };
+        assert!(!temporary.exists());
+    }
+
+    #[test]
+    fn mutated_manifest_corpus_never_panics_or_skips_schema_validation() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ScanStore::new(directory.path());
+        let scan_id = "mutation-corpus";
+        let scan_dir = store.scan_dir(scan_id);
+        fs::create_dir_all(&scan_dir).unwrap();
+        let path = scan_dir.join("manifest.json");
+        let mut state = 0xA409_3822_299F_31D0u64;
+
+        for case in 0..2_000usize {
+            let length = 1 + (state as usize % 512);
+            let bytes = (0..length)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(2_862_933_555_777_941_757)
+                        .wrapping_add(3_037_000_493);
+                    0x20 + (state % 95) as u8
+                })
+                .collect::<Vec<_>>();
+            fs::write(&path, bytes).unwrap();
+            if let Ok(manifest) = store.manifest(scan_id) {
+                assert_eq!(
+                    manifest.schema_version, MANIFEST_SCHEMA_VERSION,
+                    "case {case}"
+                );
+            }
+        }
     }
 
     #[test]

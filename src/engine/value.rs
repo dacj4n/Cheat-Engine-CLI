@@ -239,6 +239,37 @@ mod tests {
     }
 
     #[test]
+    fn integer_and_byte_codecs_round_trip_many_deterministic_inputs() {
+        let codec = ValueCodec::new(true);
+        let mut state = 0xA5A5_5A5A_1234_5678u64;
+        let mut bytes = Vec::with_capacity(4096);
+
+        for _ in 0..10_000 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let signed = state as i64;
+            let encoded = codec.encode(&signed.to_string(), ValueType::I64).unwrap();
+            assert_eq!(
+                codec.decode(&encoded, ValueType::I64).unwrap(),
+                signed.to_string()
+            );
+
+            let encoded = codec.encode(&state.to_string(), ValueType::U64).unwrap();
+            assert_eq!(
+                codec.decode(&encoded, ValueType::U64).unwrap(),
+                state.to_string()
+            );
+            bytes.push((state >> 32) as u8);
+        }
+
+        let hex = format_hex(&bytes);
+        let encoded = codec.encode(&hex, ValueType::Bytes).unwrap();
+        assert_eq!(encoded, bytes);
+        assert_eq!(codec.decode(&encoded, ValueType::Bytes).unwrap(), hex);
+    }
+
+    #[test]
     fn text_and_bytes_round_trip() {
         let codec = ValueCodec::new(true);
         assert_eq!(

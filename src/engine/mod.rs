@@ -6,6 +6,7 @@ pub mod ct_adapter;
 pub mod ctfile;
 pub mod dump;
 pub mod memory;
+pub mod patch;
 pub mod process;
 pub mod scan;
 pub mod task;

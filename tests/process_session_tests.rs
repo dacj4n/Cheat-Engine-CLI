@@ -13,6 +13,17 @@ use ce::engine::process;
 use ce::engine::scan::types::{ScanResult, ScanSession, ValueType};
 use ce::engine::Engine;
 use support::{configure_test_state, test_target_exe, unique_output_path, ManagedChild};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+
+fn current_handle_count() -> u32 {
+    let mut count = 0;
+    unsafe {
+        // SAFETY: GetCurrentProcess returns a valid pseudo-handle and count points to writable memory.
+        GetProcessHandleCount(GetCurrentProcess(), &mut count)
+            .expect("failed to query current process handle count");
+    }
+    count
+}
 
 fn start_target(label: &str) -> (ManagedChild, u32, PathBuf) {
     configure_test_state();
@@ -252,5 +263,35 @@ fn independent_engines_isolate_targets_and_scan_sessions() {
             .unwrap()
             .is_none(),
         "detached sessions must be released by the manager"
+    );
+}
+
+#[test]
+fn one_hundred_attach_detach_cycles_release_sessions_and_handles() {
+    let (_target, pid, _info) = start_target("process_session_attach_detach_stress");
+    let engine = Engine::new();
+    let baseline_handles = current_handle_count();
+
+    for cycle in 0..100 {
+        let session = engine
+            .attach_pid(pid)
+            .unwrap_or_else(|error| panic!("attach cycle {cycle} failed: {error:#}"));
+        let id = session.id();
+        drop(session);
+
+        let detached = engine
+            .detach()
+            .unwrap_or_else(|error| panic!("detach cycle {cycle} failed: {error:#}"))
+            .unwrap_or_else(|| panic!("detach cycle {cycle} returned no session"));
+        assert_eq!(detached.id(), id);
+        drop(detached);
+        assert!(engine.active_session().unwrap().is_none());
+        assert!(engine.sessions().session(id).unwrap().is_none());
+    }
+
+    let final_handles = current_handle_count();
+    assert!(
+        final_handles <= baseline_handles + 2,
+        "handle count grew from {baseline_handles} to {final_handles}"
     );
 }

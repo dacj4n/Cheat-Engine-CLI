@@ -77,6 +77,16 @@ pub struct WriteOutcome {
     pub actual: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryProtection(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectionRegion {
+    pub start: u64,
+    pub size: u64,
+    pub protection: MemoryProtection,
+}
+
 impl WriteOutcome {
     pub fn is_complete(self) -> bool {
         self.actual == self.requested
@@ -91,6 +101,14 @@ pub trait ProcessBackend: Debug + Send + Sync {
     fn regions(&self, range: Option<AddressRange>) -> Result<Vec<MemoryRegion>>;
     fn read(&self, address: u64, buffer: &mut [u8]) -> Result<ReadOutcome>;
     fn write(&self, address: u64, bytes: &[u8]) -> Result<WriteOutcome>;
+    fn protection_regions(&self, address: u64, size: usize) -> Result<Vec<ProtectionRegion>>;
+    fn protect(
+        &self,
+        address: u64,
+        size: usize,
+        protection: MemoryProtection,
+    ) -> Result<MemoryProtection>;
+    fn flush_instruction_cache(&self, address: u64, size: usize) -> Result<()>;
 }
 
 /// Discovers local targets and creates a backend bound to one process lifetime.

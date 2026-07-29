@@ -181,6 +181,7 @@ pub fn undo_scan(engine: &Engine) -> Result<ScanSummary> {
 
 /// Run an "unknown initial value" scan — capture all memory values
 pub fn first_scan_unknown(engine: &Engine, vtype: &ValueType) -> Result<ScanSummary> {
+    let interrupt_generation = crate::interrupt::generation();
     let owner = active_session(engine)?;
     let target = owner.target();
     let is_64bit = target.info().is_64bit;
@@ -206,7 +207,14 @@ pub fn first_scan_unknown(engine: &Engine, vtype: &ValueType) -> Result<ScanSumm
     writer.set_parameters(scan_parameters("unknown", None, None, None));
 
     for &(start, end) in &regions {
-        let outcome = unknown_scan_region(&target, start, end, value_size, &mut writer)?;
+        let outcome = unknown_scan_region(
+            &target,
+            start,
+            end,
+            value_size,
+            &mut writer,
+            interrupt_generation,
+        )?;
         metadata.error_count += outcome.error_count;
         metadata.scanned_bytes = metadata.scanned_bytes.saturating_add(outcome.scanned_bytes);
         metadata.skipped_bytes = metadata.skipped_bytes.saturating_add(outcome.skipped_bytes);
@@ -239,6 +247,7 @@ fn unknown_scan_region(
     end: usize,
     value_size: usize,
     writer: &mut GenerationWriter,
+    interrupt_generation: u64,
 ) -> Result<RegionScanOutcome> {
     let region_size = end.saturating_sub(start);
     if region_size < value_size {
@@ -255,12 +264,16 @@ fn unknown_scan_region(
         end,
         512 * 1024,
         value_size.saturating_sub(1),
+        interrupt_generation,
         |buffer, addr, primary_len| {
             if buffer.len() < value_size {
                 return Ok(());
             }
             let end_pos = (buffer.len() - value_size + 1).min(primary_len);
             for i in 0..end_pos {
+                if i % 4096 == 0 {
+                    ensure_scan_not_cancelled(interrupt_generation)?;
+                }
                 writer.push_raw(addr + i, &buffer[i..i + value_size])?;
             }
             Ok(())
@@ -275,6 +288,7 @@ pub fn first_scan_exact(
     vtype: &ValueType,
     region: Option<(usize, usize)>,
 ) -> Result<ScanSummary> {
+    let interrupt_generation = crate::interrupt::generation();
     let owner = active_session(engine)?;
     let target = owner.target();
     let is_64bit = target.info().is_64bit;
@@ -313,11 +327,14 @@ pub fn first_scan_exact(
     for &(start, end) in &regions {
         let outcome = scan_region(
             &target,
-            start,
-            end,
-            &target_bytes,
-            vtype,
-            value_size,
+            ValueScanRequest {
+                start,
+                end,
+                target_bytes: &target_bytes,
+                value_type: vtype,
+                value_size,
+                interrupt_generation,
+            },
             &mut writer,
         )?;
         metadata.error_count += outcome.error_count;
@@ -379,6 +396,7 @@ pub fn next_scan(
     value: Option<&str>,
     vtype: Option<&ValueType>,
 ) -> Result<ScanSummary> {
+    let interrupt_generation = crate::interrupt::generation();
     let owner = active_session(engine)?;
     let target = owner.target();
     let is_64bit = target.info().is_64bit;
@@ -450,12 +468,14 @@ pub fn next_scan(
     };
     const RESULT_BATCH_SIZE: usize = 65_536;
     while reader.remaining() > 0 {
+        ensure_scan_not_cancelled(interrupt_generation)?;
         let previous = reader.read_batch(RESULT_BATCH_SIZE)?;
         current_errors = current_errors.saturating_add(filter_next_batch(
             &target,
             previous,
             &filter,
             &mut writer,
+            interrupt_generation,
         )?);
     }
 
@@ -493,6 +513,7 @@ fn filter_next_batch(
     previous: Vec<ScanResult>,
     filter: &NextScanFilter<'_>,
     writer: &mut GenerationWriter,
+    interrupt_generation: u64,
 ) -> Result<usize> {
     const PAGE_SIZE: usize = 4096;
     let mut page_groups: BTreeMap<usize, Vec<ScanResult>> = BTreeMap::new();
@@ -505,12 +526,16 @@ fn filter_next_batch(
 
     let mut read_errors = 0usize;
     for (page, entries) in page_groups {
+        ensure_scan_not_cancelled(interrupt_generation)?;
         let page_base = page
             .checked_mul(PAGE_SIZE)
             .context("Scan page address overflow")?;
         let page_data =
             crate::engine::memory::read_raw_with_target(target, page_base, PAGE_SIZE).ok();
-        for previous in entries {
+        for (index, previous) in entries.into_iter().enumerate() {
+            if index % 4096 == 0 {
+                ensure_scan_not_cancelled(interrupt_generation)?;
+            }
             let offset = previous.address.saturating_sub(page_base);
             let current = page_data
                 .as_deref()
@@ -546,6 +571,7 @@ fn filter_next_batch(
 
 /// String scan — search for ASCII or UTF-16 text in memory
 pub fn scan_string(engine: &Engine, text: &str, is_unicode: bool) -> Result<ScanSummary> {
+    let interrupt_generation = crate::interrupt::generation();
     if text.is_empty() {
         bail!("String scan value cannot be empty");
     }
@@ -599,11 +625,14 @@ pub fn scan_string(engine: &Engine, text: &str, is_unicode: bool) -> Result<Scan
     for &(start, end) in &regions {
         let outcome = scan_region(
             &target,
-            start,
-            end,
-            &target_bytes,
-            &result_type,
-            target_bytes.len(),
+            ValueScanRequest {
+                start,
+                end,
+                target_bytes: &target_bytes,
+                value_type: &result_type,
+                value_size: target_bytes.len(),
+                interrupt_generation,
+            },
             &mut writer,
         )?;
         metadata.error_count += outcome.error_count;
@@ -697,18 +726,23 @@ fn scan_region_windows(
     end: usize,
     chunk_size: usize,
     overlap: usize,
+    interrupt_generation: u64,
     mut scan: impl FnMut(&[u8], usize, usize) -> Result<()>,
 ) -> Result<RegionScanOutcome> {
     let mut outcome = RegionScanOutcome::default();
     let mut address = start;
     while address < end {
+        ensure_scan_not_cancelled(interrupt_generation)?;
         let primary_len = chunk_size.min(end - address);
         scan_window_with_recovery(
             target,
-            address,
-            primary_len,
-            end,
-            overlap,
+            RecoveryWindow {
+                address,
+                primary_len,
+                region_end: end,
+                overlap,
+            },
+            interrupt_generation,
             &mut outcome,
             &mut scan,
         )?;
@@ -719,15 +753,28 @@ fn scan_region_windows(
     Ok(outcome)
 }
 
-fn scan_window_with_recovery(
-    target: &process::TargetProcess,
+#[derive(Clone, Copy)]
+struct RecoveryWindow {
     address: usize,
     primary_len: usize,
     region_end: usize,
     overlap: usize,
+}
+
+fn scan_window_with_recovery(
+    target: &process::TargetProcess,
+    window: RecoveryWindow,
+    interrupt_generation: u64,
     outcome: &mut RegionScanOutcome,
     scan: &mut impl FnMut(&[u8], usize, usize) -> Result<()>,
 ) -> Result<()> {
+    ensure_scan_not_cancelled(interrupt_generation)?;
+    let RecoveryWindow {
+        address,
+        primary_len,
+        region_end,
+        overlap,
+    } = window;
     const RECOVERY_WINDOW_SIZE: usize = 4096;
     let available = region_end.saturating_sub(address);
     let read_size = primary_len.saturating_add(overlap).min(available);
@@ -740,12 +787,15 @@ fn scan_window_with_recovery(
             let child_len = RECOVERY_WINDOW_SIZE.min(primary_len - recovered);
             scan_window_with_recovery(
                 target,
-                address
-                    .checked_add(recovered)
-                    .context("Recovery scan address overflow")?,
-                child_len,
-                region_end,
-                overlap,
+                RecoveryWindow {
+                    address: address
+                        .checked_add(recovered)
+                        .context("Recovery scan address overflow")?,
+                    primary_len: child_len,
+                    region_end,
+                    overlap,
+                },
+                interrupt_generation,
                 outcome,
                 scan,
             )?;
@@ -775,15 +825,28 @@ fn scan_window_with_recovery(
 }
 
 /// Scan a single memory region for matching values.
-fn scan_region(
-    process: &process::TargetProcess,
+struct ValueScanRequest<'a> {
     start: usize,
     end: usize,
-    target_bytes: &[u8],
-    vtype: &ValueType,
+    target_bytes: &'a [u8],
+    value_type: &'a ValueType,
     value_size: usize,
+    interrupt_generation: u64,
+}
+
+fn scan_region(
+    process: &process::TargetProcess,
+    request: ValueScanRequest<'_>,
     writer: &mut GenerationWriter,
 ) -> Result<RegionScanOutcome> {
+    let ValueScanRequest {
+        start,
+        end,
+        target_bytes,
+        value_type,
+        value_size,
+        interrupt_generation,
+    } = request;
     let region_size = end.saturating_sub(start);
     if region_size == 0 || target_bytes.is_empty() {
         return Ok(RegionScanOutcome {
@@ -799,17 +862,21 @@ fn scan_region(
         end,
         1024 * 1024,
         value_size.saturating_sub(1),
+        interrupt_generation,
         |buffer, addr, primary_len| {
             let scan_results = worker::scan_buffer_window(
                 buffer,
                 addr,
                 target_bytes,
                 value_size,
-                vtype,
+                value_type,
                 primary_len,
             );
 
-            for result in scan_results {
+            for (index, result) in scan_results.into_iter().enumerate() {
+                if index % 4096 == 0 {
+                    ensure_scan_not_cancelled(interrupt_generation)?;
+                }
                 writer.push(&result)?;
             }
             Ok(())
@@ -828,6 +895,7 @@ pub fn aob_scan(
     pattern: &str,
     region: Option<(usize, usize)>,
 ) -> Result<ScanSummary> {
+    let interrupt_generation = crate::interrupt::generation();
     use crate::engine::scan::worker::parse_aob_pattern;
 
     let aob = parse_aob_pattern(pattern).map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -864,7 +932,8 @@ pub fn aob_scan(
     )?;
     writer.set_parameters(scan_parameters("aob", Some(pattern), region, None));
     for &(start, end) in &regions {
-        let outcome = aob_scan_region(&target, start, end, &aob, &mut writer)?;
+        let outcome =
+            aob_scan_region(&target, start, end, &aob, &mut writer, interrupt_generation)?;
         metadata.error_count += outcome.error_count;
         metadata.scanned_bytes = metadata.scanned_bytes.saturating_add(outcome.scanned_bytes);
         metadata.skipped_bytes = metadata.skipped_bytes.saturating_add(outcome.skipped_bytes);
@@ -895,6 +964,7 @@ fn aob_scan_region(
     end: usize,
     pattern: &[crate::engine::scan::worker::AobByte],
     writer: &mut GenerationWriter,
+    interrupt_generation: u64,
 ) -> Result<RegionScanOutcome> {
     let region_size = end.saturating_sub(start);
     if region_size < pattern.len() {
@@ -911,12 +981,37 @@ fn aob_scan_region(
         end,
         1024 * 1024,
         pattern.len().saturating_sub(1),
+        interrupt_generation,
         |buffer, addr, primary_len| {
             let matches = worker::scan_aob_window(buffer, addr, pattern, primary_len);
-            for result in matches {
+            for (index, result) in matches.into_iter().enumerate() {
+                if index % 4096 == 0 {
+                    ensure_scan_not_cancelled(interrupt_generation)?;
+                }
                 writer.push(&result)?;
             }
             Ok(())
         },
     )
+}
+
+fn ensure_scan_not_cancelled(interrupt_generation: u64) -> Result<()> {
+    if crate::interrupt::requested_since(interrupt_generation) {
+        bail!("Scan cancelled by Ctrl+C");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+
+    #[test]
+    fn scan_cancellation_generation_is_observed() {
+        let baseline = crate::interrupt::generation();
+        ensure_scan_not_cancelled(baseline).unwrap();
+        crate::interrupt::simulate_interrupt();
+        let error = ensure_scan_not_cancelled(baseline).unwrap_err();
+        assert!(error.to_string().contains("Scan cancelled by Ctrl+C"));
+    }
 }

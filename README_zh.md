@@ -19,6 +19,22 @@ target\release\ce.exe --help
 
 默认发布构建只产生一个可执行文件，不启动 agent、daemon、注入式扫描器或辅助服务。
 
+可以为当前 shell 生成补全脚本，例如：
+
+```powershell
+ce completion powershell > ce.ps1
+```
+
+可以在本地生成发布 ZIP 和 SHA-256 校验文件：
+
+```powershell
+.\scripts\package-release.ps1
+```
+
+压缩包包含 `ce.exe`、中英文 README、许可证、迁移指南和生成的 PowerShell 补全脚本。推送 `vX.Y.Z` 形式的版本标签时，会先执行包含 RustSec 依赖审计的完整发布门禁，再发布相同内容。
+
+安装时将压缩包解压到用户自有目录，把该目录加入 `PATH`；如需命令补全，可在 PowerShell profile 中 dot-source `ce-completion.ps1`。安装过程不创建服务、驱动或后台组件。
+
 ## 核心工作流
 
 一次性命令必须显式指定目标：
@@ -29,6 +45,9 @@ ce --process 1234 status
 ce --process 1234 modules
 ce --process 1234 read 0x7FF612341000 --type i32
 ce --process 1234 write 0x7FF612341000 999 --type i32
+ce --process 1234 patch nop 0x7FF612341000 --count 5
+ce --process 1234 patch list
+ce --process 1234 patch restore PATCH_ID
 ```
 
 需要持续附加、扫描和多轮缩小时使用 REPL：
@@ -84,8 +103,11 @@ CT 导入绝不执行 Lua 或 Auto Assembler，所有不支持条目都会明确
 | `scan results`、`scan status`、`scan undo`、`scan reset` | 查看、回退或清理扫描状态 |
 | `freeze start`、`freeze list`、`freeze stop` | 运行和管理会话所有的数值锁定任务 |
 | `watch` | 对一个或多个地址输出有限次数的周期快照 |
+| `patch write`、`patch nop`、`patch jump` | 应用经过验证的事务式字节补丁 |
+| `patch list`、`patch restore` | 查看或恢复持久化 patch journal |
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
 | `table` | 管理稳定地址条目、真实 freeze 任务、`.cecli.json` 和安全 CT 导入导出 |
+| `completion` | 生成原生 PowerShell 补全脚本 |
 | `repl` | 启动交互会话 |
 
 标量类型包括 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`、`i64`、`u64`、`f32`、`f64` 和 `ptr`；字节与文本操作还可按场景使用 `bytes`、`string` 和 `unicode`。
@@ -103,7 +125,7 @@ ce --process 1234 --output raw read 0x7FF612341000 --type i32
 
 ## 产品边界
 
-1.0 明确不包含 debugger/trace、注入、speedhack、Auto Assembler/Lua 执行、自动指针扫描、structure dissect、内核驱动、远程协议和后台 agent。补丁事务只有在回滚与崩溃恢复语义完整后才会公开。
+1.0 明确不包含 debugger/trace、注入、speedhack、Auto Assembler/Lua 执行、自动指针扫描、structure dissect、内核驱动、远程协议和后台 agent。patch 命令只使用持久化、可验证的事务，不分配远程代码，也不注入模块。
 
 当前实施状态见 [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md)，权威架构与完成标准见 [docs/FINAL_REFACTORING_PLAN.md](docs/FINAL_REFACTORING_PLAN.md)。
 
@@ -114,6 +136,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 ```
+
+真实 REPL soak 门槛可通过 `./scripts/run-repl-soak.ps1` 执行，默认持续 30 分钟。发布版本前请检查 [MIGRATION.md](MIGRATION.md) 和 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)。
 
 ## 许可证
 

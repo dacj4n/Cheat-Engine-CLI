@@ -17,8 +17,8 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::engine::backend::{
-    AddressRange, AttachedProcess, BackendModule, MemoryRegion, ProcessBackend, ProcessInfo,
-    ProcessProvider, ReadOutcome, TargetIdentity, WriteOutcome,
+    AddressRange, AttachedProcess, BackendModule, MemoryProtection, MemoryRegion, ProcessBackend,
+    ProcessInfo, ProcessProvider, ProtectionRegion, ReadOutcome, TargetIdentity, WriteOutcome,
 };
 
 #[derive(Debug, Default)]
@@ -339,6 +339,94 @@ impl ProcessBackend for WindowsLocalBackend {
             requested: bytes.len(),
             actual,
         })
+    }
+
+    fn protection_regions(&self, address: u64, size: usize) -> Result<Vec<ProtectionRegion>> {
+        use windows::Win32::System::Memory::{VirtualQueryEx, MEMORY_BASIC_INFORMATION};
+
+        if size == 0 {
+            anyhow::bail!("Protection query size must be greater than zero");
+        }
+        let end = address
+            .checked_add(u64::try_from(size)?)
+            .context("Protection query range overflow")?;
+        let mut cursor = address;
+        let mut regions = Vec::new();
+        while cursor < end {
+            let mut info = MEMORY_BASIC_INFORMATION::default();
+            let queried = unsafe {
+                // SAFETY: query_handle is live and info is writable for the exact size supplied.
+                VirtualQueryEx(
+                    self.query_handle.raw(),
+                    Some(usize::try_from(cursor)? as *const _),
+                    &mut info,
+                    std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+                )
+            };
+            if queried == 0 {
+                anyhow::bail!("VirtualQueryEx failed at 0x{cursor:X}");
+            }
+            let base = info.BaseAddress as usize as u64;
+            let region_end = base
+                .checked_add(u64::try_from(info.RegionSize)?)
+                .context("Protection region overflow")?;
+            let start = cursor.max(base);
+            let clipped_end = end.min(region_end);
+            if clipped_end <= start {
+                anyhow::bail!("VirtualQueryEx returned a non-advancing region at 0x{cursor:X}");
+            }
+            regions.push(ProtectionRegion {
+                start,
+                size: clipped_end - start,
+                protection: MemoryProtection(info.Protect.0),
+            });
+            cursor = clipped_end;
+        }
+        Ok(regions)
+    }
+
+    fn protect(
+        &self,
+        address: u64,
+        size: usize,
+        protection: MemoryProtection,
+    ) -> Result<MemoryProtection> {
+        use windows::Win32::System::Memory::{VirtualProtectEx, PAGE_PROTECTION_FLAGS};
+
+        if size == 0 {
+            anyhow::bail!("Protection size must be greater than zero");
+        }
+        let handle = self.write_handle()?;
+        let mut previous = PAGE_PROTECTION_FLAGS::default();
+        unsafe {
+            // SAFETY: the process handle includes VM_OPERATION; the remote range is never
+            // dereferenced locally and previous points to valid writable storage.
+            VirtualProtectEx(
+                handle.raw(),
+                usize::try_from(address)? as *const _,
+                size,
+                PAGE_PROTECTION_FLAGS(protection.0),
+                &mut previous,
+            )
+        }
+        .with_context(|| format!("VirtualProtectEx failed at 0x{address:X}"))?;
+        Ok(MemoryProtection(previous.0))
+    }
+
+    fn flush_instruction_cache(&self, address: u64, size: usize) -> Result<()> {
+        use windows::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+
+        let handle = self.write_handle()?;
+        unsafe {
+            // SAFETY: the handle targets the attached process and the address is only passed
+            // to the OS as a remote cache range.
+            FlushInstructionCache(
+                handle.raw(),
+                Some(usize::try_from(address)? as *const _),
+                size,
+            )
+        }
+        .with_context(|| format!("FlushInstructionCache failed at 0x{address:X}"))
     }
 }
 

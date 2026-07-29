@@ -424,4 +424,30 @@ mod tests {
             assert!(source.parse::<AddressExpression>().is_err(), "{source}");
         }
     }
+
+    #[test]
+    fn generated_literal_arithmetic_has_stable_ast_semantics() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..20_000 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let left = state & 0xFFFF_FFFF;
+            state ^= state.rotate_left(17);
+            let right = state & 0xFFFF;
+            let source = format!("(0x{left:X} + {right}) - 0x{right:X}");
+            let expression = source.parse::<AddressExpression>().unwrap();
+            assert_eq!(
+                expression,
+                AddressExpression::Subtract(
+                    Box::new(AddressExpression::Add(
+                        Box::new(AddressExpression::Literal(left)),
+                        Box::new(AddressExpression::Literal(right)),
+                    )),
+                    Box::new(AddressExpression::Literal(right)),
+                ),
+                "source: {source}"
+            );
+        }
+    }
 }

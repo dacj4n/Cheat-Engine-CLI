@@ -19,6 +19,22 @@ target\release\ce.exe --help
 
 The default release build produces one executable and does not start an agent, daemon, injected scanner, or helper service.
 
+Generate completion for the shell you use, for example:
+
+```powershell
+ce completion powershell > ce.ps1
+```
+
+Create the distributable ZIP and SHA-256 checksum locally with:
+
+```powershell
+.\scripts\package-release.ps1
+```
+
+The archive contains `ce.exe`, both READMEs, the license, the migration guide, and the generated PowerShell completion script. Version tags in the form `vX.Y.Z` run the complete release gate, including a RustSec dependency audit, before publishing the same assets.
+
+For installation, extract the archive to a user-owned directory, add that directory to `PATH`, and dot-source `ce-completion.ps1` from your PowerShell profile if completion is desired. No service, driver, or background component is installed.
+
 ## Core Workflow
 
 One-shot commands select their target explicitly:
@@ -29,6 +45,9 @@ ce --process 1234 status
 ce --process 1234 modules
 ce --process 1234 read 0x7FF612341000 --type i32
 ce --process 1234 write 0x7FF612341000 999 --type i32
+ce --process 1234 patch nop 0x7FF612341000 --count 5
+ce --process 1234 patch list
+ce --process 1234 patch restore PATCH_ID
 ```
 
 Use the REPL for a stateful attach/scan/refine workflow:
@@ -84,8 +103,11 @@ For one-shot commands, load entries and symbols with `--table FILE.cecli.json`, 
 | `scan results`, `scan status`, `scan undo`, `scan reset` | Inspect, roll back, or clear scan state |
 | `freeze start`, `freeze list`, `freeze stop` | Run and manage session-owned value locks |
 | `watch` | Stream finite, periodic snapshots for one or more addresses |
+| `patch write`, `patch nop`, `patch jump` | Apply a verified transactional byte patch |
+| `patch list`, `patch restore` | Inspect or restore persistent patch journals |
 | `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
 | `table` | Manage stable address entries, real freeze tasks, `.cecli.json`, and safe CT import/export |
+| `completion` | Generate native PowerShell completion |
 | `repl` | Start an interactive session |
 
 Supported scalar types are `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, and `ptr`; byte and text operations also accept `bytes`, `string`, and `unicode` where applicable.
@@ -103,7 +125,7 @@ Use `--state-dir PATH` to choose where scan state and REPL history are stored. U
 
 ## Scope
 
-Version 1.0 intentionally excludes debugger/trace commands, injection, speedhack, Auto Assembler and Lua execution, automatic pointer scanning, structure dissect, kernel drivers, remote protocols, and background agents. Transactional patch workflows will only be exposed when their complete rollback and crash-recovery semantics are implemented.
+Version 1.0 intentionally excludes debugger/trace commands, injection, speedhack, Auto Assembler and Lua execution, automatic pointer scanning, structure dissect, kernel drivers, remote protocols, and background agents. Patch commands operate only through persistent verified transactions; they do not allocate remote code or inject modules.
 
 The current implementation status is in [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md). The authoritative architecture and completion criteria are in [docs/FINAL_REFACTORING_PLAN.md](docs/FINAL_REFACTORING_PLAN.md).
 
@@ -114,6 +136,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 ```
+
+Run the real REPL soak gate with `./scripts/run-repl-soak.ps1`; it defaults to 30 minutes. See [MIGRATION.md](MIGRATION.md) and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) before publishing a version.
 
 ## License
 

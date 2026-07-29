@@ -31,6 +31,11 @@ pub fn requested_since(baseline: u64) -> bool {
     generation() != baseline
 }
 
+#[cfg(test)]
+pub(crate) fn simulate_interrupt() {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
 unsafe extern "system" fn console_handler(control_type: u32) -> BOOL {
     if matches!(control_type, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
         GENERATION.fetch_add(1, Ordering::AcqRel);

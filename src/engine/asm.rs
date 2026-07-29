@@ -72,6 +72,21 @@ pub fn assemble_instructions(
     })
 }
 
+pub fn assemble_jump(origin: u64, target: u64, bitness: u32) -> Result<Vec<u8>> {
+    if !matches!(bitness, 32 | 64) {
+        bail!("Bitness must be 32 or 64");
+    }
+    let mut assembler = CodeAssembler::new(bitness)?;
+    assembler.jmp(target)?;
+    let bytes = assembler
+        .assemble(origin)
+        .with_context(|| format!("Jump from 0x{origin:X} to 0x{target:X} is not encodable"))?;
+    if !matches!(bytes.as_slice(), [0xEB, _] | [0xE9, _, _, _, _]) {
+        bail!("Jump from 0x{origin:X} to 0x{target:X} is outside the direct relative range");
+    }
+    Ok(bytes)
+}
+
 fn encode_instruction(assembler: &mut CodeAssembler, source: &str) -> Result<()> {
     let source = source.trim();
     if source.is_empty() {
@@ -309,6 +324,14 @@ mod tests {
     #[test]
     fn relative_jump_uses_supplied_origin() {
         assert_eq!(assemble("jmp 0x1010", 64, 0x1000), vec![0xEB, 0x0E]);
+    }
+
+    #[test]
+    fn patch_jump_is_encoded_by_iced_and_rejects_unreachable_target() {
+        let bytes = assemble_jump(0x1000, 0x2000, 64).unwrap();
+        assert!(!bytes.is_empty());
+        assert!(bytes.len() <= 5);
+        assert!(assemble_jump(0x1000, 0x1_0000_0000, 64).is_err());
     }
 
     #[test]

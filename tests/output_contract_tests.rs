@@ -341,6 +341,83 @@ fn scan_json_uses_summary_and_explicit_page_envelopes() {
 }
 
 #[test]
+fn scan_reset_has_stable_json_raw_and_table_success_output() {
+    let (_target, pid, address) = start_memory_target();
+    let pid = pid.to_string();
+    let start = usize::from_str_radix(address.trim_start_matches("0x"), 16).unwrap();
+    let region = format!("0x{start:X}..0x{:X}", start + 4);
+
+    let seed_and_reset = |format: &str, state_dir: &std::path::Path| {
+        let scan = Command::new(env!("CARGO_BIN_EXE_ce"))
+            .args([
+                "--process",
+                &pid,
+                "--output",
+                format,
+                "--state-dir",
+                &state_dir.to_string_lossy(),
+                "scan",
+                "exact",
+                "100",
+                "--type",
+                "i32",
+                "--region",
+                &region,
+            ])
+            .output()
+            .expect("failed to seed scan state");
+        assert!(
+            scan.status.success(),
+            "scan seed failed: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        Command::new(env!("CARGO_BIN_EXE_ce"))
+            .args([
+                "--process",
+                &pid,
+                "--output",
+                format,
+                "--state-dir",
+                &state_dir.to_string_lossy(),
+                "scan",
+                "reset",
+            ])
+            .output()
+            .expect("failed to reset scan state")
+    };
+
+    let json = seed_and_reset(
+        "json",
+        &unique_output_path("scan_reset_json_state", "state"),
+    );
+    assert!(json.status.success());
+    assert!(json.stderr.is_empty());
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&json.stdout).expect("reset stdout must be one JSON value");
+    assert_eq!(envelope["schema_version"], 1);
+    assert_eq!(envelope["command"], "scan.reset");
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["data"]["reset"], true);
+    assert_eq!(envelope["warnings"], serde_json::json!([]));
+
+    let raw = seed_and_reset("raw", &unique_output_path("scan_reset_raw_state", "state"));
+    assert!(raw.status.success());
+    assert!(raw.stderr.is_empty());
+    assert_eq!(String::from_utf8_lossy(&raw.stdout).trim(), "reset");
+
+    let table = seed_and_reset(
+        "table",
+        &unique_output_path("scan_reset_table_state", "state"),
+    );
+    assert!(table.status.success());
+    assert!(table.stderr.is_empty());
+    let table_stdout = String::from_utf8_lossy(&table.stdout);
+    assert!(table_stdout.contains("Status"));
+    assert!(table_stdout.contains("reset"));
+}
+
+#[test]
 fn one_shot_freeze_is_finite_and_reports_final_task_state() {
     let (_target, pid, address) = start_memory_target();
     let pid = pid.to_string();

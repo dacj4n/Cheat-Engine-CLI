@@ -4,6 +4,7 @@ docs/
 # Rust build artifacts (recursive)
 **/target/
 dist/
+artifacts/
 test_target/target2/
 test_target/target3/
 

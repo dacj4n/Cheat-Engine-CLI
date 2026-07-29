@@ -716,7 +716,10 @@ fn handle_scan(
             let summary = crate::engine::scan::controller::undo_scan(engine)?;
             render_scan_summary(output, &summary)?;
         }
-        ScanCmd::Reset => crate::engine::scan::controller::reset_session(engine)?,
+        ScanCmd::Reset => {
+            crate::engine::scan::controller::reset_session(engine)?;
+            render_scan_reset(output)?;
+        }
     }
     Ok(())
 }
@@ -1272,6 +1275,31 @@ struct ScanStatusView {
     scanned_bytes: u64,
     skipped_bytes: u64,
     alignment: u32,
+}
+
+#[derive(Serialize)]
+struct ScanResetResult {
+    reset: bool,
+}
+
+fn render_scan_reset(output: OutputFormat) -> Result<()> {
+    let result = ScanResetResult { reset: true };
+    match output {
+        OutputFormat::Json => crate::output::print_command_result("scan.reset", &result),
+        OutputFormat::Raw => {
+            println!("reset");
+            Ok(())
+        }
+        OutputFormat::Table => {
+            crate::output::print_results(
+                output,
+                std::slice::from_ref(&result),
+                &["Status"],
+                |_| vec!["reset".to_string()],
+            );
+            Ok(())
+        }
+    }
 }
 
 fn render_scan_summary(

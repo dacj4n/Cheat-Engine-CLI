@@ -1,30 +1,57 @@
 # Release Checklist
 
-## Automated release gate
+This checklist separates already-proven local gates from remaining conservative 1.0 release requirements. Checked items have current evidence; unchecked items must not be described as completed.
+
+## Current local automated gate
 
 - [x] `cargo fmt --all -- --check`
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
 - [x] 178 Rust tests pass with 0 failed and 0 ignored
-- [x] Independent Windows target E2E passes 22/22 scenarios
+- [x] Independent Windows x64 target E2E passes 22/22 scenarios
 - [x] Clean target-directory release reproduction
-- [x] 0 ignored tests and no public stubs
-- [x] 10,000,000-result ResultStore pressure test
-- [x] 100 attach/detach HANDLE-return test
+- [x] No public command uses `todo!()`, `unimplemented!()`, or an experimental placeholder
+- [x] 10,000,000-result ResultStore pressure and random-page test
+- [x] 100 attach/detach cycles return HANDLE usage to baseline tolerance
+- [x] Repeated finite freeze/watch tasks are joined
 - [x] 30-minute real REPL freeze/watch soak with 18,000 snapshots
-- [x] Real CTRL+BREAK scan cancellation with exit code 130 and no partial active state
+- [x] Real CTRL+BREAK scan cancellation exits 130 without partial active state
 - [x] Corrupt manifest, checksum, active pointer, table, and patch-journal contracts
 - [x] Atomic publish/update failure recovery tests
 - [x] Deterministic AddressExpression, AOB, CT, manifest, ValueCodec, and patch mutation/property corpora
+- [x] Transactional patch apply/restore, protection restore, conflict, and crash-recovery tests
+- [x] Stable table/JSON/raw output contracts, including `scan reset`
 - [x] Windows x64 ZIP, PowerShell completion, and SHA-256 packaging
 - [x] No cargo, rustc, ce, scanner, or test-target process remains after verification
-- [x] RustSec advisory audit succeeds locally; CI/release also enforce `rustsec/audit-check@v2`
+- [x] RustSec advisory audit succeeds locally; CI/release enforce `rustsec/audit-check@v2`
+
+## Conservative 1.0 blockers
+
+- [ ] Run the current CI workflow successfully from a clean Windows GitHub runner
+- [ ] Run the current tag release workflow successfully without publishing a production tag
+- [ ] Add and pass a real i686/WOW64 target E2E matrix
+- [ ] Define and implement a safe target-thread policy for executable-page patching
+- [ ] Add consistent region/module and memory-property filters to Unknown and String first scans
+- [ ] Add compact TTY-only progress for long scans without contaminating JSON/raw stdout
+- [ ] Add user-facing state inventory and pruning for old target identities
+- [ ] Test a documented matrix of real user-mode applications, permission levels, Unicode paths, target exit/restart, and high-allocation workloads
+- [ ] Confirm access-denied and administrator guidance on a clean non-developer Windows account
 
 ## Release operation
 
-- [ ] Confirm the version in `Cargo.toml` and tag `vX.Y.Z` match
-- [ ] Run CI and release workflows from a clean Windows runner
-- [ ] Review generated release notes and migration guide
-- [ ] Verify the published ZIP checksum after download
-- [ ] Promote the package version to `1.0.0` only after every checkbox is complete
+- [ ] Confirm `Cargo.toml` version and `vX.Y.Z` tag match
+- [ ] Review English and Chinese README feature tables and examples against `ce --help`
+- [ ] Review migration guide and generate release notes
+- [ ] Build the release archive in the clean release workflow
+- [ ] Confirm the archive contains only the documented files
+- [ ] Download the published ZIP and verify its SHA-256
+- [ ] Confirm extracted `ce.exe --version`, `--help`, and completion generation
+- [ ] Confirm no service, driver, agent, or background process is installed
+- [ ] Promote the package to `1.0.0` only after every conservative blocker is complete
+
+## Post-release monitoring
+
+- [ ] Record Windows version, target architecture, command, output mode, and exit code for every reported compatibility issue
+- [ ] Treat state/output schema changes as versioned compatibility changes
+- [ ] Do not expand the 1.0 product scope through undocumented experimental commands

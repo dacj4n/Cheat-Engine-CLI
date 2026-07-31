@@ -1,59 +1,98 @@
 # Cheat Engine CLI (`ce`)
 
-A Windows command-line memory scanner and editor inspired by Cheat Engine's core workflow.
+`ce` is a Windows command-line memory scanner and editor inspired by Cheat Engine's core user-mode workflow. It is designed for local, authorized process inspection and automation with a small, stable command surface and predictable output.
 
-The project is being rebuilt around a small stable command surface. The current baseline supports local process discovery, typed memory reads and writes, value/AOB/string scans, paged result viewing, memory dumps, x86/x64 disassembly, instruction encoding, and an in-session JSON address table. Removed experimental subsystems are not exposed as commands.
+The current package version is `0.1.0`. Functionally it is a release candidate for the documented core scope, not a complete command-line clone of Cheat Engine.
+
+## What it is
+
+The supported workflow is:
+
+```text
+find a process
+  -> inspect modules
+  -> scan or resolve an address
+  -> refine and page results
+  -> read, write, watch, or freeze a value
+  -> optionally store it in an address table
+  -> optionally apply and restore a verified byte patch
+```
+
+The default build produces one `ce.exe`. It does not install or start an agent, daemon, service, injected scanner DLL, remote endpoint, or kernel driver.
+
+## Current maturity
+
+- 178 Rust tests pass with 0 failed and 0 ignored.
+- The independent Windows target suite passes 22/22 real cross-process scenarios.
+- A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
+- 100 attach/detach cycles return HANDLE usage to baseline.
+- Repeated freeze/watch tasks are cancelled and joined without orphan threads.
+- A 30-minute real REPL soak completed 18,000 watch snapshots.
+- Real CTRL+BREAK scan cancellation exits with code 130 and publishes no partial generation.
+- Formatting, Clippy with `-D warnings`, locked release build, packaging, and RustSec audit pass locally.
+
+This evidence supports the documented core workflow. It does not prove compatibility with every game, protected process, anti-cheat system, Windows build, or 32-bit target.
 
 ## Requirements
 
 - Windows x64 host
-- Rust stable toolchain
-- Permission to open the target process for query, read, write, and memory operations
+- Rust stable toolchain when building from source
+- Permission to query and open the target process for the requested operation
+- Administrator rights when the target's integrity level requires them
 
-## Build
+Use the tool only on software and processes you are authorized to inspect or modify. Processes protected by anti-cheat, PPL, a kernel driver, or stronger integrity boundaries are outside the supported scope.
 
-```powershell
-cargo build --release
-target\release\ce.exe --help
-```
-
-The default release build produces one executable and does not start an agent, daemon, injected scanner, or helper service.
-
-Generate completion for the shell you use, for example:
+## Build and run
 
 ```powershell
-ce completion powershell > ce.ps1
+cargo build --release --locked
+.\target\release\ce.exe --version
+.\target\release\ce.exe --help
 ```
 
-Create the distributable ZIP and SHA-256 checksum locally with:
+The release executable is:
+
+```text
+target\release\ce.exe
+```
+
+Create the distributable ZIP and SHA-256 checksum:
 
 ```powershell
 .\scripts\package-release.ps1
 ```
 
-The archive contains `ce.exe`, both READMEs, the license, the migration guide, and the generated PowerShell completion script. Version tags in the form `vX.Y.Z` run the complete release gate, including a RustSec dependency audit, before publishing the same assets.
+The archive contains `ce.exe`, English and Chinese READMEs, the license, migration guide, and PowerShell completion script. Installation is only extraction to a user-owned directory and optionally adding that directory to `PATH`.
 
-For installation, extract the archive to a user-owned directory, add that directory to `PATH`, and dot-source `ce-completion.ps1` from your PowerShell profile if completion is desired. No service, driver, or background component is installed.
-
-## Core Workflow
-
-One-shot commands select their target explicitly:
+Generate completion manually:
 
 ```powershell
+ce completion powershell > ce-completion.ps1
+```
+
+## Quick start
+
+List or filter processes:
+
+```powershell
+ce ps
 ce ps --name game
+```
+
+One-shot commands select a target explicitly by PID or an unambiguous process name:
+
+```powershell
 ce --process 1234 status
 ce --process 1234 modules
 ce --process 1234 read 0x7FF612341000 --type i32
 ce --process 1234 write 0x7FF612341000 999 --type i32
-ce --process 1234 patch nop 0x7FF612341000 --count 5
-ce --process 1234 patch list
-ce --process 1234 patch restore PATCH_ID
 ```
 
 Use the REPL for a stateful attach/scan/refine workflow:
 
 ```text
 ce repl 1234
+status
 scan exact 100 --type i32
 scan next decreased
 scan results --offset 0 --limit 20
@@ -64,92 +103,378 @@ freeze list
 exit
 ```
 
-Scan completion prints one summary row. Addresses are shown only by `scan results`, which is explicitly paged.
-One-shot freeze is finite and explicit, for example `ce --process 1234 freeze start 0x7FF612341000 999 --ticks 100`.
-Watch prints compact periodic snapshots and stops after the requested number of successful reads:
+`attach` and `detach` manage the current REPL target. They are intentionally not persistent one-shot session commands; use global `--process TARGET` outside the REPL.
 
-```powershell
-ce --process 1234 watch 0x7FF612341000 game.exe+0x1234 --type i32 --interval 500 --count 10
-```
+## Address expressions
 
-Use `--output json` for JSON Lines (one complete JSON object per snapshot) or `--output raw` for timestamped TSV.
-
-Address tables use stable IDs and the internal `.cecli.json` format. Live reads are explicit:
+Every address-taking command uses the same parser. Supported forms include:
 
 ```text
-table add 0x7FF612341000 --type i32 --description Health
+123456
+0x7FF612341000
+game.exe+0x1234
+"my-game.exe"+0x20
+(game.exe+0x1000)-0x10
+[game.exe+0x1234]
+[[game.exe+0x1234]+0x10]
+PlayerHealth+0x8
+```
+
+- Decimal and hexadecimal literals are unambiguous.
+- Module names are resolved exactly and case-insensitively.
+- Quote module names containing spaces or arithmetic characters.
+- `[...]` dereferences a target pointer using the target's pointer width.
+- Parentheses, addition, subtraction, and nested dereferences are supported.
+- Address-table symbols are case-sensitive and detect cycles.
+- Symbol expansion depth is limited to prevent recursive abuse.
+
+## Value types
+
+Fixed-width scalar types:
+
+```text
+i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 ptr
+```
+
+Variable-width types where the command supports a size/count:
+
+```text
+bytes string unicode
+```
+
+Examples:
+
+```powershell
+ce --process 1234 read game.exe+0x1234 --type f32
+ce --process 1234 read 0x7FF612341000 --type bytes --count 16
+ce --process 1234 read 0x7FF612341000 --type string --count 32
+ce --process 1234 read 0x7FF612341000 --type unicode --count 16
+ce --process 1234 write 0x7FF612341000 65535 --type u16
+```
+
+Writes reject numeric overflow, partial writes, and addresses outside a 32-bit target's address space. Successful typed writes are verified by reading the value back.
+
+## Scanning
+
+### Exact first scan
+
+```powershell
+ce --process 1234 scan exact 100 --type i32
+ce --process 1234 scan exact 100 --type i32 --region 0x10000000..0x20000000
+ce --process 1234 scan exact 100 --type i32 --module game.exe
+```
+
+`--region` and `--module` are mutually exclusive.
+
+### Unknown first scan
+
+```powershell
+ce --process 1234 scan unknown --type i32
+ce --process 1234 scan next changed
+ce --process 1234 scan next increased
+ce --process 1234 scan next decreased
+ce --process 1234 scan next unchanged
+```
+
+Unknown scans currently enumerate all eligible readable user-mode regions. They do not yet accept `--region` or `--module`.
+
+### Comparison modes
+
+```powershell
+ce --process 1234 scan next exact 80
+ce --process 1234 scan next bigger 50
+ce --process 1234 scan next smaller 200
+ce --process 1234 scan next between 50 --value2 100
+ce --process 1234 scan next increased_by 5
+ce --process 1234 scan next decreased_by 10
+```
+
+Accepted aliases include `equal/eq`, `greater/gt`, `less/lt`, `bw`, `inc`, `dec`, `diff`, `same/unch`, `incby`, and `decby`. `between` includes the lower bound and excludes the upper bound.
+
+### AOB and string scans
+
+```powershell
+ce --process 1234 scan aob 48 8B ?? ?? 89 --module game.exe
+ce --process 1234 scan aob DE AD BE EF --region 0x10000000..0x20000000
+ce --process 1234 scan string "PlayerHealth" --encoding utf8
+ce --process 1234 scan string "生命值" --encoding utf16
+```
+
+AOB supports full-byte wildcards with `??`. String scans currently scan all eligible readable regions and do not yet accept a region/module filter.
+
+### Results and generations
+
+```powershell
+ce --process 1234 scan status
+ce --process 1234 scan results --offset 0 --limit 20
+ce --process 1234 scan undo
+ce --process 1234 scan reset
+```
+
+- Completion prints a compact summary, not thousands of addresses.
+- Addresses are only printed by explicit, bounded `scan results` pages.
+- Results are stored on disk in checksummed generations.
+- A new generation is published atomically; cancellation keeps the previous generation usable.
+- `scan undo` moves back one committed generation.
+- `scan reset` clears the active scan and produces stable table/JSON/raw confirmation.
+- Incomplete first scans cannot be refined.
+- Stored scans are bound to PID, creation time, normalized image path, architecture, and pointer width.
+
+## Watch and freeze
+
+Watch one or more addresses for a finite number of successful snapshots:
+
+```powershell
+ce --process 1234 watch 0x7FF612341000 game.exe+0x1234 `
+  --type i32 --interval 500 --count 10
+```
+
+One-shot freeze must also be finite:
+
+```powershell
+ce --process 1234 freeze start 0x7FF612341000 999 `
+  --type i32 --interval 100 --ticks 100
+```
+
+Inside the REPL, freeze tasks may run until stopped:
+
+```text
+freeze start game.exe+0x1234 999 --type i32
+freeze list
+freeze stop 1
+```
+
+Tasks are owned by their session. Stop, detach, reattach, target exit, Ctrl+C, REPL EOF, and process teardown cancel and join owned tasks. Three consecutive I/O failures move a task to `failed` instead of endlessly printing errors.
+
+## Dumps, assembly, and disassembly
+
+```powershell
+ce --process 1234 dump game.exe+0x1000 --count 256
+ce --process 1234 disasm game.exe+0x1000 --count 20
+ce --output json asm "mov eax, 42" "push r8" --bitness 64 --ip 0x1000
+```
+
+Assembly and disassembly use `iced-x86`. Assembly intentionally supports a bounded Intel-syntax subset; unsupported instructions fail the whole operation rather than emitting partial output.
+
+## Transactional byte patches
+
+```powershell
+ce --process 1234 patch write game.exe+0x1000 90 90 90
+ce --process 1234 patch nop game.exe+0x1000 --count 5
+ce --process 1234 patch jump game.exe+0x1000 game.exe+0x2000 --overwrite 5
+ce --process 1234 patch list
+ce --process 1234 patch restore PATCH_ID
+```
+
+Patch operations:
+
+- record original and replacement bytes in a persistent journal;
+- verify the expected range and current bytes;
+- preserve each affected page's original protection;
+- make pages writable only for the operation;
+- verify writes and flush the instruction cache;
+- restore page protections;
+- attempt rollback on failure;
+- reject stale target identities and restore conflicts unless explicitly forced.
+
+Important limitation: patching is transactional at the memory/journal level, but the current implementation does not suspend every other target thread. Patching instructions that are actively executing can still race with instruction fetch. Use executable-page patches only when the target is paused or the affected code is known not to be executing.
+
+`patch jump` only emits a directly encodable relative jump and NOP padding. It does not allocate a code cave, inject a DLL, or execute Auto Assembler scripts.
+
+## Address tables and Cheat Engine CT files
+
+Internal tables use the stable `.cecli.json` format:
+
+```text
+table add game.exe+0x1234 --type i32 --description Health
+table add [[game.exe+0x2000]+0x18] --type f32 --description Speed
 table list
 table list --live
 table set 1 999
 table freeze 1 --ticks 100
-table import-ct game.CT
-table export-ct game-export.CT
+table save game.cecli.json
 ```
 
-CT import never executes Lua or Auto Assembler. Unsupported entries are always reported. Modified imported tables require `table export-ct ... --allow-lossy` if opaque CT content cannot be preserved.
-For one-shot commands, load entries and symbols with `--table FILE.cecli.json`, for example `ce --process 1234 --table game.cecli.json table set 1 999`.
+Symbols can be shared by table entries and normal address expressions:
 
-## Commands
+```text
+table symbol set PlayerBase game.exe+0x123456
+table symbol list
+table symbol remove PlayerBase
+```
+
+Use a table in a one-shot command:
+
+```powershell
+ce --process 1234 --table game.cecli.json table set 1 999
+```
+
+CT import/export is a safe adapter, not full Cheat Engine execution compatibility:
+
+```text
+table import-ct game.CT
+table import-ct game.CT --strict
+table export-ct game-export.CT
+table export-ct game-export.CT --allow-lossy
+```
+
+- XML parsing rejects DTD, ENTITY, external resolution, and validation.
+- Supported entries include basic scalar types, pointers, strings, byte arrays, pointer offsets, groups, and simple user symbols.
+- Lua and Auto Assembler are never executed.
+- Unsupported entries are reported.
+- `--strict` rejects the whole import when anything is unsupported.
+- An unmodified imported CT can preserve opaque source content for lossless export.
+- After modifying the table, export requires `--allow-lossy` if opaque content cannot be retained.
+
+## Output contracts
+
+Global output formats:
+
+```powershell
+ce --output table ps --name game
+ce --output json ps --name game
+ce --output raw read 0x7FF612341000 --process 1234 --type i32
+```
+
+- `table`: compact human-readable tables and summaries.
+- `json`: one versioned command envelope for finite commands.
+- `raw`: stable scalar or tab-separated output for shell pipelines.
+- Watch uses JSON Lines in JSON mode: one complete object per snapshot.
+- Errors go to stderr; successful data goes to stdout.
+- Scan progress/results never silently truncate the stored result set.
+
+JSON success envelope:
+
+```json
+{
+  "schema_version": 1,
+  "command": "memory.read",
+  "ok": true,
+  "data": {},
+  "warnings": []
+}
+```
+
+Stable exit-code classes:
+
+| Code | Meaning |
+|---:|---|
+| `0` | Success |
+| `2` | Invalid argument, parse error, or other user error |
+| `3` | No active target, exited target, or identity failure |
+| `4` | Win32 process/memory access failure |
+| `5` | Requested process, symbol, result, or scan state not found |
+| `6` | Mode conflict, stale state, patch conflict, or unsupported lifecycle |
+| `7` | Partial memory operation |
+| `10` | Internal invariant failure |
+| `130` | Cancelled by Ctrl+C / CTRL+BREAK |
+
+## Persistent state
+
+State root precedence:
+
+1. global `--state-dir PATH` for the current invocation;
+2. `CE_STATE_DIR` environment variable;
+3. `%LOCALAPPDATA%\ce-cli`;
+4. `.ce-cli` if `LOCALAPPDATA` is unavailable.
+
+The state root contains scan generations, active pointers, checksums, patch journals, and REPL history. Use a dedicated `--state-dir` for automation and isolated tests. Do not edit manifests or journals manually.
+
+The current CLI cleans abandoned temporary generations and supports `scan reset`, but it does not yet expose a complete state inventory/prune command for old target identities.
+
+## Command reference
 
 | Command | Purpose |
 |---|---|
 | `ps` | List and filter running processes |
-| `attach`, `detach`, `status` | Manage the current REPL target |
+| `attach`, `detach`, `status` | Manage and inspect the current REPL target |
 | `modules` | List loaded modules |
 | `read`, `write` | Read or write a typed value |
 | `scan exact`, `scan unknown` | Start a numeric scan |
 | `scan aob`, `scan string` | Start a byte-pattern or text scan |
-| `scan next` | Refine the current result set |
-| `scan results`, `scan status`, `scan undo`, `scan reset` | Inspect, roll back, or clear scan state |
+| `scan next` | Refine the current generation |
+| `scan results`, `scan status`, `scan undo`, `scan reset` | Inspect or manage scan state |
+| `watch` | Emit finite periodic snapshots |
 | `freeze start`, `freeze list`, `freeze stop` | Run and manage session-owned value locks |
-| `watch` | Stream finite, periodic snapshots for one or more addresses |
-| `patch write`, `patch nop`, `patch jump` | Apply a verified transactional byte patch |
-| `patch list`, `patch restore` | Inspect or restore persistent patch journals |
 | `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
-| `table` | Manage stable address entries, real freeze tasks, `.cecli.json`, and safe CT import/export |
-| `completion` | Generate native PowerShell completion |
+| `patch write`, `patch nop`, `patch jump` | Apply a verified byte patch |
+| `patch list`, `patch restore` | Inspect and restore patch journals |
+| `table` | Manage internal address tables and safe CT import/export |
+| `completion` | Generate PowerShell completion |
 | `repl` | Start an interactive session |
 
-Supported scalar types are `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, and `ptr`; byte and text operations also accept `bytes`, `string`, and `unicode` where applicable.
-
-Address arguments accept decimal/hex literals, exact module names, arithmetic, parentheses, and pointer dereferences, for example `game.exe+0x1234` or `[[game.exe+0x1234]+0x10]`. Quote module names containing spaces or operators: `"my-game.exe"+0x20`.
-
-Output modes are `table`, `json`, and `raw`:
-
-```powershell
-ce --output json ps --name game
-ce --process 1234 --output raw read 0x7FF612341000 --type i32
-```
-
-Use `--state-dir PATH` to choose where scan state and REPL history are stored. Use `--table FILE.cecli.json` to load an address table for a one-shot command or as the initial REPL table.
-
-## Scope
-
-Version 1.0 intentionally excludes debugger/trace commands, injection, speedhack, Auto Assembler and Lua execution, automatic pointer scanning, structure dissect, kernel drivers, remote protocols, and background agents. Patch commands operate only through persistent verified transactions; they do not allocate remote code or inject modules.
-
-The current implementation status is in [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md). The authoritative architecture and completion criteria are in [docs/FINAL_REFACTORING_PLAN.md](docs/FINAL_REFACTORING_PLAN.md).
+Use `ce COMMAND --help` and `ce COMMAND SUBCOMMAND --help` as the authoritative syntax reference.
 
 ## Verification
+
+Repository gate:
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --all-targets
+cargo test --workspace --all-targets -- --test-threads=1
+cargo build --workspace --release --locked
+cargo audit
 ```
 
-Build the independent Windows validation target and run the real cross-process E2E suite with:
+Independent real-process E2E:
 
 ```powershell
 New-Item -ItemType Directory -Path artifacts -Force | Out-Null
-rustc --edition 2021 -C opt-level=2 -C debuginfo=0 tools\validation-target.rs -o artifacts\ce-validation-target.exe
+rustc --edition 2021 -C opt-level=2 -C debuginfo=0 `
+  tools\validation-target.rs `
+  -o artifacts\ce-validation-target.exe
 cargo build --release --locked
 .\scripts\run-independent-e2e.ps1
 ```
 
-The independent suite covers 22 process discovery, typed I/O, address-expression, scan, watch, freeze, patch, assembly, completion, error, and output-contract scenarios. Generated EXEs, state, and command logs are written below `artifacts/` and are not committed.
+The E2E script covers 22 process discovery, module, typed I/O, address-expression, scan, watch, freeze, patch, assembly, completion, error, reset, and output-contract scenarios. Generated EXEs, state, and command logs stay under ignored `artifacts/`.
 
-Run the real REPL soak gate with `./scripts/run-repl-soak.ps1`; it defaults to 30 minutes. The current repository baseline is 178 passing Rust tests plus 22/22 passing independent E2E scenarios. See [MIGRATION.md](MIGRATION.md) and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) before publishing a version.
+Run the long REPL soak separately:
+
+```powershell
+.\scripts\run-repl-soak.ps1
+```
+
+## Explicit product boundary
+
+Version 1.0 intentionally does not include:
+
+- debugger, breakpoints, trace, or “find what accesses/writes this address”;
+- automatic pointer scanner;
+- Auto Assembler or Lua execution;
+- code-cave allocation, DLL injection, or remote-thread injection;
+- speedhack;
+- structure dissect;
+- kernel driver or protected-process bypass;
+- remote/ceserver protocol;
+- background agent or persistent service;
+- PDB/Mono/.NET runtime integration.
+
+These are omitted product areas, not hidden or partially working commands.
+
+## Remaining work before a conservative 1.0 release
+
+1. Run the committed CI and release workflows on a clean Windows runner.
+2. Add a real i686/WOW64 validation target and cross-bitness E2E matrix.
+3. Add `--region`/`--module` and memory-property filters consistently to Unknown and String scans.
+4. Decide and implement a safe target-thread policy for executable-page patching.
+5. Add compact TTY-only progress for long scans without contaminating JSON/raw stdout.
+6. Add user-facing state inventory and pruning for old scan identities.
+7. Test a documented matrix of real user-mode applications, permission levels, Unicode paths, target exits, and high-allocation workloads.
+8. Only then bump `Cargo.toml` to `1.0.0`, tag, publish, and verify the downloaded checksum.
+
+## Documentation
+
+- [Chinese README](README_zh.md)
+- [Migration guide](MIGRATION.md)
+- [Release checklist](RELEASE_CHECKLIST.md)
+- `docs/IMPLEMENTATION_STATUS.md`: current detailed implementation status
+- `docs/FINAL_REFACTORING_PLAN.md`: frozen architecture and scope decisions
+- `docs/INDEPENDENT_E2E_TEST_REPORT.md`: independent real-process test evidence
+
+Files under `docs/cheat-engine` are an upstream Cheat Engine source snapshot used only for behavior research. They retain their upstream license and are not part of this Rust implementation's MIT source.
 
 ## License
 
-MIT. The bundled `docs/cheat-engine` source snapshot is research material with its own upstream licensing terms and is not part of this Rust implementation's MIT source.
+MIT. See [LICENSE](LICENSE).

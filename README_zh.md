@@ -1,59 +1,98 @@
 # Cheat Engine CLI (`ce`)
 
-一个参考 Cheat Engine 核心工作流、面向 Windows 的命令行内存扫描与修改工具。
+`ce` 是一个面向 Windows 的命令行内存扫描与修改工具，参考 Cheat Engine 最核心的用户态工作流设计。项目目标是让本地、经过授权的进程内存检查和自动化具备少量、稳定、可预测的命令与输出，而不是在终端里机械复制 Cheat Engine 的全部 GUI 功能。
 
-项目正在围绕少量稳定命令进行最终重构。当前基线支持本地进程发现、类型化内存读写、数值/AOB/字符串扫描、分页结果查看、内存转储、x86/x64 反汇编、指令编码，以及 REPL 会话内的 JSON 地址表。已删除的实验子系统不会作为命令暴露。
+当前包版本为 `0.1.0`。就本文明确的核心范围而言，它已经达到候选发布版水平，但还不是完整 Cheat Engine 的命令行克隆。
+
+## 项目定位
+
+支持的核心路径是：
+
+```text
+查找进程
+  → 查看模块
+  → 扫描或解析地址
+  → 缩小并分页查看结果
+  → 读取、写入、监控或冻结数值
+  → 可选地保存到地址表
+  → 可选地应用并恢复经过验证的字节补丁
+```
+
+默认构建只产生一个 `ce.exe`。它不会安装或启动 agent、daemon、服务、注入式 scanner DLL、远程 endpoint 或内核驱动。
+
+## 当前成熟度
+
+- 178 项 Rust 测试通过，0 failed、0 ignored。
+- 独立 Windows 目标程序的真实跨进程 E2E 为 22/22 通过。
+- 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
+- 100 次 attach/detach 后 HANDLE 数量回到基线范围。
+- 重复 freeze/watch 任务能够取消并 join，不遗留无主线程。
+- 30 分钟真实 REPL soak 完成 18,000 次 watch snapshot。
+- 真实 CTRL+BREAK 扫描取消以退出码 130 结束，且不发布不完整 generation。
+- 本地 fmt、Clippy `-D warnings`、locked release build、打包和 RustSec 审计均通过。
+
+这些证据能够支撑本文声明的核心工作流，但不能证明它兼容所有游戏、受保护进程、反作弊系统、Windows 版本或 32 位目标。
 
 ## 环境要求
 
 - Windows x64 主机
-- Rust stable 工具链
-- 拥有查询、读取、写入目标进程及执行内存操作的权限
+- 从源码构建时需要 Rust stable 工具链
+- 当前用户拥有目标进程所需的查询、读取、写入或内存保护权限
+- 当目标完整性级别更高时，需要以管理员身份运行
 
-## 构建
+仅应对自己拥有或明确获准检查、修改的软件和进程使用本工具。由反作弊、PPL、内核驱动或更高完整性边界保护的进程不在支持范围内。
 
-```powershell
-cargo build --release
-target\release\ce.exe --help
-```
-
-默认发布构建只产生一个可执行文件，不启动 agent、daemon、注入式扫描器或辅助服务。
-
-可以为当前 shell 生成补全脚本，例如：
+## 构建、运行和打包
 
 ```powershell
-ce completion powershell > ce.ps1
+cargo build --release --locked
+.\target\release\ce.exe --version
+.\target\release\ce.exe --help
 ```
 
-可以在本地生成发布 ZIP 和 SHA-256 校验文件：
+Release 可执行文件位于：
+
+```text
+target\release\ce.exe
+```
+
+生成 Windows ZIP 和 SHA-256 校验文件：
 
 ```powershell
 .\scripts\package-release.ps1
 ```
 
-压缩包包含 `ce.exe`、中英文 README、许可证、迁移指南和生成的 PowerShell 补全脚本。推送 `vX.Y.Z` 形式的版本标签时，会先执行包含 RustSec 依赖审计的完整发布门禁，再发布相同内容。
+压缩包包含 `ce.exe`、中英文 README、许可证、迁移指南和 PowerShell 补全脚本。安装只需要解压到用户自有目录，并按需把目录加入 `PATH`。
 
-安装时将压缩包解压到用户自有目录，把该目录加入 `PATH`；如需命令补全，可在 PowerShell profile 中 dot-source `ce-completion.ps1`。安装过程不创建服务、驱动或后台组件。
-
-## 核心工作流
-
-一次性命令必须显式指定目标：
+单独生成补全脚本：
 
 ```powershell
+ce completion powershell > ce-completion.ps1
+```
+
+## 快速开始
+
+列出或筛选进程：
+
+```powershell
+ce ps
 ce ps --name game
+```
+
+一次性命令必须通过 PID 或无歧义进程名显式选择目标：
+
+```powershell
 ce --process 1234 status
 ce --process 1234 modules
 ce --process 1234 read 0x7FF612341000 --type i32
 ce --process 1234 write 0x7FF612341000 999 --type i32
-ce --process 1234 patch nop 0x7FF612341000 --count 5
-ce --process 1234 patch list
-ce --process 1234 patch restore PATCH_ID
 ```
 
-需要持续附加、扫描和多轮缩小时使用 REPL：
+需要有状态的 attach、扫描和多轮缩小时使用 REPL：
 
 ```text
 ce repl 1234
+status
 scan exact 100 --type i32
 scan next decreased
 scan results --offset 0 --limit 20
@@ -64,92 +103,378 @@ freeze list
 exit
 ```
 
-扫描完成默认只输出一行摘要。只有显式执行 `scan results` 才会显示地址，并且结果始终分页。
-一次性 freeze 必须显式限制成功 tick 数，例如 `ce --process 1234 freeze start 0x7FF612341000 999 --ticks 100`。
-watch 会紧凑输出周期快照，并在达到指定的成功读取次数后停止：
+`attach` 和 `detach` 只管理当前 REPL 目标。一次性命令不会把附加状态持久化到下一次 CLI 调用，REPL 外应使用全局 `--process TARGET`。
 
-```powershell
-ce --process 1234 watch 0x7FF612341000 game.exe+0x1234 --type i32 --interval 500 --count 10
-```
+## 地址表达式
 
-`--output json` 输出 JSON Lines（每个快照是一行完整 JSON），`--output raw` 输出带时间戳的 TSV。
-
-地址表使用稳定 ID 和内部 `.cecli.json` 格式，只有显式指定时才读取实时内存：
+所有需要地址的命令共用同一个解析器，支持：
 
 ```text
-table add 0x7FF612341000 --type i32 --description Health
+123456
+0x7FF612341000
+game.exe+0x1234
+"my-game.exe"+0x20
+(game.exe+0x1000)-0x10
+[game.exe+0x1234]
+[[game.exe+0x1234]+0x10]
+PlayerHealth+0x8
+```
+
+- 十进制和十六进制字面量不会产生歧义。
+- 模块名精确匹配，大小写不敏感。
+- 模块名包含空格或运算符时必须加引号。
+- `[...]` 按目标进程 pointer width 解引用指针。
+- 支持括号、加法、减法和嵌套解引用。
+- 地址表用户 symbol 区分大小写，并检测循环引用。
+- symbol 展开深度有限制，避免递归滥用。
+
+## 数值和文本类型
+
+固定宽度标量类型：
+
+```text
+i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 ptr
+```
+
+在支持 size/count 的命令中还可使用：
+
+```text
+bytes string unicode
+```
+
+示例：
+
+```powershell
+ce --process 1234 read game.exe+0x1234 --type f32
+ce --process 1234 read 0x7FF612341000 --type bytes --count 16
+ce --process 1234 read 0x7FF612341000 --type string --count 32
+ce --process 1234 read 0x7FF612341000 --type unicode --count 16
+ce --process 1234 write 0x7FF612341000 65535 --type u16
+```
+
+写入会拒绝数值溢出、部分写入和超出 32 位目标地址空间的地址。类型化写入成功后会读取目标值进行验证。
+
+## 内存扫描
+
+### 精确值首次扫描
+
+```powershell
+ce --process 1234 scan exact 100 --type i32
+ce --process 1234 scan exact 100 --type i32 --region 0x10000000..0x20000000
+ce --process 1234 scan exact 100 --type i32 --module game.exe
+```
+
+`--region` 与 `--module` 互斥。
+
+### 未知初始值扫描
+
+```powershell
+ce --process 1234 scan unknown --type i32
+ce --process 1234 scan next changed
+ce --process 1234 scan next increased
+ce --process 1234 scan next decreased
+ce --process 1234 scan next unchanged
+```
+
+Unknown Scan 当前会枚举所有符合条件的可读用户态区域，尚不支持 `--region` 或 `--module`。
+
+### 比较模式
+
+```powershell
+ce --process 1234 scan next exact 80
+ce --process 1234 scan next bigger 50
+ce --process 1234 scan next smaller 200
+ce --process 1234 scan next between 50 --value2 100
+ce --process 1234 scan next increased_by 5
+ce --process 1234 scan next decreased_by 10
+```
+
+可接受的别名包括 `equal/eq`、`greater/gt`、`less/lt`、`bw`、`inc`、`dec`、`diff`、`same/unch`、`incby` 和 `decby`。`between` 包含下界、不包含上界。
+
+### AOB 和字符串扫描
+
+```powershell
+ce --process 1234 scan aob 48 8B ?? ?? 89 --module game.exe
+ce --process 1234 scan aob DE AD BE EF --region 0x10000000..0x20000000
+ce --process 1234 scan string "PlayerHealth" --encoding utf8
+ce --process 1234 scan string "生命值" --encoding utf16
+```
+
+AOB 使用 `??` 表示整字节通配符。String Scan 当前扫描所有符合条件的可读区域，尚不支持 region/module 过滤。
+
+### 结果和 generation
+
+```powershell
+ce --process 1234 scan status
+ce --process 1234 scan results --offset 0 --limit 20
+ce --process 1234 scan undo
+ce --process 1234 scan reset
+```
+
+- 扫描完成默认只输出紧凑摘要，不输出成千上万个地址。
+- 只有显式执行有界分页的 `scan results` 才显示地址。
+- 扫描结果以带 checksum 的 generation 形式落盘。
+- 新 generation 原子发布；取消后上一代仍可使用。
+- `scan undo` 回退到上一已提交 generation。
+- `scan reset` 清理 active scan，并在 table/JSON/raw 模式返回稳定确认。
+- 不完整首次扫描不能继续 next scan。
+- 持久化扫描绑定 PID、creation time、规范化映像路径、架构和 pointer width。
+
+## Watch 和 Freeze
+
+对一个或多个地址输出有限次数的周期快照：
+
+```powershell
+ce --process 1234 watch 0x7FF612341000 game.exe+0x1234 `
+  --type i32 --interval 500 --count 10
+```
+
+一次性 freeze 也必须显式限制成功 tick 数：
+
+```powershell
+ce --process 1234 freeze start 0x7FF612341000 999 `
+  --type i32 --interval 100 --ticks 100
+```
+
+REPL 内的 freeze 可以持续运行到用户停止：
+
+```text
+freeze start game.exe+0x1234 999 --type i32
+freeze list
+freeze stop 1
+```
+
+任务由 Session 拥有。stop、detach、reattach、目标退出、Ctrl+C、REPL EOF 和进程析构都会取消并 join 所属任务。连续三次 I/O 失败后任务进入 `failed`，不会无限刷错。
+
+## Dump、汇编和反汇编
+
+```powershell
+ce --process 1234 dump game.exe+0x1000 --count 256
+ce --process 1234 disasm game.exe+0x1000 --count 20
+ce --output json asm "mov eax, 42" "push r8" --bitness 64 --ip 0x1000
+```
+
+汇编和反汇编统一使用 `iced-x86`。汇编器有意只公开有限的 Intel 语法子集；遇到不支持的指令会让整个操作失败，不会输出半截机器码。
+
+## 事务式字节补丁
+
+```powershell
+ce --process 1234 patch write game.exe+0x1000 90 90 90
+ce --process 1234 patch nop game.exe+0x1000 --count 5
+ce --process 1234 patch jump game.exe+0x1000 game.exe+0x2000 --overwrite 5
+ce --process 1234 patch list
+ce --process 1234 patch restore PATCH_ID
+```
+
+Patch 操作会：
+
+- 把原字节和替换字节写入持久化 journal；
+- 验证目标范围和当前字节；
+- 分别记录每个受影响页面的原保护属性；
+- 仅在写入期间把页面改为可写；
+- 验证写入并刷新指令缓存；
+- 恢复页面保护；
+- 失败时尝试回滚；
+- 拒绝陈旧目标身份和 restore conflict，除非显式 force。
+
+重要限制：当前 Patch 在内存和 journal 层面是事务式的，但不会暂停目标进程的所有其他线程。如果目标线程正在执行被修改的指令，仍可能在指令取值与多字节写入之间发生竞争。只有在目标已暂停或能够确定代码没有执行时，才应修改可执行页面。
+
+`patch jump` 只生成可以直接编码的相对跳转并填充 NOP，不会分配 code cave、注入 DLL 或执行 Auto Assembler。
+
+## 地址表和 Cheat Engine CT
+
+内部地址表使用稳定的 `.cecli.json` 格式：
+
+```text
+table add game.exe+0x1234 --type i32 --description Health
+table add [[game.exe+0x2000]+0x18] --type f32 --description Speed
 table list
 table list --live
 table set 1 999
 table freeze 1 --ticks 100
-table import-ct game.CT
-table export-ct game-export.CT
+table save game.cecli.json
 ```
 
-CT 导入绝不执行 Lua 或 Auto Assembler，所有不支持条目都会明确报告。修改导入表后，如果 opaque CT 内容无法保留，导出必须显式使用 `--allow-lossy`。
-一次性命令通过 `--table FILE.cecli.json` 加载条目和 symbols，例如 `ce --process 1234 --table game.cecli.json table set 1 999`。
+Symbol 可以被地址表条目和普通地址表达式共同使用：
 
-## 命令
+```text
+table symbol set PlayerBase game.exe+0x123456
+table symbol list
+table symbol remove PlayerBase
+```
+
+一次性命令加载地址表：
+
+```powershell
+ce --process 1234 --table game.cecli.json table set 1 999
+```
+
+CT 导入导出是安全适配器，不是完整 CE 执行兼容层：
+
+```text
+table import-ct game.CT
+table import-ct game.CT --strict
+table export-ct game-export.CT
+table export-ct game-export.CT --allow-lossy
+```
+
+- XML 解析拒绝 DTD、ENTITY、外部解析和验证。
+- 支持基础标量、pointer、string、byte array、pointer offset、group 和简单 user symbol。
+- Lua 和 Auto Assembler 永不执行。
+- 不支持的条目始终明确报告。
+- `--strict` 在存在 unsupported 时拒绝整个导入。
+- 未修改的导入 CT 可保存 opaque 原文，实现无损回写。
+- 修改表后如果 opaque 内容无法保留，导出必须显式使用 `--allow-lossy`。
+
+## 输出契约
+
+全局输出格式：
+
+```powershell
+ce --output table ps --name game
+ce --output json ps --name game
+ce --output raw read 0x7FF612341000 --process 1234 --type i32
+```
+
+- `table`：紧凑的人类可读表格和摘要。
+- `json`：有限命令输出一个带版本的 command envelope。
+- `raw`：适合 shell 管道的稳定单值或 TSV。
+- Watch 的 JSON 模式使用 JSON Lines，每个 snapshot 是一行完整 JSON。
+- 错误只进入 stderr；成功数据只进入 stdout。
+- 扫描结果不会因为显示上限而静默截断落盘结果。
+
+JSON 成功 envelope：
+
+```json
+{
+  "schema_version": 1,
+  "command": "memory.read",
+  "ok": true,
+  "data": {},
+  "warnings": []
+}
+```
+
+稳定退出码分类：
+
+| 退出码 | 含义 |
+|---:|---|
+| `0` | 成功 |
+| `2` | 参数、解析或其他用户输入错误 |
+| `3` | 没有 active target、目标退出或身份错误 |
+| `4` | Win32 进程或内存访问失败 |
+| `5` | 进程、symbol、结果或扫描状态不存在 |
+| `6` | 模式冲突、陈旧状态、patch conflict 或生命周期不支持 |
+| `7` | 部分内存操作 |
+| `10` | 内部不变量失败 |
+| `130` | 被 Ctrl+C / CTRL+BREAK 取消 |
+
+## 持久化状态
+
+状态根目录优先级：
+
+1. 当前命令的全局 `--state-dir PATH`；
+2. `CE_STATE_DIR` 环境变量；
+3. `%LOCALAPPDATA%\ce-cli`；
+4. `LOCALAPPDATA` 不存在时使用 `.ce-cli`。
+
+状态目录保存 scan generation、active pointer、checksum、patch journal 和 REPL history。自动化和隔离测试应使用专用 `--state-dir`。不要手工编辑 manifest 或 journal。
+
+当前实现会清理遗留的临时 generation，并支持 `scan reset`，但还没有面向用户的完整状态 inventory/prune 命令来清除旧目标身份数据。
+
+## 命令速查
 
 | 命令 | 用途 |
 |---|---|
 | `ps` | 枚举和筛选进程 |
-| `attach`、`detach`、`status` | 管理当前 REPL 目标 |
+| `attach`、`detach`、`status` | 管理和查看当前 REPL 目标 |
 | `modules` | 查看已加载模块 |
 | `read`、`write` | 按类型读取或写入值 |
 | `scan exact`、`scan unknown` | 开始数值扫描 |
 | `scan aob`、`scan string` | 开始字节模式或文本扫描 |
-| `scan next` | 缩小当前结果集 |
-| `scan results`、`scan status`、`scan undo`、`scan reset` | 查看、回退或清理扫描状态 |
-| `freeze start`、`freeze list`、`freeze stop` | 运行和管理会话所有的数值锁定任务 |
-| `watch` | 对一个或多个地址输出有限次数的周期快照 |
-| `patch write`、`patch nop`、`patch jump` | 应用经过验证的事务式字节补丁 |
-| `patch list`、`patch restore` | 查看或恢复持久化 patch journal |
+| `scan next` | 缩小当前 generation |
+| `scan results`、`scan status`、`scan undo`、`scan reset` | 查看或管理扫描状态 |
+| `watch` | 输出有限次数的周期快照 |
+| `freeze start`、`freeze list`、`freeze stop` | 运行和管理 Session 所有的数值锁定任务 |
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
-| `table` | 管理稳定地址条目、真实 freeze 任务、`.cecli.json` 和安全 CT 导入导出 |
-| `completion` | 生成原生 PowerShell 补全脚本 |
+| `patch write`、`patch nop`、`patch jump` | 应用经过验证的字节补丁 |
+| `patch list`、`patch restore` | 查看和恢复 patch journal |
+| `table` | 管理内部地址表和安全 CT 导入导出 |
+| `completion` | 生成 PowerShell 补全 |
 | `repl` | 启动交互会话 |
 
-标量类型包括 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`、`i64`、`u64`、`f32`、`f64` 和 `ptr`；字节与文本操作还可按场景使用 `bytes`、`string` 和 `unicode`。
+权威语法以 `ce COMMAND --help` 和 `ce COMMAND SUBCOMMAND --help` 为准。
 
-所有地址参数支持十进制/十六进制字面量、精确模块名、加减、括号和指针解引用，例如 `game.exe+0x1234` 或 `[[game.exe+0x1234]+0x10]`。模块名包含空格或运算符时必须加引号：`"my-game.exe"+0x20`。
+## 验证方式
 
-输出格式为 `table`、`json` 和 `raw`：
-
-```powershell
-ce --output json ps --name game
-ce --process 1234 --output raw read 0x7FF612341000 --type i32
-```
-
-可使用 `--state-dir PATH` 指定扫描状态和 REPL 历史目录。`--table FILE.cecli.json` 可为一次性命令或 REPL 初始会话加载地址表。
-
-## 产品边界
-
-1.0 明确不包含 debugger/trace、注入、speedhack、Auto Assembler/Lua 执行、自动指针扫描、structure dissect、内核驱动、远程协议和后台 agent。patch 命令只使用持久化、可验证的事务，不分配远程代码，也不注入模块。
-
-当前实施状态见 [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md)，权威架构与完成标准见 [docs/FINAL_REFACTORING_PLAN.md](docs/FINAL_REFACTORING_PLAN.md)。
-
-## 验证
+仓库门禁：
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --all-targets
+cargo test --workspace --all-targets -- --test-threads=1
+cargo build --workspace --release --locked
+cargo audit
 ```
 
-编译独立 Windows 验证目标并运行真实跨进程 E2E：
+独立真实进程 E2E：
 
 ```powershell
 New-Item -ItemType Directory -Path artifacts -Force | Out-Null
-rustc --edition 2021 -C opt-level=2 -C debuginfo=0 tools\validation-target.rs -o artifacts\ce-validation-target.exe
+rustc --edition 2021 -C opt-level=2 -C debuginfo=0 `
+  tools\validation-target.rs `
+  -o artifacts\ce-validation-target.exe
 cargo build --release --locked
 .\scripts\run-independent-e2e.ps1
 ```
 
-独立测试覆盖 22 个进程发现、类型化 I/O、地址表达式、扫描、watch、freeze、patch、汇编、补全、错误处理和输出契约场景。生成的 EXE、状态和命令日志保存在 `artifacts/` 下，不进入版本控制。
+E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式、扫描、watch、freeze、patch、汇编、补全、错误、reset 和输出契约场景。生成的 EXE、状态和命令日志保存在已忽略的 `artifacts/` 下。
 
-真实 REPL soak 门槛可通过 `./scripts/run-repl-soak.ps1` 执行，默认持续 30 分钟。当前仓库基线为 178 项 Rust 测试和 22/22 项独立 E2E 全部通过。发布版本前请检查 [MIGRATION.md](MIGRATION.md) 和 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)。
+单独执行长时间 REPL soak：
+
+```powershell
+.\scripts\run-repl-soak.ps1
+```
+
+## 明确的产品边界
+
+1.0 明确不包含：
+
+- debugger、断点、trace 和“谁访问/写入了这个地址”；
+- 自动 Pointer Scanner；
+- Auto Assembler 或 Lua 执行；
+- code cave 分配、DLL 注入和远程线程注入；
+- speedhack；
+- structure dissect；
+- 内核驱动或受保护进程绕过；
+- remote/ceserver 协议；
+- 后台 agent 或常驻服务；
+- PDB、Mono 或 .NET runtime 集成。
+
+这些是明确排除的产品范围，不是隐藏命令，也不是半成品功能。
+
+## 保守发布 1.0 前仍需完成
+
+1. 在干净 Windows runner 上实际运行已提交的 CI 和 release workflow。
+2. 增加真实 i686/WOW64 验证目标和跨位宽 E2E 矩阵。
+3. 为 Unknown/String Scan 统一补齐 `--region`、`--module` 和内存属性过滤。
+4. 明确并实现修改可执行页面时的安全目标线程策略。
+5. 为长扫描增加只在 TTY stderr 显示的紧凑进度，不污染 JSON/raw stdout。
+6. 增加旧扫描身份数据的 inventory 和 prune 命令。
+7. 对真实用户态程序、不同权限、Unicode 路径、目标退出和高频内存分配建立兼容性矩阵。
+8. 完成这些门槛后再把 `Cargo.toml` 提升到 `1.0.0`，创建 tag、发布并下载校验 SHA-256。
+
+## 文档索引
+
+- [English README](README.md)
+- [迁移指南](MIGRATION.md)
+- [发布清单](RELEASE_CHECKLIST.md)
+- `docs/IMPLEMENTATION_STATUS.md`：当前详细实施状态
+- `docs/FINAL_REFACTORING_PLAN.md`：冻结的架构和产品范围决策
+- `docs/INDEPENDENT_E2E_TEST_REPORT.md`：独立真实进程测试证据
+
+`docs/cheat-engine` 是仅用于行为研究的上游 Cheat Engine 源码快照，遵循其上游许可证，不属于本 Rust 实现的 MIT 源码。
 
 ## 许可证
 
-MIT。仓库内 `docs/cheat-engine` 是用于研究行为的上游源码快照，遵循其自身许可证，不属于本 Rust 实现的 MIT 源码。
+MIT，见 [LICENSE](LICENSE)。

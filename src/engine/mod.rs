@@ -4,6 +4,7 @@ pub mod backend;
 pub mod context;
 pub mod ct_adapter;
 pub mod ctfile;
+pub mod debug;
 pub mod dump;
 pub mod memory;
 pub mod patch;

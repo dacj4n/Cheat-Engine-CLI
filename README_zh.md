@@ -2,7 +2,7 @@
 
 `ce` 是一个面向 Windows 的命令行内存扫描与修改工具，参考 Cheat Engine 最核心的用户态工作流设计。项目目标是让本地、经过授权的进程内存检查和自动化具备少量、稳定、可预测的命令与输出，而不是在终端里机械复制 Cheat Engine 的全部 GUI 功能。
 
-当前包版本为 `0.1.0`。就本文明确的核心范围而言，它已经达到候选发布版水平，但还不是完整 Cheat Engine 的命令行克隆。
+当前开发包版本为 `0.2.0`，最近完成的里程碑是 `v0.1` 标签。v0.2 开始建设完整 Cheat Engine CLI 工作流所需的 debugger 地基。在每项新能力通过真实进程与故障恢复门槛前，本文以下公开命令仍保持为稳定的 v0.1 命令面。
 
 ## 项目定位
 
@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 178 项 Rust 测试通过，0 failed、0 ignored。
+- 188 项 Rust 测试通过，0 failed、0 ignored。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 22/22 通过。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
 - 100 次 attach/detach 后 HANDLE 数量回到基线范围。
@@ -436,9 +436,9 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 .\scripts\run-repl-soak.ps1
 ```
 
-## 明确的产品边界
+## 当前限制与 v0.2 方向
 
-1.0 明确不包含：
+当前公开 CLI 尚未提供：
 
 - debugger、断点、trace 和“谁访问/写入了这个地址”；
 - 自动 Pointer Scanner；
@@ -451,18 +451,15 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 - 后台 agent 或常驻服务；
 - PDB、Mono 或 .NET runtime 集成。
 
-这些是明确排除的产品范围，不是隐藏命令，也不是半成品功能。
+这些能力不再是永久排除的产品范围。v0.2 从 debugger 生命周期、Windows 线程/context 所有权和真实进程测试开始；后续增量依次加入 debug event、writes/accesses trace、指令级 NOP/恢复、代码注入、Auto Assembler、Pointer Scanner、结构分析及其他集成。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
 
-## 保守发布 1.0 前仍需完成
+## v0.2 开发顺序
 
-1. 在干净 Windows runner 上实际运行已提交的 CI 和 release workflow。
-2. 增加真实 i686/WOW64 验证目标和跨位宽 E2E 矩阵。
-3. 为 Unknown/String Scan 统一补齐 `--region`、`--module` 和内存属性过滤。
-4. 明确并实现修改可执行页面时的安全目标线程策略。
-5. 为长扫描增加只在 TTY stderr 显示的紧凑进度，不污染 JSON/raw stdout。
-6. 增加旧扫描身份数据的 inventory 和 prune 命令。
-7. 对真实用户态程序、不同权限、Unicode 路径、目标退出和高频内存分配建立兼容性矩阵。
-8. 完成这些门槛后再把 `Cargo.toml` 提升到 `1.0.0`，创建 tag、发布并下载校验 SHA-256。
+1. 完成当前 DebugSession event loop 的加固和跨位宽矩阵。
+2. 加入软件断点、single-step 重插、断点恢复和确定性 debugger target。
+3. 加入 hardware/guard watchpoint，以及具有紧凑 table 和 JSONL 输出的 `trace writes/accesses`。
+4. 将指令边界安全的 NOP/恢复与 stop-the-world patch transaction 集成。
+5. 在真实 x86/x64 目标上通过 Cheat Engine Tutorial Step 5、6，再继续扩展代码注入和 Pointer Scanner。
 
 ## 文档索引
 

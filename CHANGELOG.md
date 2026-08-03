@@ -4,6 +4,29 @@ All notable changes to Cheat Engine CLI are documented here.
 
 The project uses semantic package versions. The `v0.1` Git tag is the release tag for package version `0.1.0`.
 
+## [Unreleased] - 0.2.0 development
+
+### Added
+
+- Debugger domain contracts for thread architecture/context, backend capabilities, and session lifecycle states.
+- Debugger-owned thread suspension guard that releases exactly one suspend-count increment on explicit resume or drop.
+- Windows thread enumeration, x64/WOW64 context capture, and real-process suspend/inspect/resume coverage.
+- Single-consumer Windows debug event loop with attach, process/thread/module/exception events, explicit continue ownership, safe detach, and target-exit handling.
+- Session-owned debugger lifecycle: replacing or detaching a process session also detaches and joins its debugger worker.
+
+### Changed
+
+- Package version advanced to `0.2.0` for the first increment of the complete Cheat Engine CLI roadmap.
+- Debugger, trace, instruction-aware patching, Auto Assembler, pointer scanning, and related capabilities are now planned product work rather than permanent exclusions. They remain unavailable as public commands until their safety gates pass.
+
+### Validation
+
+- 188 Rust tests pass with 0 failed and 0 ignored (ten new debugger foundation tests over v0.1).
+- Real Windows worker-thread test proves enumeration, suspension, register/context capture, explicit resume, and continued execution.
+- Unit tests cover valid/invalid debugger state transitions and suspension cleanup with pre-existing suspend counts.
+- Real child-process tests prove process/thread/module/initial-breakpoint delivery, exactly-once continue, detach without killing or stalling the target, and clean process-exit handling.
+- Ten repeated debugger attach/detach cycles return the CLI process HANDLE count to baseline tolerance while the target remains alive.
+
 ## [0.1.0] - 2026-08-03
 
 ### Added

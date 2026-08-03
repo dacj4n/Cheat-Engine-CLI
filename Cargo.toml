@@ -5,7 +5,7 @@ resolver = "2"
 
 [package]
 name = "ce"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Cheat Engine CLI - Pure command-line memory modification tool"
 license = "MIT"

@@ -2,6 +2,19 @@
 
 This checklist separates already-proven local gates from remaining conservative 1.0 release requirements. Checked items have current evidence; unchecked items must not be described as completed.
 
+## v0.2 development gate
+
+- [x] Package version advanced to `0.2.0` without changing the stable v0.1 CLI contract
+- [x] Debugger lifecycle rejects invalid state transitions
+- [x] Debugger-owned suspension restores exactly its own suspend-count increment
+- [x] Windows backend enumerates target threads and captures x64/WOW64 contexts
+- [x] Real Windows worker thread is suspended, inspected, resumed, and observed running again
+- [x] Debug event loop handles attach, process/thread/module events, exceptions, exactly-once continue, detach, and target exit
+- [x] Ten real debugger attach/detach cycles return HANDLE usage to baseline tolerance without killing the target
+- [ ] Software breakpoint and single-step reinsertion leave no INT3 or suspended thread behind
+- [ ] Hardware/guard watchpoints support the first stable `trace writes/accesses` command
+- [ ] Instruction-aware NOP/restore passes the official Tutorial Step 5 gate
+
 ## v0.1 milestone closeout
 
 - [x] Cargo package version is `0.1.0`; release tag alias is `v0.1`

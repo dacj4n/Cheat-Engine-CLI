@@ -63,14 +63,14 @@ impl ProcessProvider for WindowsProcessProvider {
     }
 }
 
-struct OwnedHandle(HANDLE);
+pub(super) struct OwnedHandle(HANDLE);
 
 impl OwnedHandle {
-    fn new(handle: HANDLE) -> Self {
+    pub(super) fn new(handle: HANDLE) -> Self {
         Self(handle)
     }
 
-    fn raw(&self) -> HANDLE {
+    pub(super) fn raw(&self) -> HANDLE {
         self.0
     }
 }
@@ -100,9 +100,9 @@ impl Drop for OwnedHandle {
 }
 
 #[derive(Debug)]
-struct WindowsLocalBackend {
-    info: AttachedProcess,
-    identity: TargetIdentity,
+pub(super) struct WindowsLocalBackend {
+    pub(super) info: AttachedProcess,
+    pub(super) identity: TargetIdentity,
     query_handle: Arc<OwnedHandle>,
     read_handle: Mutex<Option<Arc<OwnedHandle>>>,
     write_handle: Mutex<Option<Arc<OwnedHandle>>>,
@@ -427,6 +427,10 @@ impl ProcessBackend for WindowsLocalBackend {
             )
         }
         .with_context(|| format!("FlushInstructionCache failed at 0x{address:X}"))
+    }
+
+    fn debug_backend(&self) -> Option<&dyn crate::engine::debug::DebugBackend> {
+        Some(self)
     }
 }
 

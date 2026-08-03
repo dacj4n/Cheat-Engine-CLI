@@ -1,6 +1,6 @@
 # Migration Guide
 
-This guide describes migration from the pre-refactor workspace and experimental command surface to the current `ce 0.1.0` release-candidate architecture.
+This guide describes migration from the pre-refactor workspace and experimental command surface to the stable `ce 0.1.0` architecture. The `0.2.0` development line preserves this command surface while rebuilding debugger capabilities behind tested backend contracts.
 
 ## Product-scope changes
 

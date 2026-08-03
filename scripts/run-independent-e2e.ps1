@@ -210,9 +210,18 @@ try {
         Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "write", $script:targetInfo.ammo, "77", "--type", "i32") | Out-Null
         $next = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "--state-dir", $unknownState, "scan", "next", "changed")
         Assert-Condition ($next.json.data.matches -ge 1) "changed scan created no results"
-        $page = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "--state-dir", $unknownState, "scan", "results", "--limit", "100")
-        $hit = @($page.json.data.results | Where-Object { $_.address -eq $script:targetInfo.ammo })
-        Assert-Condition ($hit.Count -eq 1) "changed scan did not retain the ammo address"
+        $offset = 0
+        $foundAmmo = $false
+        do {
+            $page = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "--state-dir", $unknownState, "scan", "results", "--offset", "$offset", "--limit", "1000")
+            $hit = @($page.json.data.results | Where-Object { $_.address -eq $script:targetInfo.ammo })
+            if ($hit.Count -eq 1) {
+                $foundAmmo = $true
+                break
+            }
+            $offset = $page.json.data.next_offset
+        } while ($null -ne $offset)
+        Assert-Condition $foundAmmo "changed scan did not retain the ammo address"
     }
 
     Run-Test "AOB scan finds the runtime-generated marker" {

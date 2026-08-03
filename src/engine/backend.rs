@@ -109,6 +109,13 @@ pub trait ProcessBackend: Debug + Send + Sync {
         protection: MemoryProtection,
     ) -> Result<MemoryProtection>;
     fn flush_instruction_cache(&self, address: u64, size: usize) -> Result<()>;
+
+    /// Returns debugger/thread capabilities when the backend can provide them.
+    ///
+    /// Memory-only and test backends remain valid by using the default `None`.
+    fn debug_backend(&self) -> Option<&dyn crate::engine::debug::DebugBackend> {
+        None
+    }
 }
 
 /// Discovers local targets and creates a backend bound to one process lifetime.

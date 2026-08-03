@@ -2,7 +2,7 @@
 
 `ce` is a Windows command-line memory scanner and editor inspired by Cheat Engine's core user-mode workflow. It is designed for local, authorized process inspection and automation with a small, stable command surface and predictable output.
 
-The current package version is `0.1.0`. Functionally it is a release candidate for the documented core scope, not a complete command-line clone of Cheat Engine.
+The current development package is `0.2.0`; the latest closed milestone is the `v0.1` tag. v0.2 begins the debugger foundation required for a complete command-line Cheat Engine workflow. The public commands documented below remain the stable v0.1 surface until each new capability passes its real-process and recovery gates.
 
 ## What it is
 
@@ -22,7 +22,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 178 Rust tests pass with 0 failed and 0 ignored.
+- 188 Rust tests pass with 0 failed and 0 ignored.
 - The independent Windows target suite passes 22/22 real cross-process scenarios.
 - A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
 - 100 attach/detach cycles return HANDLE usage to baseline.
@@ -436,9 +436,9 @@ Run the long REPL soak separately:
 .\scripts\run-repl-soak.ps1
 ```
 
-## Explicit product boundary
+## Current limitations and v0.2 direction
 
-Version 1.0 intentionally does not include:
+The following capabilities are not available in the current public CLI yet:
 
 - debugger, breakpoints, trace, or “find what accesses/writes this address”;
 - automatic pointer scanner;
@@ -451,18 +451,15 @@ Version 1.0 intentionally does not include:
 - background agent or persistent service;
 - PDB/Mono/.NET runtime integration.
 
-These are omitted product areas, not hidden or partially working commands.
+These are no longer permanent product exclusions. v0.2 starts with the debugger lifecycle, Windows thread/context ownership, and real-process tests; later increments add debug events, writes/accesses trace, instruction-aware NOP/restore, code injection, Auto Assembler, pointer scanning, structure analysis, and the remaining integrations. No command will be exposed as working before its cleanup, rollback, and E2E requirements pass.
 
-## Remaining work before a conservative 1.0 release
+## v0.2 development order
 
-1. Run the committed CI and release workflows on a clean Windows runner.
-2. Add a real i686/WOW64 validation target and cross-bitness E2E matrix.
-3. Add `--region`/`--module` and memory-property filters consistently to Unknown and String scans.
-4. Decide and implement a safe target-thread policy for executable-page patching.
-5. Add compact TTY-only progress for long scans without contaminating JSON/raw stdout.
-6. Add user-facing state inventory and pruning for old scan identities.
-7. Test a documented matrix of real user-mode applications, permission levels, Unicode paths, target exits, and high-allocation workloads.
-8. Only then bump `Cargo.toml` to `1.0.0`, tag, publish, and verify the downloaded checksum.
+1. Complete the current DebugSession event-loop hardening and cross-bitness matrix.
+2. Add software breakpoints, single-step reinsertion, breakpoint recovery, and deterministic debugger targets.
+3. Add hardware/guard watchpoints and `trace writes/accesses` with compact table and JSONL output.
+4. Integrate instruction-boundary-safe NOP/restore with stop-the-world patch transactions.
+5. Pass Cheat Engine Tutorial Steps 5 and 6 on real x86/x64 targets before expanding to code injection and pointer scanning.
 
 ## Documentation
 

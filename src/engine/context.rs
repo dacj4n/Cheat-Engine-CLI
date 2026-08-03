@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::backend::{ProcessBackend, ProcessProvider};
 use crate::engine::ctfile::CtTable;
+use crate::engine::debug::{DebugSession, DebugSessionState, PendingDebugEvent};
 use crate::engine::process::TargetProcess;
 use crate::engine::scan::types::{
     ScanSession, MIN_SUPPORTED_SCAN_SESSION_SCHEMA_VERSION, SCAN_SESSION_SCHEMA_VERSION,
@@ -34,6 +35,7 @@ pub struct Session {
     ct_table: Mutex<CtTable>,
     tasks: TaskManager,
     table_tasks: Mutex<BTreeMap<u64, u64>>,
+    debugger: Mutex<Option<DebugSession>>,
 }
 
 impl Session {
@@ -58,6 +60,7 @@ impl Session {
             ct_table: Mutex::new(ct_table),
             tasks: TaskManager::default(),
             table_tasks: Mutex::new(BTreeMap::new()),
+            debugger: Mutex::new(None),
         }
     }
 
@@ -277,6 +280,63 @@ impl Session {
             .clear();
         Ok(())
     }
+
+    pub fn start_debugger(&self) -> Result<DebugSessionState> {
+        let mut debugger = self
+            .debugger
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Debugger session lock is poisoned"))?;
+        if debugger.is_some() {
+            bail!("A debugger session is already attached to this target");
+        }
+        let backend = self
+            .target
+            .backend()
+            .debug_backend()
+            .context("The active process backend does not support debugging")?;
+        let session = DebugSession::attach(backend)?;
+        let state = session.state()?;
+        *debugger = Some(session);
+        Ok(state)
+    }
+
+    pub fn debugger_state(&self) -> Result<Option<DebugSessionState>> {
+        self.debugger
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Debugger session lock is poisoned"))?
+            .as_ref()
+            .map(DebugSession::state)
+            .transpose()
+    }
+
+    pub fn next_debug_event(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<Option<PendingDebugEvent>> {
+        self.debugger
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Debugger session lock is poisoned"))?
+            .as_ref()
+            .context("No debugger session is attached")?
+            .next_event(timeout)
+    }
+
+    pub fn stop_debugger(&self) -> Result<()> {
+        let debugger = self
+            .debugger
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Debugger session lock is poisoned"))?
+            .take();
+        if let Some(debugger) = debugger {
+            debugger.detach()?;
+        }
+        Ok(())
+    }
+
+    fn shutdown(&self) -> Result<()> {
+        self.stop_debugger()?;
+        self.stop_all_tasks()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -349,7 +409,7 @@ impl SessionManager {
         let session = previous.and_then(|id| state.sessions.remove(&id));
         drop(state);
         if let Some(session) = &session {
-            session.stop_all_tasks()?;
+            session.shutdown()?;
         }
         Ok(session)
     }
@@ -374,7 +434,7 @@ impl SessionManager {
         state.active = Some(id);
         drop(state);
         if let Some(previous) = &previous {
-            previous.stop_all_tasks()?;
+            previous.shutdown()?;
         }
         drop(previous);
         Ok(session)

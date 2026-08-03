@@ -18,11 +18,17 @@ use windows::Win32::System::Diagnostics::Debug::{
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
 
-use crate::engine::debug::{ContinueDisposition, DebugEvent, DebugEventKind, DebugSessionBackend};
+use crate::engine::debug::{
+    ContinueDisposition, DebugEvent, DebugEventKind, DebugSessionBackend, SoftwareBreakpoint,
+    ThreadArchitecture,
+};
+
+use super::software_breakpoint::SoftwareBreakpointManager;
 
 const WAIT_SLICE_MS: u32 = 50;
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
 const DETACH_TIMEOUT: Duration = Duration::from_secs(5);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const HRESULT_SEM_TIMEOUT: i32 = 0x8007_0079u32 as i32;
 const HRESULT_ACCESS_DENIED: i32 = 0x8007_0005u32 as i32;
 const STATUS_BREAKPOINT: u32 = 0x8000_0003;
@@ -32,6 +38,14 @@ enum WorkerCommand {
     Continue {
         event_id: u64,
         disposition: ContinueDisposition,
+    },
+    SetSoftwareBreakpoint {
+        address: u64,
+        reply: mpsc::SyncSender<std::result::Result<SoftwareBreakpoint, String>>,
+    },
+    RemoveSoftwareBreakpoint {
+        address: u64,
+        reply: mpsc::SyncSender<std::result::Result<(), String>>,
     },
     Detach,
 }
@@ -62,9 +76,8 @@ impl DebugHandles {
                     self.replace_thread(raw.dwThreadId, raw.u.CreateThread.hThread);
                 }
                 EXIT_THREAD_DEBUG_EVENT => {
-                    if let Some(handle) = self.threads.remove(&raw.dwThreadId) {
-                        close_if_valid(handle);
-                    }
+                    // The handle remains available while the exit event is
+                    // stopped and is released after ContinueDebugEvent.
                 }
                 _ => {}
             }
@@ -80,6 +93,19 @@ impl DebugHandles {
     fn replace_thread(&mut self, thread_id: u32, handle: HANDLE) {
         if let Some(previous) = self.threads.insert(thread_id, handle) {
             unsafe { close_if_valid(previous) };
+        }
+    }
+
+    fn process(&self) -> Result<HANDLE> {
+        self.process
+            .context("Debugger process handle is not available yet")
+    }
+
+    fn release_after(&mut self, event: &DebugEvent) {
+        if matches!(event.kind, DebugEventKind::ThreadExited { .. }) {
+            if let Some(handle) = self.threads.remove(&event.thread_id) {
+                unsafe { close_if_valid(handle) };
+            }
         }
     }
 }
@@ -104,13 +130,13 @@ pub(super) struct WindowsDebugSessionBackend {
 }
 
 impl WindowsDebugSessionBackend {
-    pub(super) fn attach(pid: u32) -> Result<Arc<Self>> {
+    pub(super) fn attach(pid: u32, architecture: ThreadArchitecture) -> Result<Arc<Self>> {
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name(format!("ce-debug-{pid}"))
-            .spawn(move || run_worker(pid, command_rx, event_tx, ready_tx))
+            .spawn(move || run_worker(pid, architecture, command_rx, event_tx, ready_tx))
             .context("Failed to start Windows debugger event loop")?;
 
         match ready_rx.recv_timeout(ATTACH_TIMEOUT) {
@@ -169,12 +195,37 @@ impl DebugSessionBackend for WindowsDebugSessionBackend {
     }
 
     fn continue_event(&self, event_id: u64, disposition: ContinueDisposition) -> Result<()> {
+        if self.detached.load(Ordering::Acquire) {
+            return Ok(());
+        }
         self.command_tx
             .send(WorkerCommand::Continue {
                 event_id,
                 disposition,
             })
             .context("Debugger event loop is no longer accepting continue requests")
+    }
+
+    fn set_software_breakpoint(&self, address: u64) -> Result<SoftwareBreakpoint> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.command_tx
+            .send(WorkerCommand::SetSoftwareBreakpoint { address, reply })
+            .context("Debugger event loop is no longer accepting breakpoint requests")?;
+        response
+            .recv_timeout(COMMAND_TIMEOUT)
+            .context("Timed out while setting software breakpoint")?
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn remove_software_breakpoint(&self, address: u64) -> Result<()> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.command_tx
+            .send(WorkerCommand::RemoveSoftwareBreakpoint { address, reply })
+            .context("Debugger event loop is no longer accepting breakpoint requests")?;
+        response
+            .recv_timeout(COMMAND_TIMEOUT)
+            .context("Timed out while removing software breakpoint")?
+            .map_err(anyhow::Error::msg)
     }
 
     fn detach(&self) -> Result<()> {
@@ -200,11 +251,13 @@ impl Drop for WindowsDebugSessionBackend {
 
 fn run_worker(
     pid: u32,
+    architecture: ThreadArchitecture,
     command_rx: Receiver<WorkerCommand>,
     event_tx: Sender<WorkerMessage>,
     ready_tx: mpsc::SyncSender<std::result::Result<(), String>>,
 ) -> Result<()> {
     let mut handles = DebugHandles::default();
+    let mut breakpoints = SoftwareBreakpointManager::default();
     if let Err(error) = unsafe {
         // SAFETY: PID belongs to the already-open, identity-checked target.
         DebugActiveProcess(pid)
@@ -218,11 +271,11 @@ fn run_worker(
         DebugSetProcessKillOnExit(false)
     } {
         let _ = ready_tx.send(Err(format!("DebugSetProcessKillOnExit failed: {error}")));
-        let _ = detach_running(pid, &mut handles);
+        let _ = detach_running(pid, architecture, &mut handles, &mut breakpoints);
         return Ok(());
     }
     if ready_tx.send(Ok(())).is_err() {
-        detach_running(pid, &mut handles)?;
+        detach_running(pid, architecture, &mut handles, &mut breakpoints)?;
         return Ok(());
     }
 
@@ -231,13 +284,27 @@ fn run_worker(
     loop {
         match command_rx.try_recv() {
             Ok(WorkerCommand::Detach) | Err(TryRecvError::Disconnected) => {
-                detach_running(pid, &mut handles)?;
+                detach_running(pid, architecture, &mut handles, &mut breakpoints)?;
                 return Ok(());
             }
             Ok(WorkerCommand::Continue { .. }) => {
                 let _ = event_tx.send(WorkerMessage::Error(
                     "Received a continue request while no debug event was pending".into(),
                 ));
+            }
+            Ok(WorkerCommand::SetSoftwareBreakpoint { address, reply }) => {
+                let result = handles
+                    .process()
+                    .and_then(|process| breakpoints.set(process, address))
+                    .map_err(|error| format!("{error:#}"));
+                let _ = reply.send(result);
+            }
+            Ok(WorkerCommand::RemoveSoftwareBreakpoint { address, reply }) => {
+                let result = handles
+                    .process()
+                    .and_then(|process| breakpoints.remove(process, address))
+                    .map_err(|error| format!("{error:#}"));
+                let _ = reply.send(result);
             }
             Err(TryRecvError::Empty) => {}
         }
@@ -254,7 +321,7 @@ fn run_worker(
             let _ = event_tx.send(WorkerMessage::Error(format!(
                 "WaitForDebugEvent failed: {error}"
             )));
-            let detach = detach_running(pid, &mut handles);
+            let detach = detach_running(pid, architecture, &mut handles, &mut breakpoints);
             return match detach {
                 Ok(()) => Err(error).context("WaitForDebugEvent failed"),
                 Err(detach_error) => bail!(
@@ -264,14 +331,61 @@ fn run_worker(
         }
 
         handles.capture(&raw);
-        let event = translate_event(raw, next_event_id, &mut initial_breakpoint_pending);
+        let mut event = translate_event(raw, next_event_id, &mut initial_breakpoint_pending);
         next_event_id = next_event_id.saturating_add(1);
+        if !event.is_process_exit() {
+            let process = handles.process()?;
+            let step_consumed = match breakpoints.finish_step(
+                process,
+                &handles.threads,
+                architecture,
+                &event,
+            ) {
+                Ok(consumed) => consumed,
+                Err(error) => {
+                    let _ = event_tx.send(WorkerMessage::Error(format!(
+                        "Software breakpoint single-step recovery failed: {error:#}"
+                    )));
+                    let rollback =
+                        breakpoints.rollback(process, &handles.threads, architecture, Some(&event));
+                    let detach = detach_os(pid);
+                    return match (rollback, detach) {
+                        (Ok(()), Ok(())) => Err(error),
+                        (rollback, detach) => bail!(
+                            "single-step recovery failed: {error:#}; rollback: {rollback:?}; detach: {detach:?}"
+                        ),
+                    };
+                }
+            };
+            if step_consumed {
+                if let Err(error) = continue_os(&event, ContinueDisposition::Handled) {
+                    let _ =
+                        breakpoints.rollback(process, &handles.threads, architecture, Some(&event));
+                    let _ = detach_os(pid);
+                    return Err(error).context("Failed to continue internal single-step event");
+                }
+                handles.release_after(&event);
+                continue;
+            }
+            breakpoints.classify(&mut event);
+        }
         let is_process_exit = event.is_process_exit();
         let recommended = event.recommended_disposition;
         if event_tx.send(WorkerMessage::Event(event.clone())).is_err() {
             if is_process_exit {
                 let _ = continue_os(&event, recommended);
+            } else if matches!(event.kind, DebugEventKind::SoftwareBreakpoint { .. }) {
+                if let Ok(process) = handles.process() {
+                    breakpoints.rollback(process, &handles.threads, architecture, Some(&event))?;
+                }
+                continue_os(&event, ContinueDisposition::Handled)?;
+                handles.release_after(&event);
+                detach_running(pid, architecture, &mut handles, &mut breakpoints)?;
             } else {
+                if let Ok(process) = handles.process() {
+                    let _ =
+                        breakpoints.rollback(process, &handles.threads, architecture, Some(&event));
+                }
                 detach_os(pid)?;
             }
             return Ok(());
@@ -283,16 +397,54 @@ fn run_worker(
                     event_id,
                     disposition,
                 }) if event_id == event.id => {
+                    if matches!(event.kind, DebugEventKind::SoftwareBreakpoint { .. }) {
+                        let process = handles.process()?;
+                        if let Err(error) =
+                            breakpoints.begin_step(process, &handles.threads, architecture, &event)
+                        {
+                            let _ = event_tx.send(WorkerMessage::Error(format!(
+                                "Failed to prepare software breakpoint event {}: {error:#}",
+                                event.id
+                            )));
+                            let _ = breakpoints.rollback(
+                                process,
+                                &handles.threads,
+                                architecture,
+                                Some(&event),
+                            );
+                            continue_os(&event, ContinueDisposition::Handled)?;
+                            handles.release_after(&event);
+                            let detach =
+                                detach_running(pid, architecture, &mut handles, &mut breakpoints);
+                            return match detach {
+                                Ok(()) => Err(error),
+                                Err(detach_error) => bail!(
+                                    "breakpoint recovery failed: {error:#}; debugger detach also failed: {detach_error:#}"
+                                ),
+                            };
+                        }
+                    }
                     if let Err(error) = continue_os(&event, disposition) {
                         let _ = event_tx.send(WorkerMessage::Error(format!(
                             "ContinueDebugEvent failed for event {}: {error:#}",
                             event.id
                         )));
+                        let rollback = handles.process().and_then(|process| {
+                            breakpoints.rollback(
+                                process,
+                                &handles.threads,
+                                architecture,
+                                Some(&event),
+                            )
+                        });
                         let detach = detach_os(pid);
                         return match detach {
-                            Ok(()) => Err(error),
+                            Ok(()) if rollback.is_ok() => Err(error),
                             Err(detach_error) => bail!(
                                 "continue failed: {error:#}; debugger detach also failed: {detach_error:#}"
+                            ),
+                            Ok(()) => bail!(
+                                "continue failed: {error:#}; breakpoint rollback also failed: {rollback:?}"
                             ),
                         };
                     }
@@ -304,16 +456,51 @@ fn run_worker(
                         event.id
                     )));
                 }
+                Ok(WorkerCommand::SetSoftwareBreakpoint { address, reply }) => {
+                    let result = handles
+                        .process()
+                        .and_then(|process| breakpoints.set(process, address))
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = reply.send(result);
+                }
+                Ok(WorkerCommand::RemoveSoftwareBreakpoint { address, reply }) => {
+                    let result = handles
+                        .process()
+                        .and_then(|process| breakpoints.remove(process, address))
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = reply.send(result);
+                }
                 Ok(WorkerCommand::Detach) | Err(_) => {
                     if is_process_exit {
                         let _ = continue_os(&event, recommended);
+                    } else if matches!(event.kind, DebugEventKind::SoftwareBreakpoint { .. }) {
+                        if let Ok(process) = handles.process() {
+                            breakpoints.rollback(
+                                process,
+                                &handles.threads,
+                                architecture,
+                                Some(&event),
+                            )?;
+                        }
+                        continue_os(&event, ContinueDisposition::Handled)?;
+                        handles.release_after(&event);
+                        detach_running(pid, architecture, &mut handles, &mut breakpoints)?;
                     } else {
+                        if let Ok(process) = handles.process() {
+                            breakpoints.rollback(
+                                process,
+                                &handles.threads,
+                                architecture,
+                                Some(&event),
+                            )?;
+                        }
                         detach_os(pid)?;
                     }
                     return Ok(());
                 }
             }
         }
+        handles.release_after(&event);
         if is_process_exit {
             return Ok(());
         }
@@ -358,7 +545,12 @@ fn detach_os(pid: u32) -> Result<()> {
 /// DebugActiveProcessStop is reliable while the debuggee is stopped in a
 /// debug event. Request a private breakpoint when detach begins while running,
 /// then consume intermediate bookkeeping events until that stop is reached.
-fn detach_running(pid: u32, handles: &mut DebugHandles) -> Result<()> {
+fn detach_running(
+    pid: u32,
+    architecture: ThreadArchitecture,
+    handles: &mut DebugHandles,
+    breakpoints: &mut SoftwareBreakpointManager,
+) -> Result<()> {
     let process = unsafe {
         // SAFETY: PID belongs to the identity-checked target. The returned
         // handle is closed below before this function can return.
@@ -393,18 +585,49 @@ fn detach_running(pid: u32, handles: &mut DebugHandles) -> Result<()> {
             return Err(error).context("WaitForDebugEvent failed during debugger detach");
         }
         handles.capture(&raw);
-        let event = translate_event(raw, event_id, &mut no_initial_breakpoint);
+        let mut event = translate_event(raw, event_id, &mut no_initial_breakpoint);
         event_id = event_id.saturating_add(1);
+        if !event.is_process_exit() {
+            if let Ok(debug_process) = handles.process() {
+                if breakpoints.finish_step(debug_process, &handles.threads, architecture, &event)? {
+                    breakpoints.rollback(debug_process, &handles.threads, architecture, None)?;
+                    continue_os(&event, ContinueDisposition::Handled)?;
+                    handles.release_after(&event);
+                    continue;
+                }
+                breakpoints.classify(&mut event);
+            }
+        }
         match &event.kind {
+            DebugEventKind::SoftwareBreakpoint { .. } => {
+                if let Ok(debug_process) = handles.process() {
+                    breakpoints.rollback(
+                        debug_process,
+                        &handles.threads,
+                        architecture,
+                        Some(&event),
+                    )?;
+                }
+                continue_os(&event, ContinueDisposition::Handled)?;
+                handles.release_after(&event);
+            }
             DebugEventKind::Exception {
                 code: STATUS_BREAKPOINT,
                 ..
-            } => return detach_os(pid),
+            } => {
+                if let Ok(debug_process) = handles.process() {
+                    breakpoints.rollback(debug_process, &handles.threads, architecture, None)?;
+                }
+                return detach_os(pid);
+            }
             DebugEventKind::ProcessExited { .. } => {
                 continue_os(&event, ContinueDisposition::Handled)?;
                 return Ok(());
             }
-            _ => continue_os(&event, event.recommended_disposition)?,
+            _ => {
+                continue_os(&event, event.recommended_disposition)?;
+                handles.release_after(&event);
+            }
         }
     }
     bail!("Timed out waiting for the debugger detach breakpoint for PID {pid}")

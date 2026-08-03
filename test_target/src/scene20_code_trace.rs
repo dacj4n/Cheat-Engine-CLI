@@ -11,6 +11,7 @@ use std::{process, thread, time::Duration};
 static ATTACK_COUNT: AtomicU32 = AtomicU32::new(0);
 
 #[no_mangle]
+#[inline(never)]
 pub extern "C" fn process_attack(health: &mut i32, damage: i32) {
     ATTACK_COUNT.fetch_add(1, Ordering::SeqCst);
     let current = *health;

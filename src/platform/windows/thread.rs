@@ -116,7 +116,12 @@ impl DebugBackend for WindowsLocalBackend {
     }
 
     fn attach_session(&self) -> Result<Arc<dyn crate::engine::debug::DebugSessionBackend>> {
-        super::debug_loop::WindowsDebugSessionBackend::attach(self.identity.pid)
+        let architecture = if self.info.is_64bit {
+            ThreadArchitecture::X64
+        } else {
+            ThreadArchitecture::X86
+        };
+        super::debug_loop::WindowsDebugSessionBackend::attach(self.identity.pid, architecture)
             .map(|backend| backend as Arc<dyn crate::engine::debug::DebugSessionBackend>)
     }
 }

@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 188 项 Rust 测试通过，0 failed、0 ignored。
+- 190 项 Rust 测试通过，0 failed、0 ignored。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 22/22 通过。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
 - 100 次 attach/detach 后 HANDLE 数量回到基线范围。
@@ -456,7 +456,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 ## v0.2 开发顺序
 
 1. 完成当前 DebugSession event loop 的加固和跨位宽矩阵。
-2. 加入软件断点、single-step 重插、断点恢复和确定性 debugger target。
+2. 在公开输出与取消契约固定后，通过紧凑的 debugger 编排接口开放已经通过测试的软件断点引擎。
 3. 加入 hardware/guard watchpoint，以及具有紧凑 table 和 JSONL 输出的 `trace writes/accesses`。
 4. 将指令边界安全的 NOP/恢复与 stop-the-world patch transaction 集成。
 5. 在真实 x86/x64 目标上通过 Cheat Engine Tutorial Step 5、6，再继续扩展代码注入和 Pointer Scanner。

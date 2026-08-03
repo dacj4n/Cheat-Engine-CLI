@@ -68,7 +68,15 @@ pub trait DebugBackend: Debug + Send + Sync {
 pub trait DebugSessionBackend: Debug + Send + Sync {
     fn wait_event(&self, timeout: Duration) -> Result<Option<DebugEvent>>;
     fn continue_event(&self, event_id: u64, disposition: ContinueDisposition) -> Result<()>;
+    fn set_software_breakpoint(&self, address: u64) -> Result<SoftwareBreakpoint>;
+    fn remove_software_breakpoint(&self, address: u64) -> Result<()>;
     fn detach(&self) -> Result<()>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoftwareBreakpoint {
+    pub address: u64,
+    pub original_byte: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +115,10 @@ pub enum DebugEventKind {
         first_chance: bool,
         flags: u32,
         parameters: Vec<u64>,
+    },
+    SoftwareBreakpoint {
+        address: u64,
+        original_byte: u8,
     },
     DebugString {
         address: u64,
@@ -291,6 +303,20 @@ impl DebugSession {
         }))
     }
 
+    pub fn set_software_breakpoint(&self, address: u64) -> Result<SoftwareBreakpoint> {
+        if self.state()? != DebugSessionState::Running {
+            bail!("Debugger must be running before setting a software breakpoint");
+        }
+        self.backend.set_software_breakpoint(address)
+    }
+
+    pub fn remove_software_breakpoint(&self, address: u64) -> Result<()> {
+        if self.state()? != DebugSessionState::Running {
+            bail!("Debugger must be running before removing a software breakpoint");
+        }
+        self.backend.remove_software_breakpoint(address)
+    }
+
     pub fn detach(&self) -> Result<()> {
         let state = self.state()?;
         match state {
@@ -471,6 +497,17 @@ mod tests {
 
         fn continue_event(&self, event_id: u64, disposition: ContinueDisposition) -> Result<()> {
             self.continues.lock().unwrap().push((event_id, disposition));
+            Ok(())
+        }
+
+        fn set_software_breakpoint(&self, address: u64) -> Result<SoftwareBreakpoint> {
+            Ok(SoftwareBreakpoint {
+                address,
+                original_byte: 0x90,
+            })
+        }
+
+        fn remove_software_breakpoint(&self, _address: u64) -> Result<()> {
             Ok(())
         }
 

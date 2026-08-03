@@ -13,6 +13,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Windows thread enumeration, x64/WOW64 context capture, and real-process suspend/inspect/resume coverage.
 - Single-consumer Windows debug event loop with attach, process/thread/module/exception events, explicit continue ownership, safe detach, and target-exit handling.
 - Session-owned debugger lifecycle: replacing or detaching a process session also detaches and joins its debugger worker.
+- Worker-owned software breakpoints with INT3 classification, instruction-pointer rewind, Trap Flag single-step, deterministic re-arm, and peer-thread suspension across the original-byte window.
 
 ### Changed
 
@@ -21,11 +22,12 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 188 Rust tests pass with 0 failed and 0 ignored (ten new debugger foundation tests over v0.1).
+- 190 Rust tests pass with 0 failed and 0 ignored (twelve new debugger foundation tests over v0.1).
 - Real Windows worker-thread test proves enumeration, suspension, register/context capture, explicit resume, and continued execution.
 - Unit tests cover valid/invalid debugger state transitions and suspension cleanup with pre-existing suspend counts.
 - Real child-process tests prove process/thread/module/initial-breakpoint delivery, exactly-once continue, detach without killing or stalling the target, and clean process-exit handling.
 - Ten repeated debugger attach/detach cycles return the CLI process HANDLE count to baseline tolerance while the target remains alive.
+- A real optimized target proves repeated software-breakpoint hits, internal single-step consumption, INT3 re-arm, explicit removal, armed detach rollback, and pending-hit detach without losing the interrupted instruction.
 
 ## [0.1.0] - 2026-08-03
 

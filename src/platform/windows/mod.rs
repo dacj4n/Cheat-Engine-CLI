@@ -3,6 +3,7 @@
 mod backend;
 mod debug_loop;
 mod file;
+mod software_breakpoint;
 mod thread;
 
 pub use backend::{process_exists, WindowsProcessProvider};

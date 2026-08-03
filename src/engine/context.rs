@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::backend::{ProcessBackend, ProcessProvider};
 use crate::engine::ctfile::CtTable;
-use crate::engine::debug::{DebugSession, DebugSessionState, PendingDebugEvent};
+use crate::engine::debug::{
+    DebugSession, DebugSessionState, PendingDebugEvent, SoftwareBreakpoint,
+};
 use crate::engine::process::TargetProcess;
 use crate::engine::scan::types::{
     ScanSession, MIN_SUPPORTED_SCAN_SESSION_SCHEMA_VERSION, SCAN_SESSION_SCHEMA_VERSION,
@@ -319,6 +321,24 @@ impl Session {
             .as_ref()
             .context("No debugger session is attached")?
             .next_event(timeout)
+    }
+
+    pub fn set_software_breakpoint(&self, address: u64) -> Result<SoftwareBreakpoint> {
+        self.debugger
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Debugger session lock is poisoned"))?
+            .as_ref()
+            .context("No debugger session is attached")?
+            .set_software_breakpoint(address)
+    }
+
+    pub fn remove_software_breakpoint(&self, address: u64) -> Result<()> {
+        self.debugger
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Debugger session lock is poisoned"))?
+            .as_ref()
+            .context("No debugger session is attached")?
+            .remove_software_breakpoint(address)
     }
 
     pub fn stop_debugger(&self) -> Result<()> {

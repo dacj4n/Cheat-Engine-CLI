@@ -4,6 +4,7 @@ mod support;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,10 +13,12 @@ use support::{configure_test_state, test_target_exe, unique_output_path, Managed
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
 
 const STATUS_BREAKPOINT: u32 = 0x8000_0003;
+static DEBUG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn real_debug_session_detaches_without_killing_or_stalling_target() {
-    let (mut child, pid) = start_debug_target();
+    let _guard = debug_test_guard();
+    let (mut child, pid, _) = start_debug_target();
     let engine = ce::engine::Engine::new();
     let session = engine.attach_pid(pid).unwrap();
     assert_eq!(
@@ -46,7 +49,8 @@ fn real_debug_session_detaches_without_killing_or_stalling_target() {
 
 #[test]
 fn real_debug_session_observes_and_continues_target_exit() {
-    let (mut child, pid) = start_debug_target();
+    let _guard = debug_test_guard();
+    let (mut child, pid, _) = start_debug_target();
     let engine = ce::engine::Engine::new();
     let session = engine.attach_pid(pid).unwrap();
     session.start_debugger().unwrap();
@@ -83,7 +87,8 @@ fn real_debug_session_observes_and_continues_target_exit() {
 
 #[test]
 fn repeated_debug_attach_detach_returns_handles_and_keeps_target_alive() {
-    let (mut child, pid) = start_debug_target();
+    let _guard = debug_test_guard();
+    let (mut child, pid, _) = start_debug_target();
     let engine = ce::engine::Engine::new();
     let session = engine.attach_pid(pid).unwrap();
     let baseline = current_handle_count();
@@ -101,6 +106,93 @@ fn repeated_debug_attach_detach_returns_handles_and_keeps_target_alive() {
         after <= baseline + 4,
         "debug attach/detach leaked handles: baseline={baseline}, after={after}"
     );
+    send_command(&mut child, "q");
+    wait_for_exit(&mut child);
+}
+
+#[test]
+fn software_breakpoint_reinserts_after_hits_and_restores_on_remove() {
+    let _guard = debug_test_guard();
+    let (mut child, pid, target) = start_debug_target();
+    let engine = ce::engine::Engine::new();
+    let session = engine.attach_pid(pid).unwrap();
+    session.start_debugger().unwrap();
+    continue_startup_events(&session);
+
+    let original =
+        ce::engine::memory::read_raw(&engine, target.attack_func as usize, 1).unwrap()[0];
+    assert_ne!(original, 0xCC);
+    let breakpoint = session.set_software_breakpoint(target.attack_func).unwrap();
+    assert_eq!(breakpoint.original_byte, original);
+    assert_eq!(
+        session.set_software_breakpoint(target.attack_func).unwrap(),
+        breakpoint
+    );
+    assert_eq!(
+        ce::engine::memory::read_raw(&engine, target.attack_func as usize, 1).unwrap(),
+        [0xCC]
+    );
+
+    for expected_health in [95, 90] {
+        send_command(&mut child, "a");
+        let pending = wait_for_software_breakpoint(&session, target.attack_func);
+        pending.continue_recommended().unwrap();
+        wait_for_i32(&engine, target.health, expected_health);
+        wait_for_byte(&engine, target.attack_func, 0xCC);
+    }
+
+    session
+        .remove_software_breakpoint(target.attack_func)
+        .unwrap();
+    assert_eq!(
+        ce::engine::memory::read_raw(&engine, target.attack_func as usize, 1).unwrap(),
+        [original]
+    );
+    send_command(&mut child, "a");
+    wait_for_i32(&engine, target.health, 85);
+
+    session.set_software_breakpoint(target.attack_func).unwrap();
+    session.stop_debugger().unwrap();
+    assert_eq!(
+        ce::engine::memory::read_raw(&engine, target.attack_func as usize, 1).unwrap(),
+        [original]
+    );
+    send_command(&mut child, "a");
+    wait_for_i32(&engine, target.health, 80);
+
+    engine.detach().unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    send_command(&mut child, "q");
+    wait_for_exit(&mut child);
+}
+
+#[test]
+fn detaching_with_pending_software_breakpoint_restores_instruction_and_ip() {
+    let _guard = debug_test_guard();
+    let (mut child, pid, target) = start_debug_target();
+    let engine = ce::engine::Engine::new();
+    let session = engine.attach_pid(pid).unwrap();
+    session.start_debugger().unwrap();
+    continue_startup_events(&session);
+
+    let original =
+        ce::engine::memory::read_raw(&engine, target.attack_func as usize, 1).unwrap()[0];
+    session.set_software_breakpoint(target.attack_func).unwrap();
+    send_command(&mut child, "a");
+    let pending = wait_for_software_breakpoint(&session, target.attack_func);
+
+    session.stop_debugger().unwrap();
+    drop(pending);
+    assert_eq!(
+        ce::engine::memory::read_raw(&engine, target.attack_func as usize, 1).unwrap(),
+        [original]
+    );
+    wait_for_i32(&engine, target.health, 95);
+    assert!(child.try_wait().unwrap().is_none());
+
+    send_command(&mut child, "a");
+    wait_for_i32(&engine, target.health, 90);
+    engine.detach().unwrap();
     send_command(&mut child, "q");
     wait_for_exit(&mut child);
 }
@@ -144,7 +236,13 @@ fn continue_startup_events(session: &ce::engine::Session) -> StartupSummary {
     panic!("debugger startup events did not complete before timeout")
 }
 
-fn start_debug_target() -> (ManagedChild, u32) {
+#[derive(Debug, Clone, Copy)]
+struct DebugTargetInfo {
+    health: u64,
+    attack_func: u64,
+}
+
+fn start_debug_target() -> (ManagedChild, u32, DebugTargetInfo) {
     configure_test_state();
     let info_path = unique_output_path("debug-session", "txt");
     let mut command = Command::new(test_target_exe("ce-scene20"));
@@ -157,12 +255,33 @@ fn start_debug_target() -> (ManagedChild, u32) {
     let pid = child.id();
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if std::fs::read_to_string(&info_path)
-            .ok()
-            .and_then(|text| text.lines().next()?.parse::<u32>().ok())
-            == Some(pid)
-        {
-            return (child, pid);
+        if let Ok(text) = std::fs::read_to_string(&info_path) {
+            let mut lines = text.lines();
+            if lines.next().and_then(|line| line.parse::<u32>().ok()) == Some(pid) {
+                let mut health = None;
+                let mut attack_func = None;
+                for line in lines {
+                    let Some((name, value)) = line.split_once(':') else {
+                        continue;
+                    };
+                    let value = u64::from_str_radix(value.trim_start_matches("0x"), 16).ok();
+                    match name {
+                        "health" => health = value,
+                        "attack_func" => attack_func = value,
+                        _ => {}
+                    }
+                }
+                if let (Some(health), Some(attack_func)) = (health, attack_func) {
+                    return (
+                        child,
+                        pid,
+                        DebugTargetInfo {
+                            health,
+                            attack_func,
+                        },
+                    );
+                }
+            }
         }
         if let Some(status) = child.try_wait().unwrap() {
             panic!("debug target exited before attach: {status}");
@@ -170,6 +289,62 @@ fn start_debug_target() -> (ManagedChild, u32) {
         thread::sleep(Duration::from_millis(50));
     }
     panic!("debug target did not publish its PID before timeout")
+}
+
+fn wait_for_software_breakpoint(
+    session: &ce::engine::Session,
+    address: u64,
+) -> ce::engine::debug::PendingDebugEvent {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        let Some(pending) = session
+            .next_debug_event(Duration::from_millis(500))
+            .unwrap()
+        else {
+            continue;
+        };
+        if matches!(
+            pending.event().kind,
+            DebugEventKind::SoftwareBreakpoint {
+                address: hit_address,
+                ..
+            } if hit_address == address
+        ) {
+            return pending;
+        }
+        pending.continue_recommended().unwrap();
+    }
+    panic!("software breakpoint at 0x{address:X} was not observed before timeout")
+}
+
+fn wait_for_byte(engine: &ce::engine::Engine, address: u64, expected: u8) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if ce::engine::memory::read_raw(engine, address as usize, 1)
+            .ok()
+            .is_some_and(|bytes| bytes == [expected])
+        {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("byte at 0x{address:X} did not become 0x{expected:02X}")
+}
+
+fn wait_for_i32(engine: &ce::engine::Engine, address: u64, expected: i32) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if ce::engine::memory::read_raw(engine, address as usize, 4)
+            .ok()
+            .filter(|bytes| bytes.len() == 4)
+            .map(|bytes| i32::from_ne_bytes(bytes.try_into().unwrap()))
+            == Some(expected)
+        {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("i32 at 0x{address:X} did not become {expected}")
 }
 
 fn send_command(child: &mut ManagedChild, command: &str) {
@@ -198,4 +373,10 @@ fn current_handle_count() -> u32 {
     }
     .unwrap();
     count
+}
+
+fn debug_test_guard() -> MutexGuard<'static, ()> {
+    DEBUG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

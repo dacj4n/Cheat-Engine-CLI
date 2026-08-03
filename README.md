@@ -62,7 +62,7 @@ Create the distributable ZIP and SHA-256 checksum:
 .\scripts\package-release.ps1
 ```
 
-The archive contains `ce.exe`, English and Chinese READMEs, the license, migration guide, and PowerShell completion script. Installation is only extraction to a user-owned directory and optionally adding that directory to `PATH`.
+The archive contains `ce.exe`, English and Chinese READMEs, the license, changelog, migration guide, and PowerShell completion script. Installation is only extraction to a user-owned directory and optionally adding that directory to `PATH`.
 
 Generate completion manually:
 
@@ -467,6 +467,7 @@ These are omitted product areas, not hidden or partially working commands.
 ## Documentation
 
 - [Chinese README](README_zh.md)
+- [Changelog](CHANGELOG.md)
 - [Migration guide](MIGRATION.md)
 - [Release checklist](RELEASE_CHECKLIST.md)
 - `docs/IMPLEMENTATION_STATUS.md`: current detailed implementation status

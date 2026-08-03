@@ -2,6 +2,16 @@
 
 This checklist separates already-proven local gates from remaining conservative 1.0 release requirements. Checked items have current evidence; unchecked items must not be described as completed.
 
+## v0.1 milestone closeout
+
+- [x] Cargo package version is `0.1.0`; release tag alias is `v0.1`
+- [x] Changelog records delivered features, validation, and known limitations
+- [x] Release workflow accepts `vMAJOR.MINOR` only when the Cargo patch version is zero
+- [x] Release package contains the changelog, migration guide, both READMEs, license, completion, and `ce.exe`
+- [x] Current local automated gate passes before tagging
+
+After this checklist is committed, create the annotated `v0.1` tag on that exact closeout commit. The tag itself is verified with `git show v0.1` and is not represented as a pre-checked repository file state.
+
 ## Current local automated gate
 
 - [x] `cargo fmt --all -- --check`

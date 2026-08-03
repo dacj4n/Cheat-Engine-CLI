@@ -62,7 +62,7 @@ target\release\ce.exe
 .\scripts\package-release.ps1
 ```
 
-压缩包包含 `ce.exe`、中英文 README、许可证、迁移指南和 PowerShell 补全脚本。安装只需要解压到用户自有目录，并按需把目录加入 `PATH`。
+压缩包包含 `ce.exe`、中英文 README、许可证、变更记录、迁移指南和 PowerShell 补全脚本。安装只需要解压到用户自有目录，并按需把目录加入 `PATH`。
 
 单独生成补全脚本：
 
@@ -467,6 +467,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 ## 文档索引
 
 - [English README](README.md)
+- [变更记录](CHANGELOG.md)
 - [迁移指南](MIGRATION.md)
 - [发布清单](RELEASE_CHECKLIST.md)
 - `docs/IMPLEMENTATION_STATUS.md`：当前详细实施状态

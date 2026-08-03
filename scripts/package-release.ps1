@@ -60,6 +60,7 @@ Copy-Item -LiteralPath (Join-Path $workspace "LICENSE") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $workspace "README.md") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $workspace "README_zh.md") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $workspace "MIGRATION.md") -Destination $stage
+Copy-Item -LiteralPath (Join-Path $workspace "CHANGELOG.md") -Destination $stage
 
 $completion = Join-Path $stage "ce-completion.ps1"
 & $binary completion powershell | Set-Content -LiteralPath $completion -Encoding UTF8

@@ -20,8 +20,12 @@ jobs:
         shell: pwsh
         run: |
           $cargoVersion = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ($env:GITHUB_REF_NAME -ne "v$cargoVersion") {
-            throw "Tag $env:GITHUB_REF_NAME does not match Cargo version $cargoVersion"
+          $validTags = @("v$cargoVersion")
+          if ($cargoVersion -match '^(\d+)\.(\d+)\.0$') {
+            $validTags += "v$($Matches[1]).$($Matches[2])"
+          }
+          if ($env:GITHUB_REF_NAME -notin $validTags) {
+            throw "Tag $env:GITHUB_REF_NAME does not match Cargo version $cargoVersion; expected one of: $($validTags -join ', ')"
           }
 
       - name: Check formatting

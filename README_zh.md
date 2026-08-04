@@ -259,9 +259,20 @@ ce --process 1234 trace accesses game.exe+0x4560 --size 4 --count 3 --timeout 10
 
 `trace execute` 会自动附加 debugger、消费启动事件、拥有并恢复 INT3 断点、捕获有限次数的命中，然后自动 detach。每次命中包含序号、相对耗时毫秒数、线程 ID 和指令地址。
 
-`trace writes` 回答“谁写入了这个地址”，`trace accesses` 同时捕获读和写。命令会在每个可用目标线程的空闲 DR0–DR3 槽安装硬件数据断点、同步新建线程、把命中归因到解码后的真实指令，并且只恢复自己占用的槽。`--size` 支持 1、2、4、8 字节；地址必须按大小自然对齐，8 字节仅支持 x64 目标。如果四个硬件断点槽都已占用，命令会给出明确错误。
+`trace writes` 回答“谁写入了这个地址”，`trace accesses` 同时捕获读和写。命令会在每个可用目标线程的空闲 DR0–DR3 槽安装硬件数据断点、同步新建线程、把命中归因到解码后的真实指令，并且只恢复自己占用的槽。每个成功解析的数据命中还包含匹配内存操作数的有效地址、访问宽度/类型、位移，以及相关 base/index 寄存器名称和值。`--size` 支持 1、2、4、8 字节；地址必须按大小自然对齐，8 字节仅支持 x64 目标。如果四个硬件断点槽都已占用，命令会给出明确错误。
 
 table 输出为紧凑摘要和命中表，JSON 只输出一个 command-result 对象。raw 的执行命中格式为 `地址<TAB>线程ID`，数据命中会增加第三列解码指令。超时属于正常有限结果：命令成功返回 `timed_out=true` 及部分命中。Ctrl+C 返回退出码 130，但仍会恢复 INT3/DR 状态并 detach。命中数上限为 10,000，超时上限为一小时。
+
+访问上下文可以完成经典 Tutorial Step 6 指针工作流，无需增加特殊底层命令：
+
+```powershell
+ce --process 1234 --output json trace accesses 0xDYNAMIC_VALUE --size 4
+ce --process 1234 scan exact 0xBASE_REGISTER_VALUE --type ptr --module game.exe
+ce --process 1234 scan results
+ce --process 1234 freeze start "[game.exe+0xPOINTER_SLOT]" 5000 --type i32 --ticks 100
+```
+
+base/index 值描述解码后的地址计算，它们只是候选信息，并不保证每个寄存器都是稳定指针。适合时应把指针值扫描限制到主模块、验证解引用结果，再把同一个表达式用于 read/write/watch/freeze 或地址表。Freeze 每个 tick 都重新解析表达式，因此 pointee 迁移后仍会跟随新地址。
 
 ## Dump、汇编和反汇编
 
@@ -474,14 +485,14 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 - 后台 agent 或常驻服务；
 - PDB、Mono 或 .NET runtime 集成。
 
-这些能力不再是永久排除的产品范围。v0.2 现已具备 debugger 生命周期、Windows 线程/context 所有权、debug event、可恢复的软件与硬件断点，以及有限 execute/write/access trace。后续增量依次加入指令级 NOP/恢复、代码注入、Auto Assembler、Pointer Scanner、结构分析及其他集成。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
+这些能力不再是永久排除的产品范围。v0.2 现已具备 debugger 生命周期、Windows 线程/context 所有权、debug event、可恢复的软件与硬件断点、有限 execute/write/access trace、指令安全 NOP/恢复，以及手工指针发现工作流。后续增量依次加入代码注入、Auto Assembler、自动 Pointer Scanner、结构分析及其他集成。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
 
 ## v0.2 开发顺序
 
-1. 对随附的官方 Cheat Engine Tutorial 执行 Step 5 人工门槛；等价的优化目标 trace/NOP/restore 自动门槛已经通过。
-2. 实现 Tutorial Step 6 所需的代码注入工作流，再加入真实 i686/WOW64 门槛。
-3. 加入 code cave 分配、注入回滚，以及后续 Tutorial 所需的安全 Auto Assembler 子集。
-4. 在结构/runtime 集成前完成 Pointer Scanner 和 pointer map 持久化。
+1. 对随附的官方 Cheat Engine Tutorial 执行 Step 5、6 人工门槛；等价的优化目标 trace/NOP 和访问上下文/指针迁移自动门槛已经通过。
+2. 实现 Tutorial Step 7 所需的 code cave 注入工作流，再加入真实 i686/WOW64 门槛。
+3. 加入注入回滚，以及后续 Tutorial 所需的安全 Auto Assembler 子集。
+4. 在结构/runtime 集成前完成自动 Pointer Scanner 和 pointer map 持久化。
 
 ## 文档索引
 

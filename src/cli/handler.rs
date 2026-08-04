@@ -662,8 +662,17 @@ fn render_data_trace(
                 crate::output::print_results(
                     output,
                     &result.hits,
-                    &["Seq", "Elapsed (ms)", "Thread", "Instruction", "Code"],
+                    &[
+                        "Seq",
+                        "Elapsed (ms)",
+                        "Thread",
+                        "Instruction",
+                        "Code",
+                        "Memory",
+                        "Registers",
+                    ],
                     |hit| {
+                        let memory = hit.memory.as_ref();
                         vec![
                             hit.sequence.to_string(),
                             hit.elapsed_ms.to_string(),
@@ -674,12 +683,42 @@ fn render_data_trace(
                             hit.instruction
                                 .clone()
                                 .unwrap_or_else(|| "<unresolved>".to_string()),
+                            memory
+                                .map(|memory| {
+                                    format!(
+                                        "{} {} ({} byte)",
+                                        memory.access, memory.effective_address, memory.size
+                                    )
+                                })
+                                .unwrap_or_else(|| "-".to_string()),
+                            memory
+                                .map(format_trace_memory_registers)
+                                .unwrap_or_else(|| "-".to_string()),
                         ]
                     },
                 );
             }
             Ok(())
         }
+    }
+}
+
+fn format_trace_memory_registers(memory: &crate::engine::trace::DataTraceMemory) -> String {
+    let mut registers = Vec::new();
+    if let (Some(register), Some(value)) = (&memory.base_register, &memory.base_value) {
+        registers.push(format!("{register}={value}"));
+    }
+    if let (Some(register), Some(value)) = (&memory.index_register, &memory.index_value) {
+        registers.push(if memory.scale == 1 {
+            format!("{register}={value}")
+        } else {
+            format!("{register}={value}*{}", memory.scale)
+        });
+    }
+    if registers.is_empty() {
+        "-".to_string()
+    } else {
+        registers.join(" ")
     }
 }
 

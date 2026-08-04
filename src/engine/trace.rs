@@ -64,6 +64,20 @@ pub struct DataTraceHit {
     pub instruction_address: Option<String>,
     pub next_instruction_address: String,
     pub instruction: Option<String>,
+    pub memory: Option<DataTraceMemory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DataTraceMemory {
+    pub effective_address: String,
+    pub size: u32,
+    pub access: String,
+    pub base_register: Option<String>,
+    pub base_value: Option<String>,
+    pub index_register: Option<String>,
+    pub index_value: Option<String>,
+    pub scale: u32,
+    pub displacement: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -276,7 +290,10 @@ fn data_attached(
                                 "0x{:X}",
                                 context.instruction_pointer
                             ),
-                            instruction: resolved.map(|instruction| instruction.text),
+                            instruction: resolved
+                                .as_ref()
+                                .map(|instruction| instruction.text.clone()),
+                            memory: resolved.map(|instruction| instruction.memory),
                         });
                         hit_disposition = Some(hit.disposition);
                     }
@@ -507,6 +524,7 @@ impl HardwareWatchpointSet {
 struct ResolvedInstruction {
     address: u64,
     text: String,
+    memory: DataTraceMemory,
 }
 
 fn resolve_accessing_instruction(
@@ -546,35 +564,69 @@ fn resolve_accessing_instruction(
         }
         let mut factory = InstructionInfoFactory::new();
         let info = factory.info(&instruction);
-        let matched = info.used_memory().iter().any(|memory| {
+        let matched = info.used_memory().iter().find_map(|memory| {
             if !access_matches(memory.access(), access) {
-                return false;
+                return None;
             }
-            let Some(address) = memory.virtual_address(0, |register, _, _| {
+            let address = memory.virtual_address(0, |register, _, _| {
                 register_value(context, next_ip, register)
-            }) else {
-                return false;
-            };
+            })?;
             let memory_size = memory.memory_size().size().max(1) as u64;
-            ranges_intersect(
+            if !ranges_intersect(
                 address,
                 memory_size,
                 watched_address,
                 u64::from(watched_size),
-            )
+            ) {
+                return None;
+            }
+            Some(DataTraceMemory {
+                effective_address: format!("0x{address:X}"),
+                size: memory.memory_size().size().max(1) as u32,
+                access: op_access_name(memory.access()).to_string(),
+                base_register: register_name(memory.base()),
+                base_value: register_value(context, next_ip, memory.base())
+                    .filter(|_| memory.base() != iced_x86::Register::None)
+                    .map(|value| format!("0x{value:X}")),
+                index_register: register_name(memory.index()),
+                index_value: register_value(context, next_ip, memory.index())
+                    .filter(|_| memory.index() != iced_x86::Register::None)
+                    .map(|value| format!("0x{value:X}")),
+                scale: memory.scale(),
+                displacement: format!("0x{:X}", memory.displacement()),
+            })
         });
-        if !matched {
+        let Some(memory) = matched else {
             continue;
-        }
+        };
         let mut formatter = IntelFormatter::new();
         let mut text = String::new();
         formatter.format(&instruction, &mut text);
         best = Some(ResolvedInstruction {
             address: start,
             text,
+            memory,
         });
     }
     best
+}
+
+fn register_name(register: iced_x86::Register) -> Option<String> {
+    (register != iced_x86::Register::None).then(|| format!("{register:?}").to_ascii_lowercase())
+}
+
+fn op_access_name(access: iced_x86::OpAccess) -> &'static str {
+    use iced_x86::OpAccess;
+    match access {
+        OpAccess::None => "none",
+        OpAccess::Read => "read",
+        OpAccess::CondRead => "conditional_read",
+        OpAccess::Write => "write",
+        OpAccess::CondWrite => "conditional_write",
+        OpAccess::ReadWrite => "read_write",
+        OpAccess::ReadCondWrite => "read_conditional_write",
+        OpAccess::NoMemAccess => "no_memory_access",
+    }
 }
 
 fn access_matches(access: iced_x86::OpAccess, requested: DataTraceAccess) -> bool {

@@ -259,9 +259,20 @@ ce --process 1234 trace accesses game.exe+0x4560 --size 4 --count 3 --timeout 10
 
 `trace execute` automatically attaches the debugger, consumes startup events, owns and restores its INT3 breakpoint, captures the requested finite number of hits, and detaches. Each hit contains its sequence, elapsed milliseconds, thread ID, and instruction address.
 
-`trace writes` answers “what writes this address”; `trace accesses` captures reads and writes. They install a hardware data breakpoint in an available DR0-DR3 slot of every usable target thread, synchronize newly created threads, attribute each hit to the decoded instruction and restore only the slots they own. `--size` accepts 1, 2, 4, or 8 bytes; the address must be naturally aligned, and 8-byte watchpoints require an x64 target. Hardware limits mean a trace can fail clearly when every debug-register slot is already occupied.
+`trace writes` answers “what writes this address”; `trace accesses` captures reads and writes. They install a hardware data breakpoint in an available DR0-DR3 slot of every usable target thread, synchronize newly created threads, attribute each hit to the decoded instruction and restore only the slots they own. Each resolved data hit includes the matching memory operand's effective address, access width/type, displacement, and the relevant base/index register names and values. `--size` accepts 1, 2, 4, or 8 bytes; the address must be naturally aligned, and 8-byte watchpoints require an x64 target. Hardware limits mean a trace can fail clearly when every debug-register slot is already occupied.
 
 Table output is a compact summary and hit table. JSON is one command-result object. Raw execution hits are `address<TAB>thread-id`; raw data hits add the decoded instruction as a third field. Timeout is a normal finite result: the command succeeds with `timed_out=true` and any partial hits. Ctrl+C returns exit code 130, but still restores INT3/DR state and detaches. Counts are limited to 10,000 and timeout to one hour.
+
+The access context supports the classic Tutorial Step 6 pointer workflow without adding a special low-level command:
+
+```powershell
+ce --process 1234 --output json trace accesses 0xDYNAMIC_VALUE --size 4
+ce --process 1234 scan exact 0xBASE_REGISTER_VALUE --type ptr --module game.exe
+ce --process 1234 scan results
+ce --process 1234 freeze start "[game.exe+0xPOINTER_SLOT]" 5000 --type i32 --ticks 100
+```
+
+The base/index values describe the decoded address calculation; they are candidates, not a promise that every register is a stable pointer. Restrict the pointer-value scan to the main module when appropriate, verify the resulting dereference, and then use the same expression with read/write/watch/freeze or an address table. Freeze resolves the expression again on every tick, so it follows a relocated pointee.
 
 ## Dumps, assembly, and disassembly
 
@@ -474,14 +485,14 @@ The following capabilities are not available in the current public CLI yet:
 - background agent or persistent service;
 - PDB/Mono/.NET runtime integration.
 
-These are no longer permanent product exclusions. v0.2 now has the debugger lifecycle, Windows thread/context ownership, debug events, recoverable software and hardware breakpoints, and finite execute/write/access trace. Later increments add instruction-aware NOP/restore, code injection, Auto Assembler, pointer scanning, structure analysis, and the remaining integrations. No command will be exposed as working before its cleanup, rollback, and E2E requirements pass.
+These are no longer permanent product exclusions. v0.2 now has the debugger lifecycle, Windows thread/context ownership, debug events, recoverable software and hardware breakpoints, finite execute/write/access trace, instruction-safe NOP/restore, and a manual pointer-discovery workflow. Later increments add code injection, Auto Assembler, automatic pointer scanning, structure analysis, and the remaining integrations. No command will be exposed as working before its cleanup, rollback, and E2E requirements pass.
 
 ## v0.2 development order
 
-1. Run the packaged official Cheat Engine Tutorial Step 5 manual gate; the equivalent optimized automated trace/NOP/restore gate now passes.
-2. Implement the code-injection workflow required for Tutorial Step 6, then add the real i686/WOW64 gate.
-3. Add code-cave allocation, injection rollback, and the safe Auto Assembler subset needed by later Tutorial steps.
-4. Add pointer scanning and pointer-map persistence before structure/runtime integrations.
+1. Run the packaged official Cheat Engine Tutorial Steps 5 and 6 manually; equivalent optimized automated trace/NOP and access-context/pointer-relocation gates now pass.
+2. Implement the code-cave injection workflow required for Tutorial Step 7, then add the real i686/WOW64 gate.
+3. Add injection rollback and the safe Auto Assembler subset needed by later Tutorial steps.
+4. Add automatic pointer scanning and pointer-map persistence before structure/runtime integrations.
 
 ## Documentation
 

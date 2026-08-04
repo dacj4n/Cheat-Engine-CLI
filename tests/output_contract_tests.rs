@@ -82,6 +82,40 @@ fn start_trace_target() -> (ManagedChild, u32, String, String) {
     panic!("ce-scene20.exe did not publish its trace address");
 }
 
+fn start_pointer_target() -> (ManagedChild, u32, String, String) {
+    configure_test_state();
+    let info_path = unique_output_path("output_contract_pointer", "txt");
+    let mut command = Command::new(test_target_exe("ce-scene21"));
+    command
+        .arg(&info_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = ManagedChild::spawn_with_cleanup(&mut command, [info_path.clone()])
+        .expect("failed to start ce-scene21.exe");
+    let pid = child.id();
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(100));
+        if let Ok(content) = std::fs::read_to_string(&info_path) {
+            let fields: std::collections::HashMap<_, _> = content
+                .lines()
+                .skip(1)
+                .filter_map(|line| line.split_once(':'))
+                .map(|(name, value)| (name, value.to_owned()))
+                .collect();
+            if let (Some(slot), Some(value)) =
+                (fields.get("pointer_slot"), fields.get("initial_value"))
+            {
+                return (child, pid, slot.clone(), value.clone());
+            }
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("ce-scene21.exe exited before publishing pointers: {status}");
+        }
+    }
+    panic!("ce-scene21.exe did not publish pointer state");
+}
+
 fn send_trace_command(target: &mut ManagedChild, command: &str) {
     let stdin = target.stdin.as_mut().expect("trace target stdin is piped");
     writeln!(stdin, "{command}").unwrap();
@@ -385,6 +419,9 @@ fn data_trace_writes_and_accesses_resolve_real_instructions() {
             assert!(hit["instruction_address"].as_str().is_some());
             assert!(hit["instruction"].as_str().is_some());
             assert_eq!(hit["accessed_address"], health);
+            assert_eq!(hit["memory"]["effective_address"], health);
+            assert!(hit["memory"]["base_register"].as_str().is_some());
+            assert!(hit["memory"]["base_value"].as_str().is_some());
         }
         assert!(
             target.try_wait().unwrap().is_none(),
@@ -395,6 +432,132 @@ fn data_trace_writes_and_accesses_resolve_real_instructions() {
     let stdin = target.stdin.as_mut().expect("trace target stdin is piped");
     writeln!(stdin, "q").unwrap();
     stdin.flush().unwrap();
+}
+
+#[test]
+fn tutorial_step6_access_context_pointer_scan_and_relocation_freeze_workflow() {
+    let (mut target, pid, pointer_slot, initial_value) = start_pointer_target();
+    let trace = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "trace",
+            "accesses",
+            &initial_value,
+            "--size",
+            "4",
+            "--count",
+            "1",
+            "--timeout",
+            "10000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(300));
+    send_trace_command(&mut target, "c");
+    let output = trace.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "pointer access trace failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let trace: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let memory = &trace["data"]["hits"][0]["memory"];
+    assert_eq!(memory["effective_address"], initial_value);
+    let pointer_value = memory["base_value"]
+        .as_str()
+        .expect("pointer access must expose its base register value");
+    assert_eq!(pointer_value, initial_value);
+
+    let scan = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "scan",
+            "exact",
+            pointer_value,
+            "--type",
+            "ptr",
+            "--module",
+            "ce-scene21.exe",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        scan.status.success(),
+        "pointer scan failed: {}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert!(summary["data"]["matches"].as_u64().unwrap() >= 1);
+    let results = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "scan",
+            "results",
+            "--limit",
+            "100",
+        ])
+        .output()
+        .unwrap();
+    assert!(results.status.success());
+    let results: serde_json::Value = serde_json::from_slice(&results.stdout).unwrap();
+    assert!(results["data"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|result| result["address"] == pointer_slot));
+
+    let expression = format!("[{pointer_slot}]");
+    let freeze = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "freeze",
+            "start",
+            &expression,
+            "5000",
+            "--type",
+            "i32",
+            "--interval",
+            "10",
+            "--ticks",
+            "100",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(150));
+    send_trace_command(&mut target, "r");
+    let freeze = freeze.wait_with_output().unwrap();
+    assert!(
+        freeze.status.success(),
+        "pointer freeze failed: {}",
+        String::from_utf8_lossy(&freeze.stderr)
+    );
+    let freeze: serde_json::Value = serde_json::from_slice(&freeze.stdout).unwrap();
+    assert_eq!(freeze["data"][0]["state"], "completed");
+
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(pid).unwrap();
+    let resolved: ce::engine::address::AddressExpression = expression.parse().unwrap();
+    let relocated = resolved.resolve(&engine).unwrap();
+    assert_ne!(format!("0x{relocated:X}"), initial_value);
+    assert_eq!(read_target_i32(&engine, relocated), 5000);
+    engine.detach().unwrap();
+    send_trace_command(&mut target, "q");
 }
 
 #[test]

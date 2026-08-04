@@ -1148,6 +1148,17 @@ fn load_all_records() -> Result<Vec<PatchRecord>> {
     Ok(records)
 }
 
+/// Load and validate patch journals without acquiring the mutating repository
+/// lock or attempting interrupted-transaction recovery.
+pub(crate) fn load_records_read_only() -> Result<Vec<PatchRecord>> {
+    let records = load_all_records()?;
+    for record in &records {
+        validate_record(record)
+            .with_context(|| format!("Invalid patch journal for {}", record.id))?;
+    }
+    Ok(records)
+}
+
 fn validate_record(record: &PatchRecord) -> Result<()> {
     if record.schema_version != PATCH_SCHEMA_VERSION {
         bail!(
@@ -1155,6 +1166,7 @@ fn validate_record(record: &PatchRecord) -> Result<()> {
             record.schema_version
         );
     }
+    let _ = record_path(&record.id)?;
     let original = parse_hex(&record.original_bytes)?;
     let patched = parse_hex(&record.patched_bytes)?;
     if original.is_empty() || original.len() != patched.len() {

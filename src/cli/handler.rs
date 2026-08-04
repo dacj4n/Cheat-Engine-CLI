@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::str::FromStr;
 
 use crate::cli::app::{
-    Cli, Cmd, FreezeCmd, PatchCmd, ScanCmd, ScriptCmd, TableCmd, TableSymbolCmd, TraceCmd,
+    Cli, Cmd, FreezeCmd, PatchCmd, ScanCmd, ScriptCmd, StateCmd, TableCmd, TableSymbolCmd, TraceCmd,
 };
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
@@ -94,6 +94,7 @@ fn command_name(command: &Cmd) -> &'static str {
         Cmd::Freeze(_) => "freeze",
         Cmd::Patch(_) => "patch",
         Cmd::Script(_) => "script",
+        Cmd::State(_) => "state",
         Cmd::Watch { .. } => "watch",
         Cmd::Trace(_) => "trace",
         Cmd::Dump { .. } => "memory.dump",
@@ -259,6 +260,7 @@ fn handle_cmd(
         Cmd::Freeze(freeze) => handle_freeze(engine, freeze, output, mode)?,
         Cmd::Patch(patch) => handle_patch(engine, patch, output)?,
         Cmd::Script(script) => handle_script(engine, script, output)?,
+        Cmd::State(state) => handle_state(engine, state, output)?,
         Cmd::Watch {
             addresses,
             value_type,
@@ -374,6 +376,52 @@ fn handle_script(
         ScriptCmd::List => {
             let instances = crate::engine::auto_assembler::list_instances(engine)?;
             render_script_instances(output, "script.list", &instances)
+        }
+    }
+}
+
+fn handle_state(
+    engine: &crate::engine::Engine,
+    command: StateCmd,
+    output: OutputFormat,
+) -> Result<()> {
+    match command {
+        StateCmd::List => {
+            let inventory = crate::engine::state_inventory::list(engine)?;
+            if output == OutputFormat::Json {
+                return crate::output::print_command_result("state.list", &inventory);
+            }
+            crate::output::print_results(
+                output,
+                &inventory.entries,
+                &[
+                    "Domain",
+                    "ID",
+                    "Kind",
+                    "State",
+                    "Ownership",
+                    "Target",
+                    "Status",
+                    "Updated",
+                    "Recoverable",
+                    "Error",
+                ],
+                |entry| {
+                    vec![
+                        entry.domain.as_str().into(),
+                        entry.id.clone(),
+                        entry.kind.clone(),
+                        entry.state.clone(),
+                        entry.ownership.as_str().into(),
+                        entry.target.pid.to_string(),
+                        entry.target_status.as_str().into(),
+                        entry.updated_at_unix_ms.to_string(),
+                        entry.recoverable.to_string(),
+                        entry.last_error.clone().unwrap_or_else(|| "-".into()),
+                    ]
+                },
+            );
+            Ok(())
         }
     }
 }

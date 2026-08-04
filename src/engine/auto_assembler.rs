@@ -1300,6 +1300,17 @@ fn load_all_instances() -> Result<Vec<ScriptInstance>> {
     Ok(instances)
 }
 
+/// Load and validate script journals without acquiring the mutating
+/// repository lock or attempting prepared-instance recovery.
+pub(crate) fn load_instances_read_only() -> Result<Vec<ScriptInstance>> {
+    let instances = load_all_instances()?;
+    for instance in &instances {
+        validate_instance(instance)
+            .with_context(|| format!("Invalid script instance journal for {}", instance.id))?;
+    }
+    Ok(instances)
+}
+
 fn validate_instance(instance: &ScriptInstance) -> Result<()> {
     if instance.schema_version != INSTANCE_SCHEMA_VERSION {
         bail!(

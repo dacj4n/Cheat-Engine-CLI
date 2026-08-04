@@ -2,7 +2,7 @@
 
 `ce` 是一个面向 Windows 的命令行内存扫描与修改工具，参考 Cheat Engine 最核心的用户态工作流设计。项目目标是让本地、经过授权的进程内存检查和自动化具备少量、稳定、可预测的命令与输出，而不是在终端里机械复制 Cheat Engine 的全部 GUI 功能。
 
-当前发布包版本为 `0.2.0`，由 `v0.2` 标签关闭。v0.2 保留稳定的 v0.1 命令，并已在真实进程和故障恢复验证后提供有限的指令执行、内存写入和内存访问追踪。
+当前发布包版本为 `0.2.0`，由 `v0.2` 标签关闭。当前开发包版本为 `0.3.0`，首个公开增量是只读持久状态 inventory；v0.2 仍是已发布基线。
 
 ## 项目定位
 
@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 213 项 Rust 测试通过，0 failed、0 ignored。
+- 217 项 Rust 测试通过，0 failed、0 ignored。
 - 按上游逻辑改造的 headless Tutorial Unit6–Unit9 回归通过 4/4 个公开 CLI 门槛，包括四级指针整体迁移。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 22/22 通过。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
@@ -449,7 +449,12 @@ JSON 成功 envelope：
 
 状态目录保存 scan generation、active pointer、checksum、patch journal 和 REPL history。自动化和隔离测试应使用专用 `--state-dir`。不要手工编辑 manifest 或 journal。
 
-当前实现会清理遗留的临时 generation，并支持 `scan reset`，但还没有面向用户的完整状态 inventory/prune 命令来清除旧目标身份数据。
+`ce state list` 无需目标进程即可校验并汇总 patch 与 script journal。它以保守规则报告 `active`、`released` 或 `uncertain` 所有权；只有存在完全匹配的 active target identity 时才标记 `current`，存在不匹配目标时标记 `stale`，否则标记 `detached`。查看过程不会恢复 prepared 记录、删除临时文件、创建状态根目录或重写 journal；任何损坏 journal 都会使 inventory 明确失败，而不是被静默跳过。prune 与显式 recover 仍属于后续 v0.3 工作。
+
+```powershell
+ce --state-dir .\state state list
+ce --output json --state-dir .\state state list
+```
 
 ## 命令速查
 
@@ -470,6 +475,8 @@ JSON 成功 envelope：
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
 | `patch write`、`patch nop`、`patch jump`、`patch inject` | 应用或恢复经过验证的事务式补丁与 code cave |
 | `patch list`、`patch restore` | 查看和恢复 patch journal |
+| `script check`、`script enable`、`script disable`、`script list` | 校验并执行受支持的安全 Auto Assembler 子集 |
+| `state list` | 只读汇总已校验的 patch 与 script journal |
 | `table` | 管理内部地址表和安全 CT 导入导出 |
 | `completion` | 生成 PowerShell 补全 |
 | `repl` | 启动交互会话 |
@@ -507,7 +514,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 .\scripts\run-repl-soak.ps1
 ```
 
-## 当前限制与 v0.2 方向
+## 当前限制与 v0.3 方向
 
 当前公开 CLI 尚未提供：
 
@@ -521,9 +528,9 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 - 后台 agent 或常驻服务；
 - PDB、Mono 或 .NET runtime 集成。
 
-这些能力不再是永久排除的产品范围。v0.2 现已具备 debugger 生命周期、Windows 线程/context 所有权、debug event、可恢复的软件与硬件断点、有限 execute/write/access trace、指令安全 NOP/恢复、手工指针发现工作流，以及可恢复的原始字节代码注入。后续增量依次加入安全 Auto Assembler 层、自动 Pointer Scanner、结构分析及其他集成。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
+这些能力不再是永久排除的产品范围。v0.2 基线已具备 debugger 生命周期、Windows 线程/context 所有权、debug event、可恢复断点与 patch、有限 trace、手工指针发现和有界安全 Auto Assembler 子集。v0.3 从无副作用的状态可见性开始，后续加入显式恢复、自动 Pointer Scanner、结构分析、Shared Code 条件注入及剩余用户态闭环。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
 
-## v0.2 完成状态与后续方向
+## v0.2 完成状态与 v0.3 开发
 
 1. 已完成：按上游逻辑改造的 headless Tutorial Unit6–Unit9 通过 code finder、指针迁移、代码注入和四级指针迁移公开 CLI 回归。
 2. 已完成：加入真实 i686/WOW64 context、trace、注入与恢复门槛。

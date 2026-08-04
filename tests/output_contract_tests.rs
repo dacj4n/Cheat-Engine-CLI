@@ -2128,3 +2128,172 @@ fn json_errors_use_stderr_envelope_and_stable_exit_codes() {
     assert_eq!(missing_process.status.code(), Some(5));
     assert!(missing_process.stdout.is_empty());
 }
+
+#[test]
+fn state_list_is_targetless_read_only_and_has_stable_formats() {
+    let state_root = unique_output_path("state_inventory", "dir");
+    let patches = state_root.join("patches");
+    let scripts = state_root.join("scripts");
+    std::fs::create_dir_all(&patches).unwrap();
+    std::fs::create_dir_all(&scripts).unwrap();
+
+    let target = serde_json::json!({
+        "pid": 4242,
+        "creation_time": 123456,
+        "normalized_image_path": "c:\\fixtures\\target.exe",
+        "is_64bit": true,
+        "pointer_width": 8
+    });
+    let patch_path = patches.join("patch-fixture.json");
+    let script_path = scripts.join("script-fixture.json");
+    let patch_temporary = patches.join(".orphan-patch.tmp");
+    let script_temporary = scripts.join(".orphan-script.tmp");
+    std::fs::write(&patch_temporary, b"patch temporary sentinel").unwrap();
+    std::fs::write(&script_temporary, b"script temporary sentinel").unwrap();
+    std::fs::write(
+        &patch_path,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "id": "patch-fixture",
+            "target": target,
+            "address_expression": "0x1000",
+            "resolved_address": "0x1000",
+            "original_bytes": "90",
+            "patched_bytes": "CC",
+            "protections": [],
+            "created_at_unix_ms": 10,
+            "updated_at_unix_ms": 30,
+            "state": "prepared",
+            "last_error": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &script_path,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "id": "script-fixture",
+            "source": "fixture.cea",
+            "kind": "single_write",
+            "target": {
+                "pid": 4242,
+                "creation_time": 123456,
+                "normalized_image_path": "c:\\fixtures\\target.exe",
+                "is_64bit": true,
+                "pointer_width": 8
+            },
+            "address_expression": "0x1000",
+            "resolved_address": "0x1000",
+            "expected_bytes": [144],
+            "replacement_bytes": [204],
+            "patch_id": "patch-fixture",
+            "state": "enabled",
+            "created_at_unix_ms": 20,
+            "updated_at_unix_ms": 40,
+            "last_error": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let patch_before = std::fs::read(&patch_path).unwrap();
+    let script_before = std::fs::read(&script_path).unwrap();
+    let entries_before = std::fs::read_dir(&state_root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["state", "list"])
+        .output()
+        .expect("failed to list state inventory");
+    assert!(
+        output.status.success(),
+        "state list failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["command"], "state.list");
+    assert_eq!(json["data"]["schema_version"], 1);
+    assert_eq!(json["data"]["total"], 2);
+    assert_eq!(json["data"]["active"], 1);
+    assert_eq!(json["data"]["uncertain"], 1);
+    assert_eq!(json["data"]["detached"], 2);
+    assert_eq!(json["data"]["entries"][0]["domain"], "patch");
+    assert_eq!(json["data"]["entries"][0]["ownership"], "uncertain");
+    assert_eq!(json["data"]["entries"][1]["domain"], "script");
+    assert_eq!(json["data"]["entries"][1]["ownership"], "active");
+    assert_eq!(std::fs::read(&patch_path).unwrap(), patch_before);
+    assert_eq!(std::fs::read(&script_path).unwrap(), script_before);
+    assert_eq!(
+        std::fs::read(&patch_temporary).unwrap(),
+        b"patch temporary sentinel"
+    );
+    assert_eq!(
+        std::fs::read(&script_temporary).unwrap(),
+        b"script temporary sentinel"
+    );
+    assert_eq!(
+        std::fs::read_dir(&state_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>(),
+        entries_before
+    );
+
+    let empty_root = unique_output_path("empty_state_inventory", "dir");
+    for format in ["table", "raw", "json"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+            .args(["--output", format, "--state-dir"])
+            .arg(&empty_root)
+            .args(["state", "list"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        match format {
+            "table" => assert!(String::from_utf8_lossy(&output.stdout).contains("(no results)")),
+            "raw" => assert!(output.stdout.is_empty()),
+            "json" => {
+                let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(json["data"]["total"], 0);
+                assert_eq!(json["data"]["entries"], serde_json::json!([]));
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert!(
+        !empty_root.exists(),
+        "read-only listing created the state root"
+    );
+
+    std::fs::remove_dir_all(&state_root).unwrap();
+}
+
+#[test]
+fn state_list_rejects_corrupt_journals() {
+    let state_root = unique_output_path("corrupt_state_inventory", "dir");
+    let patches = state_root.join("patches");
+    std::fs::create_dir_all(&patches).unwrap();
+    let journal = patches.join("broken.json");
+    std::fs::write(&journal, b"{not-json").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["state", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["command"], "state");
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Invalid patch journal"));
+    assert_eq!(std::fs::read(&journal).unwrap(), b"{not-json");
+
+    std::fs::remove_dir_all(&state_root).unwrap();
+}

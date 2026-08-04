@@ -2,6 +2,21 @@
 
 This checklist separates already-proven local gates from remaining conservative 1.0 release requirements. Checked items have current evidence; unchecked items must not be described as completed.
 
+## v0.3 development gate
+
+- [x] Package version advanced to `0.3.0` while preserving the closed `v0.2` release evidence
+- [x] `state list` validates and aggregates patch/script journals without requiring a target
+- [x] State inventory uses conservative ownership and exact target-identity status semantics
+- [x] State inventory is read-only: no recovery, cleanup, root creation, or journal rewrite
+- [x] Empty table/JSON/raw output and corrupt-journal failure contracts are covered
+- [ ] Add explicit recovery planning and application without implicit list-time mutation
+- [ ] Add safe state pruning with target-identity and ownership gates
+- [ ] Add persistent trace-hit sessions and filters
+- [ ] Add automatic pointer-map generation, traversal, and rescan
+- [ ] Add structure definition, snapshots, and comparison
+- [ ] Add multi-instruction AA and Shared Code conditional injection
+- [ ] Close Tutorial Step 8 and Step 9 x64/WOW64 gates
+
 ## v0.2 development gate
 
 - [x] Package version advanced to `0.2.0` without changing the stable v0.1 CLI contract

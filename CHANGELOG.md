@@ -4,6 +4,20 @@ All notable changes to Cheat Engine CLI are documented here.
 
 The project uses semantic package versions. The `v0.1` Git tag is the release tag for package version `0.1.0`.
 
+## [Unreleased] - 0.3.0 development
+
+### Added
+
+- Read-only `state list` inventory schema for validated patch and Auto Assembler journals, including conservative ownership, exact target-identity status, recovery availability, stable ordering, and table/JSON/raw output.
+
+### Changed
+
+- Package version advanced to `0.3.0` for development of the user-mode investigation workflow; the released `v0.2` tag remains unchanged.
+
+### Validation
+
+- 217 Rust tests pass with 0 failed and 0 ignored, including targetless empty-state output, mixed journal aggregation, corrupt-journal failure, and no-mutation sentinels.
+
 ## [0.2.0] - 2026-08-04
 
 ### Added

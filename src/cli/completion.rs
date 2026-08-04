@@ -123,6 +123,7 @@ mod tests {
         assert!(script.contains("'trace execute'"));
         assert!(script.contains("'script check'"));
         assert!(script.contains("'script enable'"));
+        assert!(script.contains("'state list'"));
         assert!(script.contains("'--process'"));
         assert!(script.contains("'--limit'"));
     }

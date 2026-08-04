@@ -91,6 +91,10 @@ pub enum Cmd {
     #[command(subcommand)]
     Script(ScriptCmd),
 
+    /// Inspect CLI-owned persistent state without modifying it
+    #[command(subcommand)]
+    State(StateCmd),
+
     /// Print repeated typed snapshots for one or more addresses
     Watch {
         #[arg(required = true)]
@@ -283,6 +287,12 @@ pub enum ScriptCmd {
     /// Disable one script instance and restore its patch journal
     Disable { id: String },
     /// List persistent script instances
+    List,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum StateCmd {
+    /// List validated patch and script journals without recovery or cleanup
     List,
 }
 

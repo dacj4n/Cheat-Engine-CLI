@@ -230,13 +230,18 @@ ce --process 1234 pointer map create
 ce --process 1234 pointer map create --alignment 4
 ce pointer map list
 ce pointer map show PMAP_ID
+ce pointer scan PMAP_ID 0x7FF600001234 --depth 5 --max-offset 0x1000
+ce pointer results PSCAN_ID --offset 0 --limit 100
+ce pointer status PSCAN_ID
 ```
 
 `pointer map create` enumerates the target's readable regions once, decodes 4-byte pointers for x86/WOW64 or 8-byte pointers for x64, and retains values that point into a readable target region. Candidate locations use the target pointer width as their default alignment; an explicit power-of-two alignment from 1 through 4096 is allowed.
 
 Records are externally sorted by `(pointer value, storage location)` in bounded in-memory runs, merged with a bounded file fan-in, checksummed, and published by one final directory rename. Read errors, partial reads, disk errors, or Ctrl+C remove the temporary build and never publish a partial map. `list` checks manifests and data lengths without hashing potentially large files; `show` performs the full sorted-order, entry-count, and checksum verification. Published maps are released entries in `state list` and retention-aware `state prune` quarantines whole map directories under `pruned/pointer-maps`.
 
-This increment provides the map writer and durable index contract only. Multi-level traversal, result paging, comparison, and rescan are the next Pointer Scanner batches; `pointer map create` is not yet a claim that Tutorial Step 8 is complete.
+`pointer scan` traverses a fully verified map backwards from a numeric target address. It supports depths 1–8, bounded positive or opt-in negative offsets, an additional location-alignment filter, exact case-insensitive module allow/deny filters, and explicit node/result budgets. Roots must be storage locations owned by a captured module. Paths are ranked deterministically by depth, total absolute offset cost, module, root offset, and offsets, then atomically published under `pointer-scans`. Exceeding a budget or pressing Ctrl+C publishes nothing.
+
+`pointer results` verifies the complete result set before returning a bounded stable page; `pointer status` performs the same full checksum and ordering verification without returning paths. Result sets are released entries in `state list`, and `state prune` quarantines whole result directories under `pruned/pointer-scans`. The real x64 Tutorial Step 8 target now proves discovery of its four-level module-root chain. Cross-lifetime rescan, multi-map comparison, stability scoring, and the WOW64 relocation gate remain later batches, so Tutorial Step 8 is not yet closed as a whole.
 
 ## Watch and freeze
 
@@ -476,13 +481,13 @@ State root precedence:
 3. `%LOCALAPPDATA%\ce-cli`;
 4. `.ce-cli` if `LOCALAPPDATA` is unavailable.
 
-The state root contains scan generations, active pointers, checksums, patch/script journals, immutable trace sessions, pointer maps, quarantined state, and REPL history. Use a dedicated `--state-dir` for automation and isolated tests. Do not edit manifests or journals manually.
+The state root contains scan generations, active pointers, checksums, patch/script journals, immutable trace sessions, pointer maps, pointer traversal results, quarantined state, and REPL history. Use a dedicated `--state-dir` for automation and isolated tests. Do not edit manifests or journals manually.
 
 `ce state list` validates and combines patch and script journals without requiring a target process. It reports conservative `active`, `released`, or `uncertain` ownership and marks an identity `current` or `stale` only when an exact active target identity is available; otherwise it reports `detached`. Listing never performs prepared-record recovery, removes temporary files, creates the state root, or rewrites journals. Corrupt journals fail the entire inventory instead of being silently skipped.
 
 `recover list` and `recover show DOMAIN ID` are also read-only. `recover apply DOMAIN ID` requires the exact live target identity and never forces conflicting bytes. Interrupted patches restore through their transaction journal. Interrupted scripts restore a linked patch, conservatively infer one unique unclaimed patch from the script commit gap, or confirm that original bytes remain. Ambiguous ownership is reported as `manual_review` and automatic application is refused. `patch list` and `script list` no longer perform implicit recovery.
 
-`state prune` is preview-only by default and uses a 30-day retention period. Only released patch/script journals, immutable trace sessions, and complete pointer maps older than the cutoff qualify. Active, prepared, and unknown ownership is never pruned, and a patch referenced by any retained script is blocked. `state prune --apply` does not permanently delete records: each candidate is atomically moved under the configured root's `pruned/patches`, `pruned/scripts`, `pruned/traces`, or `pruned/pointer-maps` quarantine. A destination collision rejects the batch before any move, and ordinary move failures roll back earlier moves. Permanent purge and a supported quarantine-restore command are not exposed yet.
+`state prune` is preview-only by default and uses a 30-day retention period. Only released patch/script journals, immutable trace sessions, complete pointer maps, and complete pointer traversal results older than the cutoff qualify. Active, prepared, and unknown ownership is never pruned, and a patch referenced by any retained script is blocked. `state prune --apply` does not permanently delete records: each candidate is atomically moved under the configured root's `pruned/patches`, `pruned/scripts`, `pruned/traces`, `pruned/pointer-maps`, or `pruned/pointer-scans` quarantine. A destination collision rejects the batch before any move, and ordinary move failures roll back earlier moves. Permanent purge and a supported quarantine-restore command are not exposed yet.
 
 ```powershell
 ce --state-dir .\state state list

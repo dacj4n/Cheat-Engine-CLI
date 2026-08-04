@@ -17,6 +17,7 @@ pub enum StateDomain {
     Script,
     Trace,
     PointerMap,
+    PointerScan,
 }
 
 impl StateDomain {
@@ -26,6 +27,7 @@ impl StateDomain {
             Self::Script => "script",
             Self::Trace => "trace",
             Self::PointerMap => "pointer_map",
+            Self::PointerScan => "pointer_scan",
         }
     }
 
@@ -35,6 +37,7 @@ impl StateDomain {
             Self::Script => 1,
             Self::Trace => 2,
             Self::PointerMap => 3,
+            Self::PointerScan => 4,
         }
     }
 }
@@ -126,6 +129,11 @@ pub fn list(engine: &Engine) -> Result<StateInventory> {
             crate::storage::pointer_map::list()?
                 .into_iter()
                 .map(|map| pointer_map_entry(map, active_identity.as_ref())),
+        )
+        .chain(
+            crate::storage::pointer_scan::list()?
+                .into_iter()
+                .map(|scan| pointer_scan_entry(scan, active_identity.as_ref())),
         )
         .collect::<Vec<_>>();
 
@@ -240,6 +248,24 @@ fn pointer_map_entry(
         target_status: target_status(&map.target, active_identity),
         target: map.target,
         updated_at_unix_ms: map.created_at_unix_ms,
+        recoverable: false,
+        last_error: None,
+    }
+}
+
+fn pointer_scan_entry(
+    scan: crate::storage::pointer_scan::PointerScanSummary,
+    active_identity: Option<&TargetIdentity>,
+) -> StateInventoryEntry {
+    StateInventoryEntry {
+        domain: StateDomain::PointerScan,
+        id: scan.id,
+        kind: "module_root_traversal".into(),
+        state: "complete".into(),
+        ownership: StateOwnership::Released,
+        target_status: target_status(&scan.source_target, active_identity),
+        target: scan.source_target,
+        updated_at_unix_ms: scan.created_at_unix_ms,
         recoverable: false,
         last_error: None,
     }

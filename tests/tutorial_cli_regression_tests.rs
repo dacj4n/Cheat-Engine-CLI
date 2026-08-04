@@ -319,3 +319,161 @@ fn tutorial_unit9_four_level_pointer_survives_relocation() {
     engine.detach().unwrap();
     send(&mut target, "q");
 }
+
+#[test]
+fn tutorial_unit9_pointer_map_traversal_finds_module_root_chain() {
+    let (mut target, pid, fields) = start_level(9);
+    let map = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "pointer",
+            "map",
+            "create",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        map.status.success(),
+        "pointer map failed: {}",
+        String::from_utf8_lossy(&map.stderr)
+    );
+    let map: serde_json::Value = serde_json::from_slice(&map.stdout).unwrap();
+    let map_id = map["data"]["id"].as_str().unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output",
+            "json",
+            "pointer",
+            "scan",
+            map_id,
+            fields.get("health").unwrap(),
+            "--depth",
+            "4",
+            "--max-offset",
+            "64",
+            "--max-nodes",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("max-nodes"));
+    let state_root = std::path::PathBuf::from(std::env::var_os("CE_STATE_DIR").unwrap());
+    let scans_root = state_root.join("pointer-scans");
+    assert!(!scans_root.exists() || std::fs::read_dir(&scans_root).unwrap().next().is_none());
+    let module = test_target_exe("ce-tutorial-cli")
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let scan = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output",
+            "json",
+            "pointer",
+            "scan",
+            map_id,
+            fields.get("health").unwrap(),
+            "--depth",
+            "4",
+            "--max-offset",
+            "64",
+            "--module",
+            &module,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        scan.status.success(),
+        "pointer traversal failed: {}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    let scan: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert!(scan["data"]["entries"].as_u64().unwrap() > 0);
+    assert_eq!(scan["data"]["checksum_verified"], true);
+    let scan_id = scan["data"]["id"].as_str().unwrap();
+    let results = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output", "json", "pointer", "results", scan_id, "--limit", "10000",
+        ])
+        .output()
+        .unwrap();
+    assert!(results.status.success());
+    let results: serde_json::Value = serde_json::from_slice(&results.stdout).unwrap();
+    let expected = ["offset1", "offset2", "offset3", "health_offset"]
+        .map(|name| parse_address(fields.get(name).unwrap()) as i64);
+    assert!(results["data"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|path| {
+            path["offsets"].as_array().is_some_and(|offsets| {
+                offsets
+                    .iter()
+                    .map(|value| value.as_i64().unwrap())
+                    .eq(expected.iter().copied())
+            })
+        }));
+    let second_page = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output", "json", "pointer", "results", scan_id, "--offset", "0", "--limit", "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(second_page.status.success());
+    let second_page: serde_json::Value = serde_json::from_slice(&second_page.stdout).unwrap();
+    assert_eq!(second_page["data"]["returned"], 1);
+    assert_eq!(second_page["data"]["limit"], 1);
+    let status = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "pointer", "status", scan_id])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["data"]["checksum_verified"], true);
+    let data_path = scans_root.join(scan_id).join("results.bin");
+    let original = std::fs::read(&data_path).unwrap();
+    let mut corrupt = original.clone();
+    corrupt[0] ^= 0x80;
+    std::fs::write(&data_path, &corrupt).unwrap();
+    let corrupt_status = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "pointer", "status", scan_id])
+        .output()
+        .unwrap();
+    assert_eq!(corrupt_status.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&corrupt_status.stderr).contains("checksum"));
+    std::fs::write(&data_path, &original).unwrap();
+    let inventory = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "state", "list"])
+        .output()
+        .unwrap();
+    assert!(inventory.status.success());
+    let inventory: serde_json::Value = serde_json::from_slice(&inventory.stdout).unwrap();
+    assert!(inventory["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["domain"] == "pointer_scan" && entry["id"] == scan_id));
+    let pruned = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output",
+            "json",
+            "state",
+            "prune",
+            "--older-than-days",
+            "0",
+            "--apply",
+        ])
+        .output()
+        .unwrap();
+    assert!(pruned.status.success());
+    assert!(state_root
+        .join("pruned/pointer-scans")
+        .join(scan_id)
+        .join("manifest.json")
+        .is_file());
+    send(&mut target, "q");
+}

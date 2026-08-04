@@ -230,13 +230,18 @@ ce --process 1234 pointer map create
 ce --process 1234 pointer map create --alignment 4
 ce pointer map list
 ce pointer map show PMAP_ID
+ce pointer scan PMAP_ID 0x7FF600001234 --depth 5 --max-offset 0x1000
+ce pointer results PSCAN_ID --offset 0 --limit 100
+ce pointer status PSCAN_ID
 ```
 
 `pointer map create` 对目标可读 region 做一次枚举；x86/WOW64 解码 4 字节 pointer，x64 解码 8 字节 pointer，并只保留指向目标可读 region 的值。候选位置默认按目标 pointer width 对齐，也可显式指定 1 到 4096 之间的二次幂 alignment。
 
 记录按 `(pointer value, storage location)` 在有界内存 run 中做外部排序，再以有界文件 fan-in 归并、计算 checksum，最后通过一次目录 rename 发布。读取错误、partial read、磁盘错误或 Ctrl+C 都会清理临时 build，绝不会发布 partial map。`list` 只检查 manifest 和数据长度，避免为大型文件做全量 hash；`show` 会完整验证排序、entry count 和 checksum。已发布 map 作为 released 项进入 `state list`，retention-aware `state prune` 会把整个目录隔离到 `pruned/pointer-maps`。
 
-本批只交付 map writer 和持久索引契约。多层 traversal、结果分页、map 比较和 rescan 属于后续 Pointer Scanner 批次；当前 `pointer map create` 不代表 Tutorial Step 8 已完成。
+`pointer scan` 从数字目标地址开始，在完整校验过的 map 上离线反向遍历。它支持 1–8 层深度、有界正 offset 或显式开启的负 offset、额外的 location alignment 过滤、大小写不敏感的精确 module allow/deny，以及明确的 node/result 预算。根必须是采集时由 module 拥有的存储位置。链按深度、offset 绝对值总成本、module、root offset 和各层 offset 稳定排序，再原子发布到 `pointer-scans`；预算超限或 Ctrl+C 都不会发布结果。
+
+`pointer results` 会先完整校验结果集，再返回有界稳定分页；`pointer status` 执行相同的完整 checksum 和排序校验，但不返回路径。结果集作为 released 项进入 `state list`，`state prune` 会把整个结果目录隔离到 `pruned/pointer-scans`。真实 x64 Tutorial Step 8 靶场已经证明能找到四层 module-root 链。跨进程生命周期 rescan、多 map 比较、稳定性评分和 WOW64 relocation 门槛仍属后续批次，因此当前尚未宣称完整关闭 Tutorial Step 8。
 
 ## Watch 和 Freeze
 
@@ -476,13 +481,13 @@ JSON 成功 envelope：
 3. `%LOCALAPPDATA%\ce-cli`；
 4. `LOCALAPPDATA` 不存在时使用 `.ce-cli`。
 
-状态目录保存 scan generation、active pointer、checksum、patch/script journal、不可变 trace session、pointer map、隔离状态和 REPL history。自动化和隔离测试应使用专用 `--state-dir`。不要手工编辑 manifest 或 journal。
+状态目录保存 scan generation、active pointer、checksum、patch/script journal、不可变 trace session、pointer map、pointer traversal 结果、隔离状态和 REPL history。自动化和隔离测试应使用专用 `--state-dir`。不要手工编辑 manifest 或 journal。
 
 `ce state list` 无需目标进程即可校验并汇总 patch 与 script journal。它以保守规则报告 `active`、`released` 或 `uncertain` 所有权；只有存在完全匹配的 active target identity 时才标记 `current`，存在不匹配目标时标记 `stale`，否则标记 `detached`。查看过程不会恢复 prepared 记录、删除临时文件、创建状态根目录或重写 journal；任何损坏 journal 都会使 inventory 明确失败，而不是被静默跳过。
 
 `recover list` 与 `recover show DOMAIN ID` 同样只读。`recover apply DOMAIN ID` 要求完全匹配的在线 target identity，并且绝不会强制覆盖冲突字节。中断的 patch 通过事务 journal 恢复；中断的 script 会恢复已关联 patch、保守推断 script 提交窗口中唯一且无人引用的 patch，或确认原始字节仍存在。所有权不唯一时计划标记为 `manual_review` 并拒绝自动执行。`patch list` 与 `script list` 不再隐式恢复。
 
-`state prune` 默认只预览，并采用 30 天保留期。只有 released patch/script journal、早于 cutoff 的不可变 trace session 和完整 pointer map 才有资格；active、prepared 和 unknown 所有权永不清理，仍被任何保留 script 引用的 patch 也会被阻止。`state prune --apply` 不会永久删除记录，而是把每项原子移动到当前状态根目录下的 `pruned/patches`、`pruned/scripts`、`pruned/traces` 或 `pruned/pointer-maps` 隔离区。目标冲突会在移动前拒绝整个批次，普通移动失败会回滚此前移动。目前尚不公开永久 purge 和受支持的隔离区恢复命令。
+`state prune` 默认只预览，并采用 30 天保留期。只有 released patch/script journal、早于 cutoff 的不可变 trace session、完整 pointer map 和完整 pointer traversal 结果才有资格；active、prepared 和 unknown 所有权永不清理，仍被任何保留 script 引用的 patch 也会被阻止。`state prune --apply` 不会永久删除记录，而是把每项原子移动到当前状态根目录下的 `pruned/patches`、`pruned/scripts`、`pruned/traces`、`pruned/pointer-maps` 或 `pruned/pointer-scans` 隔离区。目标冲突会在移动前拒绝整个批次，普通移动失败会回滚此前移动。目前尚不公开永久 purge 和受支持的隔离区恢复命令。
 
 ```powershell
 ce --state-dir .\state state list

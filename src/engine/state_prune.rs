@@ -165,6 +165,7 @@ fn plan_at(older_than_days: u64, now_unix_ms: u64) -> Result<StatePrunePlan> {
     let scripts = crate::engine::auto_assembler::load_instances_read_only()?;
     let traces = crate::storage::trace_store::list()?;
     let pointer_maps = crate::storage::pointer_map::list()?;
+    let pointer_scans = crate::storage::pointer_scan::list()?;
 
     let script_candidates = scripts
         .iter()
@@ -212,6 +213,18 @@ fn plan_at(older_than_days: u64, now_unix_ms: u64) -> Result<StatePrunePlan> {
                 state: "complete".into(),
                 target: map.target.clone(),
                 updated_at_unix_ms: map.created_at_unix_ms,
+            }),
+    );
+    candidates.extend(
+        pointer_scans
+            .iter()
+            .filter(|scan| scan.created_at_unix_ms <= cutoff)
+            .map(|scan| StatePruneEntry {
+                domain: StateDomain::PointerScan,
+                id: scan.id.clone(),
+                state: "complete".into(),
+                target: scan.source_target.clone(),
+                updated_at_unix_ms: scan.created_at_unix_ms,
             }),
     );
     let mut blocked = Vec::new();
@@ -262,6 +275,7 @@ fn source_path(entry: &StatePruneEntry) -> Result<PathBuf> {
         StateDomain::Script => crate::engine::auto_assembler::instance_path(&entry.id),
         StateDomain::Trace => crate::storage::trace_store::record_path(&entry.id),
         StateDomain::PointerMap => crate::storage::pointer_map::directory_path(&entry.id),
+        StateDomain::PointerScan => crate::storage::pointer_scan::directory_path(&entry.id),
     }
 }
 
@@ -277,6 +291,7 @@ fn quarantine_path(entry: &StatePruneEntry) -> Result<PathBuf> {
             StateDomain::Script => "scripts",
             StateDomain::Trace => "traces",
             StateDomain::PointerMap => "pointer-maps",
+            StateDomain::PointerScan => "pointer-scans",
         })
         .join(file_name))
 }
@@ -333,6 +348,7 @@ fn domain_key(domain: StateDomain) -> u8 {
         StateDomain::Script => 1,
         StateDomain::Trace => 2,
         StateDomain::PointerMap => 3,
+        StateDomain::PointerScan => 4,
     }
 }
 

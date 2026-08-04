@@ -455,6 +455,45 @@ pub enum PointerCmd {
     /// Manage immutable reverse pointer indexes
     #[command(subcommand)]
     Map(PointerMapCmd),
+    /// Traverse a verified map backwards to module-owned roots
+    Scan {
+        map_id: String,
+        target_address: String,
+        /// Maximum dereference depth
+        #[arg(long, default_value = "5", value_parser = parse_pointer_depth)]
+        depth: u8,
+        /// Maximum absolute offset at each level (decimal or 0x-prefixed)
+        #[arg(long, default_value = "4096", value_parser = parse_pointer_offset)]
+        max_offset: u64,
+        /// Include negative offsets
+        #[arg(long)]
+        negative_offsets: bool,
+        /// Candidate pointer-location alignment; defaults to the map alignment
+        #[arg(long, value_parser = parse_pointer_alignment)]
+        alignment: Option<u32>,
+        /// Only accept roots in these module paths or file names
+        #[arg(long = "module")]
+        modules: Vec<String>,
+        /// Reject roots in these module paths or file names
+        #[arg(long = "exclude-module")]
+        exclude_modules: Vec<String>,
+        /// Hard traversal-node budget; exceeding it publishes no result set
+        #[arg(long, default_value = "1000000", value_parser = parse_pointer_budget)]
+        max_nodes: u64,
+        /// Hard result budget; exceeding it publishes no result set
+        #[arg(long, default_value = "100000", value_parser = parse_pointer_budget)]
+        max_results: u64,
+    },
+    /// Read one stable page from a persisted traversal
+    Results {
+        id: String,
+        #[arg(long, default_value = "0")]
+        offset: u64,
+        #[arg(long, default_value = "100", value_parser = parse_result_limit)]
+        limit: usize,
+    },
+    /// Fully verify and show one persisted traversal
+    Status { id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -490,6 +529,45 @@ fn parse_pointer_alignment(value: &str) -> Result<u32, String> {
         Ok(alignment)
     } else {
         Err("pointer alignment must be a power of two between 1 and 4096".to_string())
+    }
+}
+
+fn parse_pointer_depth(value: &str) -> Result<u8, String> {
+    let depth = value
+        .parse::<u8>()
+        .map_err(|_| "pointer depth must be an integer".to_string())?;
+    if (1..=8).contains(&depth) {
+        Ok(depth)
+    } else {
+        Err("pointer depth must be between 1 and 8".to_string())
+    }
+}
+
+fn parse_pointer_offset(value: &str) -> Result<u64, String> {
+    let parsed = if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16)
+    } else {
+        value.parse::<u64>()
+    }
+    .map_err(|_| "pointer offset must be a non-negative integer".to_string())?;
+    if parsed <= i64::MAX as u64 {
+        Ok(parsed)
+    } else {
+        Err("pointer offset exceeds the signed range".to_string())
+    }
+}
+
+fn parse_pointer_budget(value: &str) -> Result<u64, String> {
+    let budget = value
+        .parse::<u64>()
+        .map_err(|_| "pointer budget must be an integer".to_string())?;
+    if (1..=10_000_000).contains(&budget) {
+        Ok(budget)
+    } else {
+        Err("pointer budget must be between 1 and 10000000".to_string())
     }
 }
 

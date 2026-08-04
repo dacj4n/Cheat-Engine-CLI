@@ -1268,6 +1268,39 @@ fn ctrl_break_cancels_pointer_map_without_publishing_partial_state() {
 }
 
 #[test]
+fn ctrl_break_cancels_pointer_traversal_without_publishing_results() {
+    let (mut target, pid, _, target_address) = start_pointer_target();
+    let state_root = unique_output_path("cancel_pointer_scan", "dir");
+    let created = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "--state-dir",
+        ])
+        .arg(&state_root)
+        .args(["pointer", "map", "create", "--alignment", "1"])
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let map_id = created["data"]["id"].as_str().unwrap();
+    let process = start_cancellable_ce(&format!(
+        "--state-dir {} pointer scan {map_id} {target_address} --depth 8 --max-offset 0x7FFFFFFFFFFFFFFF --negative-offsets --max-nodes 10000000 --max-results 10000000",
+        state_root.display()
+    ));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(cancel_cancellable_ce(process), 130);
+    let scans = state_root.join("pointer-scans");
+    if scans.exists() {
+        assert_eq!(std::fs::read_dir(&scans).unwrap().count(), 0);
+    }
+    send_trace_command(&mut target, "q");
+    std::fs::remove_dir_all(&state_root).unwrap();
+}
+
+#[test]
 fn tutorial_step7_code_injection_and_restore_workflow() {
     let (mut target, pid, health, writer) = start_injection_target();
     let health_address = u64::from_str_radix(health.trim_start_matches("0x"), 16).unwrap();

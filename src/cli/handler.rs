@@ -1527,7 +1527,112 @@ fn handle_pointer(
                 render_pointer_maps(output, "pointer.map.show", &[map])
             }
         },
+        PointerCmd::Scan {
+            map_id,
+            target_address,
+            depth,
+            max_offset,
+            negative_offsets,
+            alignment,
+            modules,
+            exclude_modules,
+            max_nodes,
+            max_results,
+        } => {
+            let target_address =
+                parse_u64_literal(&target_address).context("Invalid pointer target address")?;
+            let map = crate::storage::pointer_map::PointerMapReader::open(&map_id)?;
+            let alignment = alignment.unwrap_or(map.manifest().alignment);
+            drop(map);
+            let summary = crate::engine::pointer_scan::scan(
+                &map_id,
+                target_address,
+                crate::storage::pointer_scan::PointerScanParameters {
+                    max_depth: depth,
+                    max_offset,
+                    negative_offsets,
+                    alignment,
+                    module_allow: modules,
+                    module_deny: exclude_modules,
+                    max_nodes,
+                    max_results,
+                },
+            )?;
+            render_pointer_scan_summary(output, "pointer.scan", &summary)
+        }
+        PointerCmd::Results { id, offset, limit } => {
+            let page = crate::storage::pointer_scan::page(&id, offset, limit)?;
+            render_pointer_results(output, &page)
+        }
+        PointerCmd::Status { id } => {
+            let summary = crate::storage::pointer_scan::show(&id)?;
+            render_pointer_scan_summary(output, "pointer.status", &summary)
+        }
     }
+}
+
+fn render_pointer_scan_summary(
+    output: OutputFormat,
+    command: &'static str,
+    summary: &crate::storage::pointer_scan::PointerScanSummary,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result(command, summary);
+    }
+    crate::output::print_results(
+        output,
+        &[summary],
+        &[
+            "ID", "Map", "Target", "Depth", "Offset", "Nodes", "Results", "Verified",
+        ],
+        |summary| {
+            vec![
+                summary.id.clone(),
+                summary.map_id.clone(),
+                format!("0x{:X}", summary.target_address),
+                summary.parameters.max_depth.to_string(),
+                format!("0x{:X}", summary.parameters.max_offset),
+                summary.visited_nodes.to_string(),
+                summary.entries.to_string(),
+                summary.checksum_verified.to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_pointer_results(
+    output: OutputFormat,
+    page: &crate::storage::pointer_scan::PointerResultsPage,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("pointer.results", page);
+    }
+    crate::output::print_results(
+        output,
+        &page.results,
+        &["Module", "Root", "Depth", "Cost", "Offsets"],
+        |path| {
+            vec![
+                path.module_path.clone(),
+                format!("0x{:X}", path.module_offset),
+                path.offsets.len().to_string(),
+                format!("0x{:X}", path.offset_cost),
+                path.offsets
+                    .iter()
+                    .map(|offset| {
+                        if *offset < 0 {
+                            format!("-0x{:X}", offset.unsigned_abs())
+                        } else {
+                            format!("0x{:X}", offset.unsigned_abs())
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ]
+        },
+    );
+    Ok(())
 }
 
 fn render_pointer_maps(

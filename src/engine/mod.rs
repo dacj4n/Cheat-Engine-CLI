@@ -10,6 +10,7 @@ pub mod dump;
 pub mod memory;
 pub mod patch;
 pub mod pointer_map;
+pub mod pointer_scan;
 pub mod process;
 pub mod recovery;
 pub mod scan;

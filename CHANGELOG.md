@@ -16,6 +16,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Additive schema-v1 trace hit context with module identity/offset and normalized x86/x64 general registers, plus targetless case-insensitive module name/path filtering.
 - Explicit page-guard backend for write/access traces over unaligned 1-byte to 1-MiB ranges, with exact page-protection and Trap Flag restoration, best-effort peer isolation, backend-aware persistence, and x64/WOW64 completion/timeout/Ctrl+C/target-exit gates.
 - Versioned pointer-map writer with target-width decoding, readable-target filtering, bounded external run sorting and merge fan-in, checksum verification, atomic directory publication, targetless list/show, cancellation cleanup, x64/WOW64 gates, and state inventory/quarantine integration.
+- Bounded offline pointer-map traversal to module-owned roots with depth, signed-offset, alignment, module allow/deny and node/result controls; atomically persisted, checksummed and paged result sets now integrate with state inventory and quarantine.
 
 ### Changed
 
@@ -24,7 +25,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 224 Rust tests pass with 0 failed and 0 ignored, including multi-run pointer-map sorting, real x64/WOW64 map capture, targetless verification, same-length corruption rejection, Ctrl+C non-publication, and whole-directory quarantine in addition to prior trace gates.
+- 227 Rust tests pass with 0 failed and 0 ignored, including real x64 Tutorial Step 8 four-level root discovery, traversal budget/Ctrl+C non-publication, stable result paging, same-length result corruption rejection, and whole-directory result quarantine in addition to prior pointer-map and trace gates.
 
 ## [0.2.0] - 2026-08-04
 

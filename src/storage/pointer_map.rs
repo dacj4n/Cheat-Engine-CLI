@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -79,6 +79,95 @@ pub struct PointerMapSummary {
 struct PointerRecord {
     value: u64,
     location: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointerMapEntry {
+    pub value: u64,
+    pub location: u64,
+}
+
+pub struct PointerMapReader {
+    manifest: PointerMapManifest,
+    data: File,
+}
+
+impl PointerMapReader {
+    pub fn open(id: &str) -> Result<Self> {
+        Self::open_in(repository_root(), id)
+    }
+
+    fn open_in(root: PathBuf, id: &str) -> Result<Self> {
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '-')
+        {
+            bail!("Invalid pointer map ID");
+        }
+        let path = root.join(id);
+        let manifest =
+            load_manifest(&path).with_context(|| format!("Pointer map {id} was not found"))?;
+        validate_manifest(&manifest, &path, false)?;
+        let data = File::open(path.join(&manifest.data_file))?;
+        Ok(Self { manifest, data })
+    }
+
+    pub fn manifest(&self) -> &PointerMapManifest {
+        &self.manifest
+    }
+
+    pub fn visit_value_range(
+        &mut self,
+        minimum: u64,
+        maximum: u64,
+        mut visit: impl FnMut(PointerMapEntry) -> Result<bool>,
+    ) -> Result<()> {
+        if minimum > maximum || self.manifest.entries == 0 {
+            return Ok(());
+        }
+        let mut low = 0u64;
+        let mut high = self.manifest.entries;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let record = self.read_at(middle)?;
+            if record.value < minimum {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let mut index = low;
+        while index < self.manifest.entries {
+            let record = self.read_at(index)?;
+            if record.value > maximum {
+                break;
+            }
+            if !visit(PointerMapEntry {
+                value: record.value,
+                location: record.location,
+            })? {
+                break;
+            }
+            index += 1;
+        }
+        Ok(())
+    }
+
+    fn read_at(&mut self, index: u64) -> Result<PointerRecord> {
+        let offset = index
+            .checked_mul(RECORD_BYTES)
+            .context("Pointer map record offset overflow")?;
+        self.data.seek(SeekFrom::Start(offset))?;
+        let mut bytes = [0u8; RECORD_BYTES as usize];
+        self.data
+            .read_exact(&mut bytes)
+            .context("Pointer map data is truncated")?;
+        Ok(PointerRecord {
+            value: u64::from_le_bytes(bytes[..8].try_into().expect("fixed record")),
+            location: u64::from_le_bytes(bytes[8..].try_into().expect("fixed record")),
+        })
+    }
 }
 
 pub struct PointerMapWriter {
@@ -537,6 +626,18 @@ mod tests {
         let map = directory.path().join(&summary.id);
         let manifest = load_manifest(&map).unwrap();
         validate_manifest(&manifest, &map, true).unwrap();
+        let mut reader =
+            PointerMapReader::open_in(directory.path().to_path_buf(), &summary.id).unwrap();
+        let mut records = Vec::new();
+        reader
+            .visit_value_range(2, 3, |record| {
+                records.push((record.value, record.location));
+                Ok(true)
+            })
+            .unwrap();
+        assert!(!records.is_empty());
+        assert!(records.iter().all(|record| (2..=3).contains(&record.0)));
+        assert!(records.windows(2).all(|pair| pair[0] <= pair[1]));
         assert!(!std::fs::read_dir(&map).unwrap().any(|entry| entry
             .unwrap()
             .file_name()

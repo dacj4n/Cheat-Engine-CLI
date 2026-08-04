@@ -148,6 +148,22 @@ fn start_injection_target() -> (ManagedChild, u32, String, String) {
     panic!("ce-scene22.exe did not publish injection state");
 }
 
+fn persisted_trace_count() -> usize {
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "trace", "list"])
+        .output()
+        .expect("failed to list persisted traces");
+    assert!(
+        output.status.success(),
+        "trace list failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["data"]
+        .as_array()
+        .unwrap()
+        .len()
+}
+
 fn send_trace_command(target: &mut ManagedChild, command: &str) {
     let stdin = target.stdin.as_mut().expect("trace target stdin is piped");
     writeln!(stdin, "{command}").unwrap();
@@ -673,7 +689,41 @@ fn execute_trace_is_finite_json_and_leaves_the_target_running() {
     assert_eq!(json["data"]["timed_out"], false);
     assert_eq!(json["data"]["target_exited"], false);
     assert_eq!(json["data"]["hits"].as_array().unwrap().len(), 2);
+    let trace_id = json["data"]["trace_id"].as_str().unwrap();
+    assert!(trace_id.starts_with(&format!("trace-{pid}-")));
     assert!(target.try_wait().unwrap().is_none());
+
+    let listed = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "trace", "list"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed["command"], "trace.list");
+    assert!(listed["data"].as_array().unwrap().iter().any(|trace| {
+        trace["id"] == trace_id
+            && trace["kind"] == "execute"
+            && trace["captured_hits"] == 2
+            && trace["completion"] == "complete"
+    }));
+
+    let shown = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "trace", "show", trace_id])
+        .output()
+        .unwrap();
+    assert!(shown.status.success());
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(shown["command"], "trace.show");
+    assert_eq!(shown["data"]["id"], trace_id);
+    assert_eq!(shown["data"]["target"]["pid"], pid);
+    assert_eq!(shown["data"]["trace"]["kind"], "execute");
+    assert_eq!(
+        shown["data"]["trace"]["result"]["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
     let timeout_output = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([
@@ -698,6 +748,7 @@ fn execute_trace_is_finite_json_and_leaves_the_target_running() {
         .expect("trace timeout stdout must be one JSON value");
     assert_eq!(timeout_json["data"]["captured_hits"], 0);
     assert_eq!(timeout_json["data"]["timed_out"], true);
+    assert!(timeout_json["data"]["trace_id"].as_str().is_some());
     assert!(target.try_wait().unwrap().is_none());
 
     let stdin = target.stdin.as_mut().expect("trace target stdin is piped");
@@ -752,6 +803,7 @@ fn data_trace_writes_and_accesses_resolve_real_instructions() {
         );
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["command"], format!("trace.{mode}"));
+        assert!(json["data"]["trace_id"].as_str().is_some());
         assert_eq!(json["data"]["captured_hits"], 2);
         assert_eq!(json["data"]["timed_out"], false);
         let hits = json["data"]["hits"].as_array().unwrap();
@@ -1419,6 +1471,7 @@ fn data_trace_timeout_restores_watchpoints() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["data"]["captured_hits"], 0);
     assert_eq!(json["data"]["timed_out"], true);
+    assert!(json["data"]["trace_id"].as_str().is_some());
 
     send_trace_command(&mut target, "a");
     thread::sleep(Duration::from_millis(200));
@@ -1432,6 +1485,7 @@ fn data_trace_timeout_restores_watchpoints() {
 #[test]
 fn ctrl_break_cancels_data_trace_and_restores_watchpoints() {
     let (mut target, pid, _, health) = start_trace_target();
+    let traces_before = persisted_trace_count();
     let process = start_cancellable_ce(&format!(
         "--process {pid} trace writes {health} --size 4 --count 100 --timeout 30000"
     ));
@@ -1440,6 +1494,7 @@ fn ctrl_break_cancels_data_trace_and_restores_watchpoints() {
     thread::sleep(Duration::from_millis(200));
 
     assert_eq!(cancel_cancellable_ce(process), 130);
+    assert_eq!(persisted_trace_count(), traces_before);
     send_trace_command(&mut target, "a");
     thread::sleep(Duration::from_millis(200));
     assert!(
@@ -1452,6 +1507,7 @@ fn ctrl_break_cancels_data_trace_and_restores_watchpoints() {
 #[test]
 fn ctrl_break_cancels_execute_trace_and_restores_breakpoint() {
     let (mut target, pid, address, _) = start_trace_target();
+    let traces_before = persisted_trace_count();
     let address_value = u64::from_str_radix(address.trim_start_matches("0x"), 16).unwrap();
     let engine = ce::engine::Engine::new();
     engine.attach_pid(pid).unwrap();
@@ -1481,6 +1537,7 @@ fn ctrl_break_cancels_execute_trace_and_restores_breakpoint() {
         panic!("execute trace did not arm its breakpoint before cancellation");
     }
     assert_eq!(cancel_cancellable_ce(process), 130);
+    assert_eq!(persisted_trace_count(), traces_before);
     assert_eq!(
         ce::engine::memory::read_raw(&engine, address_value as usize, 1).unwrap(),
         [original]
@@ -2602,4 +2659,61 @@ fn state_prune_previews_and_quarantines_only_unreferenced_released_journals() {
     );
 
     std::fs::remove_dir_all(&state_root).unwrap();
+}
+
+#[test]
+fn trace_store_listing_is_targetless_read_only_and_rejects_corruption() {
+    let empty_root = unique_output_path("empty_trace_store", "dir");
+    let empty = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&empty_root)
+        .args(["trace", "list"])
+        .output()
+        .unwrap();
+    assert!(empty.status.success());
+    let empty: serde_json::Value = serde_json::from_slice(&empty.stdout).unwrap();
+    assert_eq!(empty["command"], "trace.list");
+    assert_eq!(empty["data"], serde_json::json!([]));
+    assert!(
+        !empty_root.exists(),
+        "trace list created an empty state root"
+    );
+
+    let trace_root = unique_output_path("trace_store", "dir");
+    let traces = trace_root.join("traces");
+    std::fs::create_dir_all(&traces).unwrap();
+    let temporary = traces.join(".trace-orphan.tmp");
+    std::fs::write(&temporary, b"orphan trace temporary").unwrap();
+    let listed = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "raw", "--state-dir"])
+        .arg(&trace_root)
+        .args(["trace", "list"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    assert!(listed.stdout.is_empty());
+    assert_eq!(
+        std::fs::read(&temporary).unwrap(),
+        b"orphan trace temporary"
+    );
+
+    let corrupt = traces.join("broken.json");
+    std::fs::write(&corrupt, b"{broken").unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&trace_root)
+        .args(["trace", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(rejected.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+    assert_eq!(error["command"], "trace");
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Invalid trace session journal"));
+    assert_eq!(std::fs::read(&corrupt).unwrap(), b"{broken");
+
+    std::fs::remove_dir_all(&trace_root).unwrap();
 }

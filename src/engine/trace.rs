@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::engine::debug::{
     is_breakpoint_exception, is_single_step_exception, DebugEventKind, DebugSessionState,
@@ -18,7 +18,7 @@ const WAIT_SLICE: Duration = Duration::from_millis(100);
 const MAX_TRACE_HITS: u64 = 10_000;
 const MAX_TRACE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecuteTraceHit {
     pub sequence: u64,
     pub elapsed_ms: u64,
@@ -26,8 +26,10 @@ pub struct ExecuteTraceHit {
     pub instruction_address: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecuteTraceResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
     pub pid: u32,
     pub address: String,
     pub requested_hits: u64,
@@ -38,7 +40,7 @@ pub struct ExecuteTraceResult {
     pub hits: Vec<ExecuteTraceHit>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataTraceAccess {
     Writes,
@@ -54,7 +56,7 @@ impl DataTraceAccess {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataTraceHit {
     pub sequence: u64,
     pub elapsed_ms: u64,
@@ -66,7 +68,7 @@ pub struct DataTraceHit {
     pub memory: Option<DataTraceMemory>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataTraceMemory {
     pub effective_address: String,
     pub size: u32,
@@ -79,8 +81,10 @@ pub struct DataTraceMemory {
     pub displacement: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataTraceResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
     pub pid: u32,
     pub access: DataTraceAccess,
     pub address: String,
@@ -192,6 +196,7 @@ fn execute_attached(
 
     let captured_hits = hits.len() as u64;
     Ok(ExecuteTraceResult {
+        trace_id: None,
         pid: session.target().info().pid,
         address: format!("0x{address:X}"),
         requested_hits,
@@ -335,6 +340,7 @@ fn data_attached(
 
     let captured_hits = hits.len() as u64;
     Ok(DataTraceResult {
+        trace_id: None,
         pid: session.target().info().pid,
         access,
         address: format!("0x{address:X}"),

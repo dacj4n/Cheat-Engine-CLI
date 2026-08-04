@@ -22,7 +22,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 218 Rust tests pass with 0 failed and 0 ignored.
+- 219 Rust tests pass with 0 failed and 0 ignored.
 - The headless upstream-logic Tutorial Unit6-Unit9 suite passes 4/4 public-CLI regressions, including four-level relocation.
 - The independent Windows target suite passes 22/22 real cross-process scenarios.
 - A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
@@ -256,11 +256,15 @@ ce --process 1234 trace execute game.exe+0x1234 --count 3 --timeout 10000
 ce --process 1234 --output json trace execute 0x7FF612341000 --count 1
 ce --process 1234 trace writes game.exe+0x4560 --size 4 --count 3 --timeout 10000
 ce --process 1234 trace accesses game.exe+0x4560 --size 4 --count 3 --timeout 10000
+ce trace list
+ce trace show TRACE_ID
 ```
 
 `trace execute` automatically attaches the debugger, consumes startup events, owns and restores its INT3 breakpoint, captures the requested finite number of hits, and detaches. Each hit contains its sequence, elapsed milliseconds, thread ID, and instruction address.
 
 `trace writes` answers “what writes this address”; `trace accesses` captures reads and writes. They install a hardware data breakpoint in an available DR0-DR3 slot of every usable target thread, synchronize newly created threads, attribute each hit to the decoded instruction and restore only the slots they own. Each resolved data hit includes the matching memory operand's effective address, access width/type, displacement, and the relevant base/index register names and values. `--size` accepts 1, 2, 4, or 8 bytes; the address must be naturally aligned, and 8-byte watchpoints require an x64 target. Hardware limits mean a trace can fail clearly when every debug-register slot is already occupied.
+
+After debugger cleanup succeeds, each completed, timed-out, or target-exited trace is atomically published as an immutable schema-v1 session and the capture output includes its `trace_id`. The journal stores the exact target identity and all bounded hit context. `trace list` and `trace show TRACE_ID` require no target and are strictly read-only. Startup/capture failure, Ctrl+C, cleanup failure, or persistence failure never publishes a partial JSON record; corrupt records fail listing instead of being skipped. Trace pruning and filters are later v0.3 work.
 
 Table output is a compact summary and hit table. JSON is one command-result object. Raw execution hits are `address<TAB>thread-id`; raw data hits add the decoded instruction as a third field. Timeout is a normal finite result: the command succeeds with `timed_out=true` and any partial hits. Ctrl+C returns exit code 130, but still restores INT3/DR state and detaches. Counts are limited to 10,000 and timeout to one hour.
 
@@ -447,7 +451,7 @@ State root precedence:
 3. `%LOCALAPPDATA%\ce-cli`;
 4. `.ce-cli` if `LOCALAPPDATA` is unavailable.
 
-The state root contains scan generations, active pointers, checksums, patch journals, and REPL history. Use a dedicated `--state-dir` for automation and isolated tests. Do not edit manifests or journals manually.
+The state root contains scan generations, active pointers, checksums, patch/script journals, immutable trace sessions, quarantined state, and REPL history. Use a dedicated `--state-dir` for automation and isolated tests. Do not edit manifests or journals manually.
 
 `ce state list` validates and combines patch and script journals without requiring a target process. It reports conservative `active`, `released`, or `uncertain` ownership and marks an identity `current` or `stale` only when an exact active target identity is available; otherwise it reports `detached`. Listing never performs prepared-record recovery, removes temporary files, creates the state root, or rewrites journals. Corrupt journals fail the entire inventory instead of being silently skipped.
 
@@ -480,6 +484,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `watch` | Emit finite periodic snapshots |
 | `trace execute` | Capture finite instruction-execution breakpoint hits |
 | `trace writes`, `trace accesses` | Identify instructions that write or access an address |
+| `trace list`, `trace show` | List persisted trace sessions or replay their stored hits |
 | `freeze start`, `freeze list`, `freeze stop` | Run and manage session-owned value locks |
 | `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
 | `patch write`, `patch nop`, `patch jump`, `patch inject` | Apply or restore verified transactional patches and code caves |

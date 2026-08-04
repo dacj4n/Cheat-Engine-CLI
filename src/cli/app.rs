@@ -191,6 +191,10 @@ pub enum FreezeCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum TraceCmd {
+    /// List persisted finite trace sessions without attaching to a target
+    List,
+    /// Show one persisted trace session and its hits
+    Show { id: String },
     /// Break when an instruction address executes
     Execute {
         address: String,

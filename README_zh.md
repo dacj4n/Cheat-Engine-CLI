@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 218 项 Rust 测试通过，0 failed、0 ignored。
+- 219 项 Rust 测试通过，0 failed、0 ignored。
 - 按上游逻辑改造的 headless Tutorial Unit6–Unit9 回归通过 4/4 个公开 CLI 门槛，包括四级指针整体迁移。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 22/22 通过。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
@@ -256,11 +256,15 @@ ce --process 1234 trace execute game.exe+0x1234 --count 3 --timeout 10000
 ce --process 1234 --output json trace execute 0x7FF612341000 --count 1
 ce --process 1234 trace writes game.exe+0x4560 --size 4 --count 3 --timeout 10000
 ce --process 1234 trace accesses game.exe+0x4560 --size 4 --count 3 --timeout 10000
+ce trace list
+ce trace show TRACE_ID
 ```
 
 `trace execute` 会自动附加 debugger、消费启动事件、拥有并恢复 INT3 断点、捕获有限次数的命中，然后自动 detach。每次命中包含序号、相对耗时毫秒数、线程 ID 和指令地址。
 
 `trace writes` 回答“谁写入了这个地址”，`trace accesses` 同时捕获读和写。命令会在每个可用目标线程的空闲 DR0–DR3 槽安装硬件数据断点、同步新建线程、把命中归因到解码后的真实指令，并且只恢复自己占用的槽。每个成功解析的数据命中还包含匹配内存操作数的有效地址、访问宽度/类型、位移，以及相关 base/index 寄存器名称和值。`--size` 支持 1、2、4、8 字节；地址必须按大小自然对齐，8 字节仅支持 x64 目标。如果四个硬件断点槽都已占用，命令会给出明确错误。
+
+debugger 清理成功后，每个正常完成、超时或目标退出的 trace 都会原子发布为不可变 schema-v1 session，捕获输出包含对应 `trace_id`。journal 保存精确 target identity 与全部有界 hit context。`trace list` 和 `trace show TRACE_ID` 无需目标进程且严格只读。启动/捕获失败、Ctrl+C、清理失败或持久化失败都不会发布半份 JSON；损坏记录会使列表失败而不是被跳过。trace prune 与 filter 属于后续 v0.3 工作。
 
 table 输出为紧凑摘要和命中表，JSON 只输出一个 command-result 对象。raw 的执行命中格式为 `地址<TAB>线程ID`，数据命中会增加第三列解码指令。超时属于正常有限结果：命令成功返回 `timed_out=true` 及部分命中。Ctrl+C 返回退出码 130，但仍会恢复 INT3/DR 状态并 detach。命中数上限为 10,000，超时上限为一小时。
 
@@ -447,7 +451,7 @@ JSON 成功 envelope：
 3. `%LOCALAPPDATA%\ce-cli`；
 4. `LOCALAPPDATA` 不存在时使用 `.ce-cli`。
 
-状态目录保存 scan generation、active pointer、checksum、patch journal 和 REPL history。自动化和隔离测试应使用专用 `--state-dir`。不要手工编辑 manifest 或 journal。
+状态目录保存 scan generation、active pointer、checksum、patch/script journal、不可变 trace session、隔离状态和 REPL history。自动化和隔离测试应使用专用 `--state-dir`。不要手工编辑 manifest 或 journal。
 
 `ce state list` 无需目标进程即可校验并汇总 patch 与 script journal。它以保守规则报告 `active`、`released` 或 `uncertain` 所有权；只有存在完全匹配的 active target identity 时才标记 `current`，存在不匹配目标时标记 `stale`，否则标记 `detached`。查看过程不会恢复 prepared 记录、删除临时文件、创建状态根目录或重写 journal；任何损坏 journal 都会使 inventory 明确失败，而不是被静默跳过。
 
@@ -480,6 +484,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `watch` | 输出有限次数的周期快照 |
 | `trace execute` | 捕获有限次数的指令执行断点命中 |
 | `trace writes`、`trace accesses` | 定位写入或访问指定地址的指令 |
+| `trace list`、`trace show` | 列出持久 trace session 或重放其命中记录 |
 | `freeze start`、`freeze list`、`freeze stop` | 运行和管理 Session 所有的数值锁定任务 |
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
 | `patch write`、`patch nop`、`patch jump`、`patch inject` | 应用或恢复经过验证的事务式补丁与 code cave |

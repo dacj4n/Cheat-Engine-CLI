@@ -821,22 +821,32 @@ fn handle_trace(
     command: TraceCmd,
     output: OutputFormat,
 ) -> Result<()> {
-    let session = engine
-        .active_session()?
-        .context("No process attached. Use --process TARGET or attach in the REPL")?;
     match command {
+        TraceCmd::List => {
+            let traces = crate::storage::trace_store::list()?;
+            render_trace_summaries(output, &traces)
+        }
+        TraceCmd::Show { id } => {
+            let trace = crate::storage::trace_store::show(&id)?;
+            render_stored_trace(output, &trace)
+        }
         TraceCmd::Execute {
             address,
             count,
             timeout,
         } => {
+            let session = engine
+                .active_session()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?;
             let address = resolve_address(engine, &address)? as u64;
-            let result = crate::engine::trace::execute(
+            let mut result = crate::engine::trace::execute(
                 &session,
                 address,
                 count,
                 std::time::Duration::from_millis(timeout),
             )?;
+            crate::storage::trace_store::persist_execute(session.target().identity(), &mut result)
+                .context("Trace completed and cleaned up, but session persistence failed")?;
             render_execute_trace(output, &result)
         }
         TraceCmd::Writes {
@@ -844,35 +854,45 @@ fn handle_trace(
             size,
             count,
             timeout,
-        } => handle_data_trace(
-            engine,
-            &session,
-            DataTraceRequest {
-                access: crate::engine::trace::DataTraceAccess::Writes,
-                address,
-                size,
-                count,
-                timeout,
-            },
-            output,
-        ),
+        } => {
+            let session = engine
+                .active_session()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?;
+            handle_data_trace(
+                engine,
+                &session,
+                DataTraceRequest {
+                    access: crate::engine::trace::DataTraceAccess::Writes,
+                    address,
+                    size,
+                    count,
+                    timeout,
+                },
+                output,
+            )
+        }
         TraceCmd::Accesses {
             address,
             size,
             count,
             timeout,
-        } => handle_data_trace(
-            engine,
-            &session,
-            DataTraceRequest {
-                access: crate::engine::trace::DataTraceAccess::Accesses,
-                address,
-                size,
-                count,
-                timeout,
-            },
-            output,
-        ),
+        } => {
+            let session = engine
+                .active_session()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?;
+            handle_data_trace(
+                engine,
+                &session,
+                DataTraceRequest {
+                    access: crate::engine::trace::DataTraceAccess::Accesses,
+                    address,
+                    size,
+                    count,
+                    timeout,
+                },
+                output,
+            )
+        }
     }
 }
 
@@ -891,7 +911,7 @@ fn handle_data_trace(
     output: OutputFormat,
 ) -> Result<()> {
     let address = resolve_address(engine, &request.address)? as u64;
-    let result = crate::engine::trace::data(
+    let mut result = crate::engine::trace::data(
         session,
         request.access,
         address,
@@ -899,7 +919,67 @@ fn handle_data_trace(
         request.count,
         std::time::Duration::from_millis(request.timeout),
     )?;
+    crate::storage::trace_store::persist_data(session.target().identity(), &mut result)
+        .context("Data trace completed and cleaned up, but session persistence failed")?;
     render_data_trace(output, &result)
+}
+
+fn render_trace_summaries(
+    output: OutputFormat,
+    traces: &[crate::storage::trace_store::TraceSummary],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("trace.list", traces);
+    }
+    crate::output::print_results(
+        output,
+        traces,
+        &[
+            "ID",
+            "Kind",
+            "Target",
+            "Address",
+            "Size",
+            "Hits",
+            "Status",
+            "Duration",
+            "Completed",
+        ],
+        |trace| {
+            vec![
+                trace.id.clone(),
+                trace.kind.as_str().into(),
+                trace.target.pid.to_string(),
+                trace.address.clone(),
+                trace
+                    .size
+                    .map_or_else(|| "-".into(), |size| size.to_string()),
+                format!("{}/{}", trace.captured_hits, trace.requested_hits),
+                trace.completion.as_str().into(),
+                trace.duration_ms.to_string(),
+                trace.completed_at_unix_ms.to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_stored_trace(
+    output: OutputFormat,
+    trace: &crate::storage::trace_store::TraceRecord,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("trace.show", trace);
+    }
+    match &trace.trace {
+        crate::storage::trace_store::StoredTraceResult::Execute(result) => {
+            render_execute_trace(output, result)
+        }
+        crate::storage::trace_store::StoredTraceResult::Writes(result)
+        | crate::storage::trace_store::StoredTraceResult::Accesses(result) => {
+            render_data_trace(output, result)
+        }
+    }
 }
 
 fn render_execute_trace(
@@ -923,8 +1003,12 @@ fn render_execute_trace(
                 "complete"
             };
             println!(
-                "Trace {}: {}/{} hits, {} ms ({status})",
-                result.address, result.captured_hits, result.requested_hits, result.duration_ms
+                "Trace {} {}: {}/{} hits, {} ms ({status})",
+                result.trace_id.as_deref().unwrap_or("<not-stored>"),
+                result.address,
+                result.captured_hits,
+                result.requested_hits,
+                result.duration_ms
             );
             if !result.hits.is_empty() {
                 crate::output::print_results(
@@ -979,7 +1063,8 @@ fn render_data_trace(
                 "complete"
             };
             println!(
-                "Trace {access} {} ({} byte): {}/{} hits, {} ms ({status})",
+                "Trace {} {access} {} ({} byte): {}/{} hits, {} ms ({status})",
+                result.trace_id.as_deref().unwrap_or("<not-stored>"),
                 result.address,
                 result.size,
                 result.captured_hits,

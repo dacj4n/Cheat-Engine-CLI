@@ -64,6 +64,10 @@ impl ThreadBackend for WindowsThreadBackend {
         read_context(self)
     }
 
+    fn set_trap_flag(&self, enabled: bool) -> Result<bool> {
+        set_trap_flag(self, enabled)
+    }
+
     fn is_alive(&self) -> Result<bool> {
         let mut exit_code = 0;
         unsafe {
@@ -303,6 +307,56 @@ fn read_context(thread: &WindowsThreadBackend) -> Result<ThreadContext> {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+fn set_trap_flag(thread: &WindowsThreadBackend, enabled: bool) -> Result<bool> {
+    use windows::Win32::System::Diagnostics::Debug::{
+        GetThreadContext, SetThreadContext, Wow64GetThreadContext, Wow64SetThreadContext, CONTEXT,
+        CONTEXT_CONTROL_AMD64, WOW64_CONTEXT, WOW64_CONTEXT_CONTROL,
+    };
+
+    const TRAP_FLAG: u32 = 0x100;
+    match thread.architecture {
+        ThreadArchitecture::X64 => {
+            #[repr(align(16))]
+            struct AlignedContext(CONTEXT);
+            let mut context = AlignedContext(CONTEXT {
+                ContextFlags: CONTEXT_CONTROL_AMD64,
+                ..Default::default()
+            });
+            unsafe { GetThreadContext(thread.handle.raw(), &mut context.0) }
+                .with_context(|| format!("GetThreadContext failed for thread {}", thread.id))?;
+            let previous = context.0.EFlags & TRAP_FLAG != 0;
+            if enabled {
+                context.0.EFlags |= TRAP_FLAG;
+            } else {
+                context.0.EFlags &= !TRAP_FLAG;
+            }
+            unsafe { SetThreadContext(thread.handle.raw(), &context.0) }
+                .with_context(|| format!("SetThreadContext failed for thread {}", thread.id))?;
+            Ok(previous)
+        }
+        ThreadArchitecture::X86 => {
+            let mut context = WOW64_CONTEXT {
+                ContextFlags: WOW64_CONTEXT_CONTROL,
+                ..Default::default()
+            };
+            unsafe { Wow64GetThreadContext(thread.handle.raw(), &mut context) }.with_context(
+                || format!("Wow64GetThreadContext failed for thread {}", thread.id),
+            )?;
+            let previous = context.EFlags & TRAP_FLAG != 0;
+            if enabled {
+                context.EFlags |= TRAP_FLAG;
+            } else {
+                context.EFlags &= !TRAP_FLAG;
+            }
+            unsafe { Wow64SetThreadContext(thread.handle.raw(), &context) }.with_context(|| {
+                format!("Wow64SetThreadContext failed for thread {}", thread.id)
+            })?;
+            Ok(previous)
+        }
+    }
+}
+
 #[cfg(target_arch = "x86")]
 fn read_context(thread: &WindowsThreadBackend) -> Result<ThreadContext> {
     use windows::Win32::System::Diagnostics::Debug::{GetThreadContext, CONTEXT, CONTEXT_ALL_X86};
@@ -344,4 +398,28 @@ fn read_context(thread: &WindowsThreadBackend) -> Result<ThreadContext> {
         dr6: u64::from(context.Dr6),
         dr7: u64::from(context.Dr7),
     })
+}
+
+#[cfg(target_arch = "x86")]
+fn set_trap_flag(thread: &WindowsThreadBackend, enabled: bool) -> Result<bool> {
+    use windows::Win32::System::Diagnostics::Debug::{
+        GetThreadContext, SetThreadContext, CONTEXT, CONTEXT_CONTROL_X86,
+    };
+
+    const TRAP_FLAG: u32 = 0x100;
+    let mut context = CONTEXT {
+        ContextFlags: CONTEXT_CONTROL_X86,
+        ..Default::default()
+    };
+    unsafe { GetThreadContext(thread.handle.raw(), &mut context) }
+        .with_context(|| format!("GetThreadContext failed for thread {}", thread.id))?;
+    let previous = context.EFlags & TRAP_FLAG != 0;
+    if enabled {
+        context.EFlags |= TRAP_FLAG;
+    } else {
+        context.EFlags &= !TRAP_FLAG;
+    }
+    unsafe { SetThreadContext(thread.handle.raw(), &context) }
+        .with_context(|| format!("SetThreadContext failed for thread {}", thread.id))?;
+    Ok(previous)
 }

@@ -16,6 +16,9 @@ use windows::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
+use ce::engine::backend::ProcessProvider;
+use ce::platform::windows::WindowsProcessProvider;
+
 use support::{configure_test_state, test_target_exe, unique_output_path, ManagedChild};
 
 fn start_memory_target() -> (ManagedChild, u32, String) {
@@ -839,7 +842,12 @@ fn execute_trace_is_finite_json_and_leaves_the_target_running() {
 fn data_trace_writes_and_accesses_resolve_real_instructions() {
     let (mut target, pid, _, health) = start_trace_target();
 
-    for mode in ["writes", "accesses"] {
+    for (mode, backend) in [
+        ("writes", "hardware"),
+        ("accesses", "hardware"),
+        ("writes", "guard"),
+        ("accesses", "guard"),
+    ] {
         let mut trace = Command::new(env!("CARGO_BIN_EXE_ce"))
             .args([
                 "--process",
@@ -851,6 +859,8 @@ fn data_trace_writes_and_accesses_resolve_real_instructions() {
                 &health,
                 "--size",
                 "4",
+                "--backend",
+                backend,
                 "--count",
                 "2",
                 "--timeout",
@@ -877,11 +887,12 @@ fn data_trace_writes_and_accesses_resolve_real_instructions() {
         let output = trace.wait_with_output().unwrap();
         assert!(
             completed && output.status.success(),
-            "trace {mode} failed: {}",
+            "trace {mode} ({backend}) failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["command"], format!("trace.{mode}"));
+        assert_eq!(json["data"]["backend"], backend);
         assert!(json["data"]["trace_id"].as_str().is_some());
         assert_eq!(json["data"]["captured_hits"], 2);
         assert_eq!(json["data"]["timed_out"], false);
@@ -894,7 +905,10 @@ fn data_trace_writes_and_accesses_resolve_real_instructions() {
             assert_eq!(hit["memory"]["effective_address"], health);
             assert!(hit["memory"]["base_register"].as_str().is_some());
             assert!(hit["memory"]["base_value"].as_str().is_some());
-            assert!(hit["module"]["name"].as_str().is_some());
+            assert!(
+                hit["module"]["name"].as_str().is_some(),
+                "missing module for {mode} ({backend}) hit: {hit}"
+            );
             assert!(hit["module"]["offset"]
                 .as_str()
                 .is_some_and(|value| value.starts_with("0x")));
@@ -910,6 +924,84 @@ fn data_trace_writes_and_accesses_resolve_real_instructions() {
             "trace target exited after {mode} capture"
         );
     }
+
+    let health_value = u64::from_str_radix(health.trim_start_matches("0x"), 16).unwrap();
+    let unaligned = format!("0x{:X}", health_value + 1);
+    let guard = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "trace",
+            "writes",
+            &unaligned,
+            "--size",
+            "16",
+            "--backend",
+            "guard",
+            "--count",
+            "1",
+            "--timeout",
+            "10000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(400));
+    send_trace_command(&mut target, "a");
+    let guard = guard.wait_with_output().unwrap();
+    assert!(
+        guard.status.success(),
+        "unaligned range guard trace failed: {}",
+        String::from_utf8_lossy(&guard.stderr)
+    );
+    let guard: serde_json::Value = serde_json::from_slice(&guard.stdout).unwrap();
+    assert_eq!(guard["data"]["backend"], "guard");
+    assert_eq!(guard["data"]["size"], 16);
+    assert_eq!(guard["data"]["captured_hits"], 1);
+    assert_eq!(
+        guard["data"]["hits"][0]["memory"]["effective_address"],
+        health
+    );
+    assert_eq!(guard["data"]["warnings"].as_array().unwrap().len(), 2);
+    let guard_trace_id = guard["data"]["trace_id"].as_str().unwrap();
+    let guard_replay = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "trace", "show", guard_trace_id])
+        .output()
+        .unwrap();
+    assert!(guard_replay.status.success());
+    let guard_replay: serde_json::Value = serde_json::from_slice(&guard_replay.stdout).unwrap();
+    assert_eq!(guard_replay["data"]["session"]["backend"], "guard");
+    assert_eq!(guard_replay["data"]["session"]["size"], 16);
+    assert_eq!(
+        guard_replay["data"]["hits"][0]["memory"]["effective_address"],
+        health
+    );
+
+    let rejected_hardware = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "trace",
+            "writes",
+            &unaligned,
+            "--size",
+            "16",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(rejected_hardware.status.code(), Some(2));
+    assert!(rejected_hardware.stdout.is_empty());
+    let rejected_hardware: serde_json::Value =
+        serde_json::from_slice(&rejected_hardware.stderr).unwrap();
+    assert!(rejected_hardware["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Hardware watchpoint size"));
 
     let stdin = target.stdin.as_mut().expect("trace target stdin is piped");
     writeln!(stdin, "q").unwrap();
@@ -1536,61 +1628,114 @@ fn tutorial_step5_trace_nop_and_restore_workflow() {
 #[test]
 fn data_trace_timeout_restores_watchpoints() {
     let (mut target, pid, _, health) = start_trace_target();
-    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
-        .args([
-            "--process",
-            &pid.to_string(),
-            "--output",
-            "json",
-            "trace",
-            "writes",
-            &health,
-            "--size",
-            "4",
-            "--timeout",
-            "300",
-        ])
-        .output()
-        .expect("failed to run data trace timeout");
-    assert!(
-        output.status.success(),
-        "data trace timeout failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["data"]["captured_hits"], 0);
-    assert_eq!(json["data"]["timed_out"], true);
-    assert!(json["data"]["trace_id"].as_str().is_some());
+    let health_value = u64::from_str_radix(health.trim_start_matches("0x"), 16).unwrap();
+    let process_backend = WindowsProcessProvider.open(pid).unwrap();
+    let protections_before = process_backend.protection_regions(health_value, 4).unwrap();
+    for backend in ["hardware", "guard"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+            .args([
+                "--process",
+                &pid.to_string(),
+                "--output",
+                "json",
+                "trace",
+                "writes",
+                &health,
+                "--size",
+                "4",
+                "--backend",
+                backend,
+                "--timeout",
+                "300",
+            ])
+            .output()
+            .expect("failed to run data trace timeout");
+        assert!(
+            output.status.success(),
+            "data trace timeout ({backend}) failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["data"]["backend"], backend);
+        assert_eq!(json["data"]["captured_hits"], 0);
+        assert_eq!(json["data"]["timed_out"], true);
+        assert!(json["data"]["trace_id"].as_str().is_some());
 
-    send_trace_command(&mut target, "a");
-    thread::sleep(Duration::from_millis(200));
-    assert!(
-        target.try_wait().unwrap().is_none(),
-        "target crashed after timed-out watchpoint cleanup"
-    );
+        send_trace_command(&mut target, "a");
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            target.try_wait().unwrap().is_none(),
+            "target crashed after timed-out {backend} cleanup"
+        );
+        assert_eq!(
+            process_backend.protection_regions(health_value, 4).unwrap(),
+            protections_before,
+            "{backend} timeout changed target page protection"
+        );
+    }
     send_trace_command(&mut target, "q");
 }
 
 #[test]
 fn ctrl_break_cancels_data_trace_and_restores_watchpoints() {
     let (mut target, pid, _, health) = start_trace_target();
-    let traces_before = persisted_trace_count();
-    let process = start_cancellable_ce(&format!(
-        "--process {pid} trace writes {health} --size 4 --count 100 --timeout 30000"
-    ));
-    thread::sleep(Duration::from_millis(500));
-    send_trace_command(&mut target, "a");
-    thread::sleep(Duration::from_millis(200));
+    for backend in ["hardware", "guard"] {
+        let traces_before = persisted_trace_count();
+        let process = start_cancellable_ce(&format!(
+            "--process {pid} trace writes {health} --size 4 --backend {backend} --count 100 --timeout 30000"
+        ));
+        thread::sleep(Duration::from_millis(500));
+        send_trace_command(&mut target, "a");
+        thread::sleep(Duration::from_millis(200));
 
-    assert_eq!(cancel_cancellable_ce(process), 130);
-    assert_eq!(persisted_trace_count(), traces_before);
-    send_trace_command(&mut target, "a");
-    thread::sleep(Duration::from_millis(200));
-    assert!(
-        target.try_wait().unwrap().is_none(),
-        "target crashed after cancelled watchpoint cleanup"
-    );
+        assert_eq!(cancel_cancellable_ce(process), 130);
+        assert_eq!(persisted_trace_count(), traces_before);
+        send_trace_command(&mut target, "a");
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            target.try_wait().unwrap().is_none(),
+            "target crashed after cancelled {backend} cleanup"
+        );
+    }
     send_trace_command(&mut target, "q");
+}
+
+#[test]
+fn guard_trace_reports_target_exit_without_cleanup_failure() {
+    let (mut target, pid, _, health) = start_trace_target();
+    let trace = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "trace",
+            "accesses",
+            &health,
+            "--backend",
+            "guard",
+            "--count",
+            "100",
+            "--timeout",
+            "10000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(500));
+    target.kill().unwrap();
+    let output = trace.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "guard target-exit trace failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["data"]["backend"], "guard");
+    assert_eq!(json["data"]["target_exited"], true);
+    assert_eq!(json["data"]["timed_out"], false);
+    assert!(json["data"]["trace_id"].as_str().is_some());
 }
 
 #[test]

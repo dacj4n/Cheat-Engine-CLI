@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::engine::backend::BackendModule;
+use crate::engine::backend::{BackendModule, MemoryProtection, ProtectionRegion};
 use crate::engine::debug::{
-    is_breakpoint_exception, is_single_step_exception, DebugEventKind, DebugSessionState,
-    HardwareWatchpointAccess, SuspendedThread, ThreadBackend, ThreadContext,
+    is_breakpoint_exception, is_guard_page_exception, is_single_step_exception, DebugEventKind,
+    DebugSessionState, HardwareWatchpointAccess, SuspendedThread, ThreadBackend, ThreadContext,
     ThreadHardwareWatchpoint,
 };
 use crate::engine::Session;
@@ -110,6 +110,23 @@ pub enum DataTraceAccess {
     Accesses,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DataTraceBackend {
+    #[default]
+    Hardware,
+    Guard,
+}
+
+impl DataTraceBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hardware => "hardware",
+            Self::Guard => "guard",
+        }
+    }
+}
+
 impl DataTraceAccess {
     fn hardware_access(self) -> HardwareWatchpointAccess {
         match self {
@@ -154,13 +171,17 @@ pub struct DataTraceResult {
     pub trace_id: Option<String>,
     pub pid: u32,
     pub access: DataTraceAccess,
+    #[serde(default)]
+    pub backend: DataTraceBackend,
     pub address: String,
-    pub size: u8,
+    pub size: u32,
     pub requested_hits: u64,
     pub captured_hits: u64,
     pub timed_out: bool,
     pub target_exited: bool,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub hits: Vec<DataTraceHit>,
 }
 
@@ -289,20 +310,23 @@ pub fn data(
     session: &Session,
     access: DataTraceAccess,
     address: u64,
-    size: u8,
+    size: u32,
+    backend: DataTraceBackend,
     requested_hits: u64,
     timeout: Duration,
 ) -> Result<DataTraceResult> {
     validate_trace_limits(requested_hits, timeout)?;
-    let architecture = if session.target().info().is_64bit {
-        crate::engine::debug::ThreadArchitecture::X64
-    } else {
-        crate::engine::debug::ThreadArchitecture::X86
-    };
-    crate::engine::debug::validate_hardware_watchpoint(architecture, address, size)?;
+    validate_data_trace(session, address, size, backend)?;
 
     session.start_debugger()?;
-    let result = data_attached(session, access, address, size, requested_hits, timeout);
+    let result = match backend {
+        DataTraceBackend::Hardware => {
+            hardware_data_attached(session, access, address, size, requested_hits, timeout)
+        }
+        DataTraceBackend::Guard => {
+            guard_data_attached(session, access, address, size, requested_hits, timeout)
+        }
+    };
     let debugger_cleanup = session.stop_debugger();
     match (result, debugger_cleanup) {
         (Ok(result), Ok(())) => Ok(result),
@@ -316,11 +340,11 @@ pub fn data(
     }
 }
 
-fn data_attached(
+fn hardware_data_attached(
     session: &Session,
     access: DataTraceAccess,
     address: u64,
-    size: u8,
+    size: u32,
     requested_hits: u64,
     timeout: Duration,
 ) -> Result<DataTraceResult> {
@@ -332,7 +356,9 @@ fn data_attached(
     let mut target_exited = false;
     let startup_complete =
         consume_debugger_startup(session, deadline, interrupt_generation, &mut target_exited)?;
-    let mut watchpoints = HardwareWatchpointSet::new(address, access.hardware_access(), size);
+    let hardware_size = u8::try_from(size).context("Hardware watchpoint size exceeds 8 bytes")?;
+    let mut watchpoints =
+        HardwareWatchpointSet::new(address, access.hardware_access(), hardware_size);
     let mut hits = Vec::new();
     let modules = session.target().backend().modules().unwrap_or_default();
 
@@ -428,6 +454,7 @@ fn data_attached(
         trace_id: None,
         pid: session.target().info().pid,
         access,
+        backend: DataTraceBackend::Hardware,
         address: format!("0x{address:X}"),
         size,
         requested_hits,
@@ -435,8 +462,404 @@ fn data_attached(
         timed_out: !target_exited && captured_hits < requested_hits,
         target_exited,
         duration_ms: elapsed_ms(started),
+        warnings: Vec::new(),
         hits,
     })
+}
+
+const PAGE_GUARD_FLAG: u32 = 0x100;
+const PAGE_NOACCESS_FLAG: u32 = 0x01;
+const WINDOWS_PAGE_SIZE: u64 = 4096;
+
+fn guard_data_attached(
+    session: &Session,
+    access: DataTraceAccess,
+    address: u64,
+    size: u32,
+    requested_hits: u64,
+    timeout: Duration,
+) -> Result<DataTraceResult> {
+    let started = Instant::now();
+    let deadline = started
+        .checked_add(timeout)
+        .context("Trace timeout exceeds the supported monotonic clock range")?;
+    let interrupt_generation = crate::interrupt::generation();
+    let mut target_exited = false;
+    let startup_complete =
+        consume_debugger_startup(session, deadline, interrupt_generation, &mut target_exited)?;
+    if !startup_complete || target_exited || Instant::now() >= deadline {
+        return Ok(DataTraceResult {
+            trace_id: None,
+            pid: session.target().info().pid,
+            access,
+            backend: DataTraceBackend::Guard,
+            address: format!("0x{address:X}"),
+            size,
+            requested_hits,
+            captured_hits: 0,
+            timed_out: !target_exited,
+            target_exited,
+            duration_ms: elapsed_ms(started),
+            warnings: guard_warnings(),
+            hits: Vec::new(),
+        });
+    }
+    let modules = session.target().backend().modules().unwrap_or_default();
+    let mut pages = GuardPageSet::install(session, address, size)?;
+    let mut hits = Vec::new();
+    let mut pending_step: Option<PendingGuardStep> = None;
+
+    let capture_result = (|| -> Result<()> {
+        loop {
+            if pending_step.is_none() {
+                check_cancelled(interrupt_generation)?;
+                if hits.len() as u64 >= requested_hits || Instant::now() >= deadline {
+                    break;
+                }
+            }
+            let wait = if pending_step.is_some() {
+                WAIT_SLICE
+            } else {
+                wait_duration(deadline)
+            };
+            let Some(pending) = session.next_debug_event(wait)? else {
+                continue;
+            };
+            let thread_id = pending.event().thread_id;
+            let mut disposition = None;
+            match &pending.event().kind {
+                DebugEventKind::Exception { code, .. }
+                    if is_single_step_exception(*code)
+                        && pending_step
+                            .as_ref()
+                            .is_some_and(|step| step.thread_id == thread_id) =>
+                {
+                    let step = pending_step.take().expect("pending guard step exists");
+                    disposition = Some(step.finish(session, &mut pages)?);
+                }
+                DebugEventKind::Exception {
+                    code, parameters, ..
+                } if is_guard_page_exception(*code) => {
+                    let exception_access = parameters.first().copied();
+                    let accessed_address = parameters.get(1).copied();
+                    if let Some(accessed_address) = accessed_address {
+                        if pages.contains(accessed_address) {
+                            let thread = thread_backend(session, thread_id)?;
+                            let context = thread.context()?;
+                            let resolved =
+                                resolve_guard_instruction(session, &context, address, size, access);
+                            let requested_access = guard_access_matches(exception_access, access);
+                            let overlaps = resolved.is_some()
+                                || ranges_intersect(accessed_address, 1, address, u64::from(size));
+                            let step = PendingGuardStep::begin(session, thread, thread_id)?;
+                            pending_step = Some(step);
+                            if requested_access && overlaps {
+                                let instruction_address = resolved
+                                    .as_ref()
+                                    .map_or(context.instruction_pointer, |instruction| {
+                                        instruction.address
+                                    });
+                                let next_instruction_address = resolved
+                                    .as_ref()
+                                    .map_or(context.instruction_pointer, |instruction| {
+                                        instruction.next_address
+                                    });
+                                hits.push(DataTraceHit {
+                                    sequence: hits.len() as u64 + 1,
+                                    elapsed_ms: elapsed_ms(started),
+                                    thread_id,
+                                    accessed_address: format!("0x{accessed_address:X}"),
+                                    instruction_address: Some(format!("0x{instruction_address:X}")),
+                                    next_instruction_address: format!(
+                                        "0x{next_instruction_address:X}"
+                                    ),
+                                    instruction: resolved
+                                        .as_ref()
+                                        .map(|instruction| instruction.text.clone()),
+                                    module: trace_module(&modules, instruction_address),
+                                    context: Some(TraceContext::from(&context)),
+                                    memory: resolved.map(|instruction| instruction.memory),
+                                });
+                            }
+                            disposition = Some(crate::engine::debug::ContinueDisposition::Handled);
+                        }
+                    }
+                }
+                DebugEventKind::ProcessExited { .. } => target_exited = true,
+                _ => {}
+            }
+            if let Some(disposition) = disposition {
+                pending.continue_with(disposition)?;
+            } else {
+                pending.continue_recommended()?;
+            }
+            if target_exited {
+                break;
+            }
+        }
+        Ok(())
+    })();
+
+    let step_cleanup = if target_exited {
+        Ok(())
+    } else if let Some(step) = pending_step.take() {
+        step.cleanup(session)
+    } else {
+        Ok(())
+    };
+    let page_cleanup = if target_exited {
+        Ok(())
+    } else {
+        pages.cleanup(session)
+    };
+    combine_guard_results(capture_result, step_cleanup, page_cleanup)?;
+
+    let captured_hits = hits.len() as u64;
+    Ok(DataTraceResult {
+        trace_id: None,
+        pid: session.target().info().pid,
+        access,
+        backend: DataTraceBackend::Guard,
+        address: format!("0x{address:X}"),
+        size,
+        requested_hits,
+        captured_hits,
+        timed_out: !target_exited && captured_hits < requested_hits,
+        target_exited,
+        duration_ms: elapsed_ms(started),
+        warnings: guard_warnings(),
+        hits,
+    })
+}
+
+fn guard_warnings() -> Vec<String> {
+    vec![
+        "PAGE_GUARD is page-granular; unrelated accesses on shared pages are single-stepped and can reduce target performance".into(),
+        "Peer threads are suspended on a best-effort basis while guards are re-armed; accesses from a thread Windows refuses to suspend can be missed".into(),
+    ]
+}
+
+fn guard_access_matches(exception_access: Option<u64>, requested: DataTraceAccess) -> bool {
+    match requested {
+        DataTraceAccess::Writes => exception_access == Some(1),
+        DataTraceAccess::Accesses => matches!(exception_access, Some(0 | 1)),
+    }
+}
+
+fn combine_guard_results(
+    capture: Result<()>,
+    step_cleanup: Result<()>,
+    page_cleanup: Result<()>,
+) -> Result<()> {
+    if step_cleanup.is_ok() && page_cleanup.is_ok() {
+        return capture;
+    }
+    let mut errors = Vec::new();
+    if let Err(error) = capture {
+        errors.push(format!("capture: {error:#}"));
+    }
+    if let Err(error) = step_cleanup {
+        errors.push(format!("single-step cleanup: {error:#}"));
+    }
+    if let Err(error) = page_cleanup {
+        errors.push(format!("page protection cleanup: {error:#}"));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        bail!("guard-page trace failed: {}", errors.join("; "))
+    }
+}
+
+struct GuardPageSet {
+    regions: Vec<ProtectionRegion>,
+    start: u64,
+    end: u64,
+    active: bool,
+}
+
+impl GuardPageSet {
+    fn install(session: &Session, address: u64, size: u32) -> Result<Self> {
+        let start = address & !(WINDOWS_PAGE_SIZE - 1);
+        let requested_end = address
+            .checked_add(u64::from(size))
+            .context("Guard-page trace range overflow")?;
+        let end = requested_end
+            .checked_add(WINDOWS_PAGE_SIZE - 1)
+            .context("Guard-page alignment overflow")?
+            & !(WINDOWS_PAGE_SIZE - 1);
+        let span = usize::try_from(end - start).context("Guard-page span exceeds host range")?;
+        let target = session.target();
+        let regions = target.backend().protection_regions(start, span)?;
+        if regions
+            .iter()
+            .any(|region| region.protection.0 & (PAGE_GUARD_FLAG | PAGE_NOACCESS_FLAG) != 0)
+        {
+            bail!("Guard-page trace refuses PAGE_NOACCESS or pre-existing PAGE_GUARD ownership");
+        }
+        let mut installed: Vec<ProtectionRegion> = Vec::new();
+        for region in &regions {
+            let result = target.backend().protect(
+                region.start,
+                usize::try_from(region.size)?,
+                MemoryProtection(region.protection.0 | PAGE_GUARD_FLAG),
+            );
+            if let Err(error) = result {
+                for rollback in installed.iter().rev() {
+                    let _ = target.backend().protect(
+                        rollback.start,
+                        usize::try_from(rollback.size).unwrap_or(0),
+                        rollback.protection,
+                    );
+                }
+                return Err(error).context("Failed to install guard-page trace protection");
+            }
+            installed.push(*region);
+        }
+        Ok(Self {
+            regions,
+            start,
+            end,
+            active: true,
+        })
+    }
+
+    fn contains(&self, address: u64) -> bool {
+        address >= self.start && address < self.end
+    }
+
+    fn rearm(&mut self, session: &Session) -> Result<()> {
+        let target = session.target();
+        for region in &self.regions {
+            target.backend().protect(
+                region.start,
+                usize::try_from(region.size)?,
+                MemoryProtection(region.protection.0 | PAGE_GUARD_FLAG),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn cleanup(&mut self, session: &Session) -> Result<()> {
+        if !self.active {
+            return Ok(());
+        }
+        let target = session.target();
+        let mut errors = Vec::new();
+        for region in &self.regions {
+            if let Err(error) = target.backend().protect(
+                region.start,
+                usize::try_from(region.size)?,
+                region.protection,
+            ) {
+                errors.push(format!("0x{:X}: {error:#}", region.start));
+            }
+        }
+        self.active = false;
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            bail!("Could not restore all guard pages: {}", errors.join("; "))
+        }
+    }
+}
+
+struct PendingGuardStep {
+    thread_id: u32,
+    thread: Arc<dyn ThreadBackend>,
+    previous_trap_flag: bool,
+    peers: Vec<SuspendedThread>,
+}
+
+impl PendingGuardStep {
+    fn begin(session: &Session, thread: Arc<dyn ThreadBackend>, thread_id: u32) -> Result<Self> {
+        let target = session.target();
+        let debug = target
+            .backend()
+            .debug_backend()
+            .context("The active process backend does not support guard-page tracing")?;
+        let mut peers = Vec::new();
+        for candidate in debug.threads()? {
+            if candidate.id() == thread_id {
+                continue;
+            }
+            match SuspendedThread::acquire(Arc::clone(&candidate)) {
+                Ok(peer) => peers.push(peer),
+                // Threads can remain STILL_ACTIVE while Windows is already
+                // tearing them down and rejecting SuspendThread. Isolation is
+                // therefore best-effort and reported as a public guard warning.
+                Err(_) => continue,
+            }
+        }
+        let previous_trap_flag = match thread.set_trap_flag(true) {
+            Ok(previous) => previous,
+            Err(error) => {
+                resume_peers(peers)?;
+                return Err(error).context("Failed to arm guard-page single-step");
+            }
+        };
+        Ok(Self {
+            thread_id,
+            thread,
+            previous_trap_flag,
+            peers,
+        })
+    }
+
+    fn finish(
+        mut self,
+        _session: &Session,
+        pages: &mut GuardPageSet,
+    ) -> Result<crate::engine::debug::ContinueDisposition> {
+        self.thread.set_trap_flag(self.previous_trap_flag)?;
+        // The caller re-arms before resuming peers, so no other target thread can
+        // access an unguarded page during the one-instruction window.
+        pages.rearm(_session)?;
+        resume_peers(std::mem::take(&mut self.peers))?;
+        Ok(if self.previous_trap_flag {
+            crate::engine::debug::ContinueDisposition::NotHandled
+        } else {
+            crate::engine::debug::ContinueDisposition::Handled
+        })
+    }
+
+    fn cleanup(mut self, _session: &Session) -> Result<()> {
+        let suspended = SuspendedThread::acquire(Arc::clone(&self.thread))?;
+        suspended.set_trap_flag(self.previous_trap_flag)?;
+        suspended.resume()?;
+        resume_peers(std::mem::take(&mut self.peers))
+    }
+}
+
+fn resume_peers(peers: Vec<SuspendedThread>) -> Result<()> {
+    let mut errors = Vec::new();
+    for peer in peers {
+        let id = peer.id();
+        if let Err(error) = peer.resume() {
+            errors.push(format!("thread {id}: {error:#}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        bail!(
+            "Could not resume guard-page peer threads: {}",
+            errors.join("; ")
+        )
+    }
+}
+
+fn thread_backend(session: &Session, thread_id: u32) -> Result<Arc<dyn ThreadBackend>> {
+    let target = session.target();
+    let backend = target
+        .backend()
+        .debug_backend()
+        .context("The active process backend does not support thread contexts")?;
+    backend
+        .threads()?
+        .into_iter()
+        .find(|thread| thread.id() == thread_id)
+        .with_context(|| format!("Debug event thread {thread_id} is no longer available"))
 }
 
 fn thread_context(session: &Session, thread_id: u32) -> Result<ThreadContext> {
@@ -636,6 +1059,7 @@ impl HardwareWatchpointSet {
 #[derive(Debug)]
 struct ResolvedInstruction {
     address: u64,
+    next_address: u64,
     text: String,
     memory: DataTraceMemory,
 }
@@ -644,7 +1068,7 @@ fn resolve_accessing_instruction(
     session: &Session,
     context: &ThreadContext,
     watched_address: u64,
-    watched_size: u8,
+    watched_size: u32,
     access: DataTraceAccess,
 ) -> Option<ResolvedInstruction> {
     use iced_x86::{Decoder, DecoderOptions, Formatter, InstructionInfoFactory, IntelFormatter};
@@ -717,11 +1141,87 @@ fn resolve_accessing_instruction(
         formatter.format(&instruction, &mut text);
         best = Some(ResolvedInstruction {
             address: start,
+            next_address: next_ip,
             text,
             memory,
         });
     }
     best
+}
+
+fn resolve_guard_instruction(
+    session: &Session,
+    context: &ThreadContext,
+    watched_address: u64,
+    watched_size: u32,
+    access: DataTraceAccess,
+) -> Option<ResolvedInstruction> {
+    use iced_x86::{Decoder, DecoderOptions, Formatter, InstructionInfoFactory, IntelFormatter};
+
+    let instruction_ip = context.instruction_pointer;
+    let bitness = match context.architecture {
+        crate::engine::debug::ThreadArchitecture::X86 => 32,
+        crate::engine::debug::ThreadArchitecture::X64 => 64,
+    };
+    let target = session.target();
+    let mut bytes = [0u8; 15];
+    let outcome = target.backend().read(instruction_ip, &mut bytes).ok()?;
+    if outcome.actual == 0 {
+        return None;
+    }
+    let mut decoder = Decoder::with_ip(
+        bitness,
+        &bytes[..outcome.actual],
+        instruction_ip,
+        DecoderOptions::NONE,
+    );
+    let instruction = decoder.decode();
+    if instruction.is_invalid() {
+        return None;
+    }
+    let mut factory = InstructionInfoFactory::new();
+    let info = factory.info(&instruction);
+    let memory = info.used_memory().iter().find_map(|memory| {
+        if !access_matches(memory.access(), access) {
+            return None;
+        }
+        let address = memory.virtual_address(0, |register, _, _| {
+            register_value(context, instruction.next_ip(), register)
+        })?;
+        let memory_size = memory.memory_size().size().max(1) as u64;
+        if !ranges_intersect(
+            address,
+            memory_size,
+            watched_address,
+            u64::from(watched_size),
+        ) {
+            return None;
+        }
+        Some(DataTraceMemory {
+            effective_address: format!("0x{address:X}"),
+            size: memory.memory_size().size().max(1) as u32,
+            access: op_access_name(memory.access()).to_string(),
+            base_register: register_name(memory.base()),
+            base_value: register_value(context, instruction.next_ip(), memory.base())
+                .filter(|_| memory.base() != iced_x86::Register::None)
+                .map(|value| format!("0x{value:X}")),
+            index_register: register_name(memory.index()),
+            index_value: register_value(context, instruction.next_ip(), memory.index())
+                .filter(|_| memory.index() != iced_x86::Register::None)
+                .map(|value| format!("0x{value:X}")),
+            scale: memory.scale(),
+            displacement: format!("0x{:X}", memory.displacement()),
+        })
+    })?;
+    let mut formatter = IntelFormatter::new();
+    let mut text = String::new();
+    formatter.format(&instruction, &mut text);
+    Some(ResolvedInstruction {
+        address: instruction_ip,
+        next_address: instruction.next_ip(),
+        text,
+        memory,
+    })
 }
 
 fn register_name(register: iced_x86::Register) -> Option<String> {
@@ -819,6 +1319,31 @@ fn validate_trace_limits(requested_hits: u64, timeout: Duration) -> Result<()> {
     }
     if timeout > MAX_TRACE_TIMEOUT {
         bail!("Trace timeout must not exceed 3600000 milliseconds");
+    }
+    Ok(())
+}
+
+fn validate_data_trace(
+    session: &Session,
+    address: u64,
+    size: u32,
+    backend: DataTraceBackend,
+) -> Result<()> {
+    if size == 0 || size > 1_048_576 {
+        bail!("Data trace size must be between 1 and 1048576 bytes");
+    }
+    address
+        .checked_add(u64::from(size))
+        .context("Data trace range overflow")?;
+    if backend == DataTraceBackend::Hardware {
+        let architecture = if session.target().info().is_64bit {
+            crate::engine::debug::ThreadArchitecture::X64
+        } else {
+            crate::engine::debug::ThreadArchitecture::X86
+        };
+        let hardware_size =
+            u8::try_from(size).context("Hardware watchpoint size must be 1, 2, 4, or 8 bytes")?;
+        crate::engine::debug::validate_hardware_watchpoint(architecture, address, hardware_size)?;
     }
     Ok(())
 }

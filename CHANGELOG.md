@@ -14,6 +14,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Versioned immutable trace-session journals for completed execute/write/access traces, with full target identity and bounded hit context, plus targetless read-only `trace list/show` in table, JSON, and raw formats.
 - Stable trace session/hit page envelopes: list filtering by kind and target PID; hit filtering by thread or case-insensitive instruction address/text; first-hit-per-instruction deduplication; bounded offset/limit output. Trace sessions now appear as released state inventory entries and participate in retention-aware quarantine pruning.
 - Additive schema-v1 trace hit context with module identity/offset and normalized x86/x64 general registers, plus targetless case-insensitive module name/path filtering.
+- Explicit page-guard backend for write/access traces over unaligned 1-byte to 1-MiB ranges, with exact page-protection and Trap Flag restoration, best-effort peer isolation, backend-aware persistence, and x64/WOW64 completion/timeout/Ctrl+C/target-exit gates.
 
 ### Changed
 
@@ -22,7 +23,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 219 Rust tests pass with 0 failed and 0 ignored at the previous trace-query gate; the current register/module-context increment is covered by real execute/data trace targets and the full suite before commit.
+- 220 Rust tests pass with 0 failed and 0 ignored, including hardware/page-guard data traces, unaligned ranges larger than DR capacity, persisted backend replay, x64/WOW64 context, timeout, Ctrl+C, target exit, and post-trace target liveness.
 
 ## [0.2.0] - 2026-08-04
 

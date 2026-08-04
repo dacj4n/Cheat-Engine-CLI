@@ -236,10 +236,13 @@ pub enum TraceCmd {
     /// Find instructions that write a data address
     Writes {
         address: String,
-        /// Watched byte width; the address must have matching alignment
-        #[arg(long, default_value = "4", value_parser = parse_watchpoint_size)]
-        size: u8,
-        /// Number of hardware-watchpoint hits to capture
+        /// Watched byte width (hardware: 1/2/4/8 aligned; guard: up to 1 MiB)
+        #[arg(long, default_value = "4", value_parser = parse_trace_data_size)]
+        size: u32,
+        /// Data-breakpoint implementation; guard is page-granular and slower
+        #[arg(long, value_enum, default_value = "hardware")]
+        backend: TraceDataBackend,
+        /// Number of data-breakpoint hits to capture
         #[arg(long, default_value = "1", value_parser = parse_trace_count)]
         count: u64,
         /// Overall debugger startup and capture timeout in milliseconds
@@ -249,10 +252,13 @@ pub enum TraceCmd {
     /// Find instructions that read or write a data address
     Accesses {
         address: String,
-        /// Watched byte width; the address must have matching alignment
-        #[arg(long, default_value = "4", value_parser = parse_watchpoint_size)]
-        size: u8,
-        /// Number of hardware-watchpoint hits to capture
+        /// Watched byte width (hardware: 1/2/4/8 aligned; guard: up to 1 MiB)
+        #[arg(long, default_value = "4", value_parser = parse_trace_data_size)]
+        size: u32,
+        /// Data-breakpoint implementation; guard is page-granular and slower
+        #[arg(long, value_enum, default_value = "hardware")]
+        backend: TraceDataBackend,
+        /// Number of data-breakpoint hits to capture
         #[arg(long, default_value = "1", value_parser = parse_trace_count)]
         count: u64,
         /// Overall debugger startup and capture timeout in milliseconds
@@ -266,6 +272,12 @@ pub enum TraceKindFilter {
     Execute,
     Writes,
     Accesses,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum TraceDataBackend {
+    Hardware,
+    Guard,
 }
 
 #[derive(Subcommand, Debug)]
@@ -515,13 +527,13 @@ fn parse_trace_timeout(value: &str) -> Result<u64, String> {
     }
 }
 
-fn parse_watchpoint_size(value: &str) -> Result<u8, String> {
-    match value {
-        "1" => Ok(1),
-        "2" => Ok(2),
-        "4" => Ok(4),
-        "8" => Ok(8),
-        _ => Err("watchpoint size must be 1, 2, 4, or 8 bytes".to_string()),
+fn parse_trace_data_size(value: &str) -> Result<u32, String> {
+    let size = value
+        .parse::<u32>()
+        .map_err(|_| "trace size must be a positive integer".to_string())?;
+    match size {
+        1..=1_048_576 => Ok(size),
+        _ => Err("trace size must be between 1 and 1048576 bytes".to_string()),
     }
 }
 

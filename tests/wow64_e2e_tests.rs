@@ -95,6 +95,7 @@ fn wow64_context_trace_and_code_injection_restore_gate() {
     assert_eq!(context.architecture, ThreadArchitecture::X86);
     assert!(context.instruction_pointer <= u64::from(u32::MAX));
     assert!(context.stack_pointer <= u64::from(u32::MAX));
+    let initial_trap_flag = context.flags & 0x100;
     suspended.resume().unwrap();
 
     let engine = ce::engine::Engine::new();
@@ -198,6 +199,64 @@ fn wow64_context_trace_and_code_injection_restore_gate() {
         );
     }
     wait_for_i32(&engine, health, 98);
+    let protections_before_guard = backend.protection_regions(health, 16).unwrap();
+
+    let guard_trace = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "trace",
+            "writes",
+            &format!("0x{:X}", health + 1),
+            "--size",
+            "16",
+            "--backend",
+            "guard",
+            "--count",
+            "1",
+            "--timeout",
+            "10000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(400));
+    send_command(&mut target, "c");
+    let guard_output = guard_trace.wait_with_output().unwrap();
+    assert!(
+        guard_output.status.success(),
+        "WOW64 guard trace failed: {}",
+        String::from_utf8_lossy(&guard_output.stderr)
+    );
+    let guard_json: serde_json::Value = serde_json::from_slice(&guard_output.stdout).unwrap();
+    assert_eq!(guard_json["data"]["backend"], "guard");
+    assert_eq!(guard_json["data"]["captured_hits"], 1);
+    assert_eq!(
+        guard_json["data"]["hits"][0]["context"]["architecture"],
+        "x86"
+    );
+    wait_for_i32(&engine, health, 97);
+    assert_eq!(
+        backend.protection_regions(health, 16).unwrap(),
+        protections_before_guard
+    );
+    let thread = debug.threads().unwrap().into_iter().next().unwrap();
+    let suspended = SuspendedThread::acquire(thread).unwrap();
+    assert_eq!(
+        suspended.context().unwrap().flags & 0x100,
+        initial_trap_flag
+    );
+    suspended.resume().unwrap();
+    ce::engine::memory::write_memory(
+        &engine,
+        health as usize,
+        "98",
+        &ce::engine::scan::types::ValueType::I32,
+    )
+    .unwrap();
 
     let applied = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([

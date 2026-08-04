@@ -77,7 +77,8 @@ pub struct TraceSummary {
     pub kind: TraceKind,
     pub target: TargetIdentity,
     pub address: String,
-    pub size: Option<u8>,
+    pub size: Option<u32>,
+    pub backend: Option<crate::engine::trace::DataTraceBackend>,
     pub requested_hits: u64,
     pub captured_hits: u64,
     pub completion: TraceCompletion,
@@ -393,8 +394,15 @@ fn validate(record: &TraceRecord) -> Result<()> {
         _ => bail!("Trace session kind and data access are inconsistent"),
     }
     if let StoredTraceResult::Writes(result) | StoredTraceResult::Accesses(result) = &record.trace {
-        if !matches!(result.size, 1 | 2 | 4 | 8) {
+        if result.size == 0 || result.size > 1_048_576 {
             bail!("Trace session watchpoint size is invalid");
+        }
+        if result.backend == crate::engine::trace::DataTraceBackend::Hardware {
+            let valid =
+                matches!(result.size, 1 | 2 | 4) || (result.size == 8 && record.target.is_64bit);
+            if !valid {
+                bail!("Trace session hardware-watchpoint size is invalid");
+            }
         }
     }
     Ok(())
@@ -402,39 +410,51 @@ fn validate(record: &TraceRecord) -> Result<()> {
 
 fn summary(record: &TraceRecord) -> Result<TraceSummary> {
     validate(record)?;
-    let (kind, address, size, requested_hits, captured_hits, timed_out, target_exited, duration_ms) =
-        match &record.trace {
-            StoredTraceResult::Execute(result) => (
-                TraceKind::Execute,
-                result.address.clone(),
-                None,
-                result.requested_hits,
-                result.captured_hits,
-                result.timed_out,
-                result.target_exited,
-                result.duration_ms,
-            ),
-            StoredTraceResult::Writes(result) => (
-                TraceKind::Writes,
-                result.address.clone(),
-                Some(result.size),
-                result.requested_hits,
-                result.captured_hits,
-                result.timed_out,
-                result.target_exited,
-                result.duration_ms,
-            ),
-            StoredTraceResult::Accesses(result) => (
-                TraceKind::Accesses,
-                result.address.clone(),
-                Some(result.size),
-                result.requested_hits,
-                result.captured_hits,
-                result.timed_out,
-                result.target_exited,
-                result.duration_ms,
-            ),
-        };
+    let (
+        kind,
+        address,
+        size,
+        backend,
+        requested_hits,
+        captured_hits,
+        timed_out,
+        target_exited,
+        duration_ms,
+    ) = match &record.trace {
+        StoredTraceResult::Execute(result) => (
+            TraceKind::Execute,
+            result.address.clone(),
+            None,
+            None,
+            result.requested_hits,
+            result.captured_hits,
+            result.timed_out,
+            result.target_exited,
+            result.duration_ms,
+        ),
+        StoredTraceResult::Writes(result) => (
+            TraceKind::Writes,
+            result.address.clone(),
+            Some(result.size),
+            Some(result.backend),
+            result.requested_hits,
+            result.captured_hits,
+            result.timed_out,
+            result.target_exited,
+            result.duration_ms,
+        ),
+        StoredTraceResult::Accesses(result) => (
+            TraceKind::Accesses,
+            result.address.clone(),
+            Some(result.size),
+            Some(result.backend),
+            result.requested_hits,
+            result.captured_hits,
+            result.timed_out,
+            result.target_exited,
+            result.duration_ms,
+        ),
+    };
     let completion = if target_exited {
         TraceCompletion::TargetExited
     } else if timed_out {
@@ -449,6 +469,7 @@ fn summary(record: &TraceRecord) -> Result<TraceSummary> {
         target: record.target.clone(),
         address,
         size,
+        backend,
         requested_hits,
         captured_hits,
         completion,

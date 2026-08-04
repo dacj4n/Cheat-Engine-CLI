@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 const STATUS_BREAKPOINT: u32 = 0x8000_0003;
 const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
+const STATUS_GUARD_PAGE_VIOLATION: u32 = 0x8000_0001;
 const STATUS_WX86_BREAKPOINT: u32 = 0x4000_001F;
 const STATUS_WX86_SINGLE_STEP: u32 = 0x4000_001E;
 
@@ -23,6 +24,10 @@ pub(crate) fn is_breakpoint_exception(code: u32) -> bool {
 
 pub(crate) fn is_single_step_exception(code: u32) -> bool {
     matches!(code, STATUS_SINGLE_STEP | STATUS_WX86_SINGLE_STEP)
+}
+
+pub(crate) fn is_guard_page_exception(code: u32) -> bool {
+    code == STATUS_GUARD_PAGE_VIOLATION
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +115,11 @@ pub trait ThreadBackend: Debug + Send + Sync {
     fn suspend(&self) -> Result<u32>;
     fn resume(&self) -> Result<u32>;
     fn context(&self) -> Result<ThreadContext>;
+    /// Set or clear EFLAGS.TF while the caller owns a stopped thread, returning
+    /// the previous bit so debugger features can restore target state exactly.
+    fn set_trap_flag(&self, _enabled: bool) -> Result<bool> {
+        bail!("This thread backend does not support Trap Flag updates")
+    }
     fn is_alive(&self) -> Result<bool> {
         Ok(true)
     }
@@ -255,6 +265,10 @@ impl SuspendedThread {
 
     pub fn context(&self) -> Result<ThreadContext> {
         self.thread.context()
+    }
+
+    pub fn set_trap_flag(&self, enabled: bool) -> Result<bool> {
+        self.thread.set_trap_flag(enabled)
     }
 
     pub fn is_alive(&self) -> Result<bool> {

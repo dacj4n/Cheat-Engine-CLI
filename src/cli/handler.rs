@@ -8,7 +8,7 @@ use std::str::FromStr;
 
 use crate::cli::app::{
     Cli, Cmd, FreezeCmd, PatchCmd, RecoverCmd, RecoverDomain, ScanCmd, ScriptCmd, StateCmd,
-    TableCmd, TableSymbolCmd, TraceCmd, TraceKindFilter,
+    TableCmd, TableSymbolCmd, TraceCmd, TraceDataBackend, TraceKindFilter,
 };
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
@@ -882,6 +882,7 @@ fn handle_trace(
         TraceCmd::Writes {
             address,
             size,
+            backend,
             count,
             timeout,
         } => {
@@ -895,6 +896,7 @@ fn handle_trace(
                     access: crate::engine::trace::DataTraceAccess::Writes,
                     address,
                     size,
+                    backend: trace_data_backend(backend),
                     count,
                     timeout,
                 },
@@ -904,6 +906,7 @@ fn handle_trace(
         TraceCmd::Accesses {
             address,
             size,
+            backend,
             count,
             timeout,
         } => {
@@ -917,6 +920,7 @@ fn handle_trace(
                     access: crate::engine::trace::DataTraceAccess::Accesses,
                     address,
                     size,
+                    backend: trace_data_backend(backend),
                     count,
                     timeout,
                 },
@@ -934,10 +938,18 @@ fn trace_kind(kind: TraceKindFilter) -> crate::storage::trace_store::TraceKind {
     }
 }
 
+fn trace_data_backend(backend: TraceDataBackend) -> crate::engine::trace::DataTraceBackend {
+    match backend {
+        TraceDataBackend::Hardware => crate::engine::trace::DataTraceBackend::Hardware,
+        TraceDataBackend::Guard => crate::engine::trace::DataTraceBackend::Guard,
+    }
+}
+
 struct DataTraceRequest {
     access: crate::engine::trace::DataTraceAccess,
     address: String,
-    size: u8,
+    size: u32,
+    backend: crate::engine::trace::DataTraceBackend,
     count: u64,
     timeout: u64,
 }
@@ -954,6 +966,7 @@ fn handle_data_trace(
         request.access,
         address,
         request.size,
+        request.backend,
         request.count,
         std::time::Duration::from_millis(request.timeout),
     )?;
@@ -978,6 +991,7 @@ fn render_trace_summaries(
             "Target",
             "Address",
             "Size",
+            "Backend",
             "Hits",
             "Status",
             "Duration",
@@ -992,6 +1006,9 @@ fn render_trace_summaries(
                 trace
                     .size
                     .map_or_else(|| "-".into(), |size| size.to_string()),
+                trace
+                    .backend
+                    .map_or_else(|| "-".into(), |backend| backend.as_str().into()),
                 format!("{}/{}", trace.captured_hits, trace.requested_hits),
                 trace.completion.as_str().into(),
                 trace.duration_ms.to_string(),
@@ -1160,14 +1177,18 @@ fn render_data_trace(
                 "complete"
             };
             println!(
-                "Trace {} {access} {} ({} byte): {}/{} hits, {} ms ({status})",
+                "Trace {} {access} {} ({} byte, {}): {}/{} hits, {} ms ({status})",
                 result.trace_id.as_deref().unwrap_or("<not-stored>"),
                 result.address,
                 result.size,
+                result.backend.as_str(),
                 result.captured_hits,
                 result.requested_hits,
                 result.duration_ms
             );
+            for warning in &result.warnings {
+                println!("Warning: {warning}");
+            }
             if !result.hits.is_empty() {
                 crate::output::print_results(
                     output,

@@ -108,6 +108,7 @@ pub struct TraceListQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceHitQuery {
     pub thread_id: Option<u32>,
+    pub module: Option<String>,
     pub instruction: Option<String>,
     pub unique_instruction: bool,
     pub offset: usize,
@@ -117,7 +118,7 @@ pub struct TraceHitQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum StoredTraceHit {
-    Execute(crate::engine::trace::ExecuteTraceHit),
+    Execute(Box<crate::engine::trace::ExecuteTraceHit>),
     Data(Box<crate::engine::trace::DataTraceHit>),
 }
 
@@ -224,9 +225,18 @@ pub fn show_page(id: &str, query: &TraceHitQuery) -> Result<TraceHitPage> {
         .instruction
         .as_deref()
         .map(|value| value.to_ascii_lowercase());
+    let module_filter = query
+        .module
+        .as_deref()
+        .map(|value| value.to_ascii_lowercase());
     let mut seen = HashSet::new();
     let filtered = trace_hits(&record)
         .into_iter()
+        .filter(|hit| {
+            module_filter
+                .as_deref()
+                .is_none_or(|needle| hit_matches_module(hit, needle))
+        })
         .filter(|hit| {
             query
                 .thread_id
@@ -478,6 +488,7 @@ fn trace_hits(record: &TraceRecord) -> Vec<StoredTraceHit> {
             .hits
             .iter()
             .cloned()
+            .map(Box::new)
             .map(StoredTraceHit::Execute)
             .collect(),
         StoredTraceResult::Writes(result) | StoredTraceResult::Accesses(result) => result
@@ -515,6 +526,17 @@ fn hit_matches_instruction(hit: &StoredTraceHit, needle: &str) -> bool {
                     .is_some_and(|instruction| instruction.to_ascii_lowercase().contains(needle))
         }
     }
+}
+
+fn hit_matches_module(hit: &StoredTraceHit, needle: &str) -> bool {
+    let module = match hit {
+        StoredTraceHit::Execute(hit) => hit.module.as_ref(),
+        StoredTraceHit::Data(hit) => hit.module.as_ref(),
+    };
+    module.is_some_and(|module| {
+        module.name.to_ascii_lowercase().contains(needle)
+            || module.path.to_ascii_lowercase().contains(needle)
+    })
 }
 
 fn hit_instruction_key(hit: &StoredTraceHit) -> String {

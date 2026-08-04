@@ -209,6 +209,9 @@ pub enum TraceCmd {
         /// Filter hits by thread ID
         #[arg(long, value_parser = parse_positive_u32)]
         thread: Option<u32>,
+        /// Case-insensitive module name or path substring
+        #[arg(long)]
+        module: Option<String>,
         /// Case-insensitive address or decoded-instruction substring
         #[arg(long)]
         instruction: Option<String>,

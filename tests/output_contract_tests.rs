@@ -688,6 +688,16 @@ fn execute_trace_is_finite_json_and_leaves_the_target_running() {
     assert_eq!(json["data"]["timed_out"], false);
     assert_eq!(json["data"]["target_exited"], false);
     assert_eq!(json["data"]["hits"].as_array().unwrap().len(), 2);
+    assert!(json["data"]["hits"][0]["module"]["name"]
+        .as_str()
+        .is_some_and(|name| name.ends_with(".exe")));
+    assert_eq!(
+        json["data"]["hits"][0]["context"]["instruction_pointer"],
+        address
+    );
+    assert!(json["data"]["hits"][0]["context"]["stack_pointer"]
+        .as_str()
+        .is_some_and(|value| value.starts_with("0x")));
     let trace_id = json["data"]["trace_id"].as_str().unwrap();
     assert!(trace_id.starts_with(&format!("trace-{pid}-")));
     assert!(target.try_wait().unwrap().is_none());
@@ -755,6 +765,23 @@ fn execute_trace_is_finite_json_and_leaves_the_target_running() {
     let unique: serde_json::Value = serde_json::from_slice(&unique.stdout).unwrap();
     assert_eq!(unique["data"]["filtered_hits"], 1);
     assert_eq!(unique["data"]["hits"][0]["instruction_address"], address);
+
+    let module_name = json["data"]["hits"][0]["module"]["name"].as_str().unwrap();
+    let by_module = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output",
+            "json",
+            "trace",
+            "show",
+            trace_id,
+            "--module",
+            &module_name.to_ascii_uppercase(),
+        ])
+        .output()
+        .unwrap();
+    assert!(by_module.status.success());
+    let by_module: serde_json::Value = serde_json::from_slice(&by_module.stdout).unwrap();
+    assert_eq!(by_module["data"]["filtered_hits"], 2);
 
     let thread_value = json["data"]["hits"][0]["thread_id"].as_u64().unwrap();
     let expected_thread_hits = json["data"]["hits"]
@@ -867,6 +894,16 @@ fn data_trace_writes_and_accesses_resolve_real_instructions() {
             assert_eq!(hit["memory"]["effective_address"], health);
             assert!(hit["memory"]["base_register"].as_str().is_some());
             assert!(hit["memory"]["base_value"].as_str().is_some());
+            assert!(hit["module"]["name"].as_str().is_some());
+            assert!(hit["module"]["offset"]
+                .as_str()
+                .is_some_and(|value| value.starts_with("0x")));
+            assert!(hit["context"]["instruction_pointer"]
+                .as_str()
+                .is_some_and(|value| value.starts_with("0x")));
+            assert!(hit["context"]["flags"]
+                .as_str()
+                .is_some_and(|value| value.starts_with("0x")));
         }
         assert!(
             target.try_wait().unwrap().is_none(),

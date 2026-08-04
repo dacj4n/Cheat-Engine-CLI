@@ -257,17 +257,17 @@ ce --process 1234 --output json trace execute 0x7FF612341000 --count 1
 ce --process 1234 trace writes game.exe+0x4560 --size 4 --count 3 --timeout 10000
 ce --process 1234 trace accesses game.exe+0x4560 --size 4 --count 3 --timeout 10000
 ce trace list --kind writes --pid 1234 --offset 0 --limit 20
-ce trace show TRACE_ID --thread 4321 --instruction "mov" --offset 0 --limit 100
+ce trace show TRACE_ID --thread 4321 --module game.exe --instruction "mov" --offset 0 --limit 100
 ce trace show TRACE_ID --unique-instruction
 ```
 
-`trace execute` automatically attaches the debugger, consumes startup events, owns and restores its INT3 breakpoint, captures the requested finite number of hits, and detaches. Each hit contains its sequence, elapsed milliseconds, thread ID, and instruction address.
+`trace execute` automatically attaches the debugger, consumes startup events, owns and restores its INT3 breakpoint, captures the requested finite number of hits, and detaches. Each new hit contains its sequence, elapsed milliseconds, thread ID, instruction address, owning module identity/offset, and a normalized x86/x64 general-register context.
 
 `trace writes` answers “what writes this address”; `trace accesses` captures reads and writes. They install a hardware data breakpoint in an available DR0-DR3 slot of every usable target thread, synchronize newly created threads, attribute each hit to the decoded instruction and restore only the slots they own. Each resolved data hit includes the matching memory operand's effective address, access width/type, displacement, and the relevant base/index register names and values. `--size` accepts 1, 2, 4, or 8 bytes; the address must be naturally aligned, and 8-byte watchpoints require an x64 target. Hardware limits mean a trace can fail clearly when every debug-register slot is already occupied.
 
 After debugger cleanup succeeds, each completed, timed-out, or target-exited trace is atomically published as an immutable schema-v1 session and the capture output includes its `trace_id`. The journal stores the exact target identity and all bounded hit context. `trace list` and `trace show TRACE_ID` require no target and are strictly read-only. Startup/capture failure, Ctrl+C, cleanup failure, or persistence failure never publishes a partial JSON record; corrupt records fail listing instead of being skipped.
 
-`trace list` has bounded offset/limit paging and filters by trace kind or persisted target PID. `trace show` pages hits and can filter by thread ID or a case-insensitive instruction-address/decoded-text substring. `--unique-instruction` keeps the first matching hit for each instruction address before paging. JSON reports total, filtered, returned, has-more, and next-offset fields. Persisted traces appear as released entries in `state list`; retention-aware `state prune` moves eligible sessions to `pruned/traces` alongside other quarantined journals.
+`trace list` has bounded offset/limit paging and filters by trace kind or persisted target PID. `trace show` pages hits and can filter by thread ID, a case-insensitive module name/path substring, or a case-insensitive instruction-address/decoded-text substring. `--unique-instruction` keeps the first matching hit for each instruction address before paging. JSON reports total, filtered, returned, has-more, and next-offset fields. Persisted traces appear as released entries in `state list`; retention-aware `state prune` moves eligible sessions to `pruned/traces` alongside other quarantined journals. Older schema-v1 journals without the additive module/context fields remain readable.
 
 Table output is a compact summary and hit table. JSON is one command-result object. Raw execution hits are `address<TAB>thread-id`; raw data hits add the decoded instruction as a third field. Timeout is a normal finite result: the command succeeds with `timed_out=true` and any partial hits. Ctrl+C returns exit code 130, but still restores INT3/DR state and detaches. Counts are limited to 10,000 and timeout to one hour.
 

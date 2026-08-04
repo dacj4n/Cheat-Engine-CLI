@@ -841,6 +841,7 @@ fn handle_trace(
         TraceCmd::Show {
             id,
             thread,
+            module,
             instruction,
             unique_instruction,
             offset,
@@ -850,6 +851,7 @@ fn handle_trace(
                 &id,
                 &crate::storage::trace_store::TraceHitQuery {
                     thread_id: thread,
+                    module,
                     instruction,
                     unique_instruction,
                     offset,
@@ -1026,6 +1028,10 @@ fn render_trace_hits(
                 hit.elapsed_ms.to_string(),
                 hit.thread_id.to_string(),
                 hit.instruction_address.clone(),
+                hit.module
+                    .as_ref()
+                    .map(|module| module.name.clone())
+                    .unwrap_or_else(|| "-".into()),
                 "-".into(),
                 "-".into(),
             ],
@@ -1036,6 +1042,10 @@ fn render_trace_hits(
                 hit.instruction_address
                     .clone()
                     .unwrap_or_else(|| hit.next_instruction_address.clone()),
+                hit.module
+                    .as_ref()
+                    .map(|module| module.name.clone())
+                    .unwrap_or_else(|| "-".into()),
                 hit.instruction
                     .clone()
                     .unwrap_or_else(|| "<unresolved>".into()),
@@ -1060,6 +1070,7 @@ fn render_trace_hits(
             "Elapsed (ms)",
             "Thread",
             "Instruction",
+            "Module",
             "Code",
             "Memory",
         ],

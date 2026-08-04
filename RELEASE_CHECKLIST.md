@@ -13,6 +13,7 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Add preview-first, retention-bounded state pruning with released-ownership and script-reference gates
 - [x] Add immutable persistent trace-hit sessions with targetless read-only list/show
 - [x] Add trace kind/PID/thread/instruction/unique filters, bounded paging, inventory, and retention-aware pruning
+- [x] Persist module identity and normalized x86/x64 register context for new trace hits, with offline module filtering and backward-compatible reads
 - [ ] Add automatic pointer-map generation, traversal, and rescan
 - [ ] Add structure definition, snapshots, and comparison
 - [ ] Add multi-instruction AA and Shared Code conditional injection

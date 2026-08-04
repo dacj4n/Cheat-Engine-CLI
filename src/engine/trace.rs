@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::engine::backend::BackendModule;
 use crate::engine::debug::{
     is_breakpoint_exception, is_single_step_exception, DebugEventKind, DebugSessionState,
     HardwareWatchpointAccess, SuspendedThread, ThreadBackend, ThreadContext,
@@ -24,6 +25,68 @@ pub struct ExecuteTraceHit {
     pub elapsed_ms: u64,
     pub thread_id: u32,
     pub instruction_address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<TraceModule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TraceContext>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceModule {
+    pub name: String,
+    pub path: String,
+    pub base_address: String,
+    pub offset: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceContext {
+    pub architecture: crate::engine::debug::ThreadArchitecture,
+    pub instruction_pointer: String,
+    pub stack_pointer: String,
+    pub frame_pointer: String,
+    pub flags: String,
+    pub rax: String,
+    pub rbx: String,
+    pub rcx: String,
+    pub rdx: String,
+    pub rsi: String,
+    pub rdi: String,
+    pub r8: String,
+    pub r9: String,
+    pub r10: String,
+    pub r11: String,
+    pub r12: String,
+    pub r13: String,
+    pub r14: String,
+    pub r15: String,
+}
+
+impl From<&ThreadContext> for TraceContext {
+    fn from(context: &ThreadContext) -> Self {
+        let hex = |value| format!("0x{value:X}");
+        Self {
+            architecture: context.architecture,
+            instruction_pointer: hex(context.instruction_pointer),
+            stack_pointer: hex(context.stack_pointer),
+            frame_pointer: hex(context.frame_pointer),
+            flags: hex(context.flags),
+            rax: hex(context.rax),
+            rbx: hex(context.rbx),
+            rcx: hex(context.rcx),
+            rdx: hex(context.rdx),
+            rsi: hex(context.rsi),
+            rdi: hex(context.rdi),
+            r8: hex(context.r8),
+            r9: hex(context.r9),
+            r10: hex(context.r10),
+            r11: hex(context.r11),
+            r12: hex(context.r12),
+            r13: hex(context.r13),
+            r14: hex(context.r14),
+            r15: hex(context.r15),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +128,10 @@ pub struct DataTraceHit {
     pub instruction_address: Option<String>,
     pub next_instruction_address: String,
     pub instruction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<TraceModule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TraceContext>,
     pub memory: Option<DataTraceMemory>,
 }
 
@@ -144,6 +211,7 @@ fn execute_attached(
     let interrupt_generation = crate::interrupt::generation();
     let mut target_exited = false;
     let mut startup_complete = false;
+    let modules = session.target().backend().modules().unwrap_or_default();
 
     while Instant::now() < deadline && !startup_complete {
         check_cancelled(interrupt_generation)?;
@@ -175,12 +243,21 @@ fn execute_attached(
                 DebugEventKind::SoftwareBreakpoint {
                     address: hit_address,
                     ..
-                } if hit_address == address => hits.push(ExecuteTraceHit {
-                    sequence: hits.len() as u64 + 1,
-                    elapsed_ms: elapsed_ms(started),
-                    thread_id: pending.event().thread_id,
-                    instruction_address: format!("0x{hit_address:X}"),
-                }),
+                } if hit_address == address => {
+                    let mut context = thread_context(session, pending.event().thread_id)?;
+                    // Windows reports the architectural context after executing INT3,
+                    // while the public software-breakpoint event already identifies
+                    // the logical instruction that will be resumed.
+                    context.instruction_pointer = hit_address;
+                    hits.push(ExecuteTraceHit {
+                        sequence: hits.len() as u64 + 1,
+                        elapsed_ms: elapsed_ms(started),
+                        thread_id: pending.event().thread_id,
+                        instruction_address: format!("0x{hit_address:X}"),
+                        module: trace_module(&modules, hit_address),
+                        context: Some(TraceContext::from(&context)),
+                    });
+                }
                 DebugEventKind::ProcessExited { .. } => target_exited = true,
                 _ => {}
             }
@@ -257,6 +334,7 @@ fn data_attached(
         consume_debugger_startup(session, deadline, interrupt_generation, &mut target_exited)?;
     let mut watchpoints = HardwareWatchpointSet::new(address, access.hardware_access(), size);
     let mut hits = Vec::new();
+    let modules = session.target().backend().modules().unwrap_or_default();
 
     let capture_result = (|| -> Result<()> {
         if !startup_complete || target_exited || Instant::now() >= deadline {
@@ -278,6 +356,11 @@ fn data_attached(
                         let context = hit.context;
                         let resolved =
                             resolve_accessing_instruction(session, &context, address, size, access);
+                        let instruction_address = resolved
+                            .as_ref()
+                            .map_or(context.instruction_pointer, |instruction| {
+                                instruction.address
+                            });
                         hits.push(DataTraceHit {
                             sequence: hits.len() as u64 + 1,
                             elapsed_ms: elapsed_ms(started),
@@ -293,6 +376,8 @@ fn data_attached(
                             instruction: resolved
                                 .as_ref()
                                 .map(|instruction| instruction.text.clone()),
+                            module: trace_module(&modules, instruction_address),
+                            context: Some(TraceContext::from(&context)),
                             memory: resolved.map(|instruction| instruction.memory),
                         });
                         hit_disposition = Some(hit.disposition);
@@ -351,6 +436,36 @@ fn data_attached(
         target_exited,
         duration_ms: elapsed_ms(started),
         hits,
+    })
+}
+
+fn thread_context(session: &Session, thread_id: u32) -> Result<ThreadContext> {
+    let target = session.target();
+    let backend = target
+        .backend()
+        .debug_backend()
+        .context("The active process backend does not support thread contexts")?;
+    let thread = backend
+        .threads()?
+        .into_iter()
+        .find(|thread| thread.id() == thread_id)
+        .with_context(|| format!("Debug event thread {thread_id} is no longer available"))?;
+    thread.context()
+}
+
+fn trace_module(modules: &[BackendModule], address: u64) -> Option<TraceModule> {
+    modules.iter().find_map(|module| {
+        let end = module.base.checked_add(module.size)?;
+        (address >= module.base && address < end).then(|| TraceModule {
+            name: std::path::Path::new(&module.path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(&module.path)
+                .to_string(),
+            path: module.path.clone(),
+            base_address: format!("0x{:X}", module.base),
+            offset: format!("0x{:X}", address - module.base),
+        })
     })
 }
 

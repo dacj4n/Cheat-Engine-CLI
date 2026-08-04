@@ -130,6 +130,20 @@ fn wow64_context_trace_and_code_injection_restore_gate() {
     );
     let execute_json: serde_json::Value = serde_json::from_slice(&execute_output.stdout).unwrap();
     assert_eq!(execute_json["data"]["captured_hits"], 1);
+    assert_eq!(
+        execute_json["data"]["hits"][0]["context"]["architecture"],
+        "x86"
+    );
+    assert!(execute_json["data"]["hits"][0]["module"]["name"]
+        .as_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case("ce-scene22.exe")));
+    let execute_ip = execute_json["data"]["hits"][0]["context"]["instruction_pointer"]
+        .as_str()
+        .unwrap();
+    assert!(
+        u64::from_str_radix(execute_ip.trim_start_matches("0x"), 16).unwrap()
+            <= u64::from(u32::MAX)
+    );
     wait_for_i32(&engine, health, 99);
 
     let trace = Command::new(env!("CARGO_BIN_EXE_ce"))
@@ -171,6 +185,18 @@ fn wow64_context_trace_and_code_injection_restore_gate() {
         trace_json["data"]["hits"][0]["memory"]["effective_address"],
         format!("0x{health:X}")
     );
+    assert_eq!(
+        trace_json["data"]["hits"][0]["context"]["architecture"],
+        "x86"
+    );
+    for register in ["rax", "rbx", "rcx", "rdx", "stack_pointer"] {
+        let value = trace_json["data"]["hits"][0]["context"][register]
+            .as_str()
+            .unwrap();
+        assert!(
+            u64::from_str_radix(value.trim_start_matches("0x"), 16).unwrap() <= u64::from(u32::MAX)
+        );
+    }
     wait_for_i32(&engine, health, 98);
 
     let applied = Command::new(env!("CARGO_BIN_EXE_ce"))

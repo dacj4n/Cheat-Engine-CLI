@@ -13,6 +13,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Preview-first `state prune` with a 30-day default retention period and explicit `--apply`; only unreferenced released journals qualify, while applied/prepared/unknown ownership and retained script dependencies are preserved. Applied entries are atomically moved into an in-root `pruned/` quarantine instead of being deleted.
 - Versioned immutable trace-session journals for completed execute/write/access traces, with full target identity and bounded hit context, plus targetless read-only `trace list/show` in table, JSON, and raw formats.
 - Stable trace session/hit page envelopes: list filtering by kind and target PID; hit filtering by thread or case-insensitive instruction address/text; first-hit-per-instruction deduplication; bounded offset/limit output. Trace sessions now appear as released state inventory entries and participate in retention-aware quarantine pruning.
+- Additive schema-v1 trace hit context with module identity/offset and normalized x86/x64 general registers, plus targetless case-insensitive module name/path filtering.
 
 ### Changed
 
@@ -21,7 +22,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 219 Rust tests pass with 0 failed and 0 ignored, including trace list/hit pagination, kind/PID/thread/instruction/unique filtering, trace state inventory and quarantine pruning, immutable list/show, corrupt trace rejection, and proof that Ctrl+C publishes no partial session.
+- 219 Rust tests pass with 0 failed and 0 ignored at the previous trace-query gate; the current register/module-context increment is covered by real execute/data trace targets and the full suite before commit.
 
 ## [0.2.0] - 2026-08-04
 

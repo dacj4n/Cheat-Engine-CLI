@@ -1035,7 +1035,7 @@ fn ensure_range_available_locked(
     Ok(())
 }
 
-fn record_path(id: &str) -> Result<PathBuf> {
+pub(crate) fn record_path(id: &str) -> Result<PathBuf> {
     if id.is_empty()
         || !id
             .chars()

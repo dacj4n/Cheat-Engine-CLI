@@ -1103,7 +1103,7 @@ fn instance_root() -> PathBuf {
     crate::state::root().join("scripts")
 }
 
-fn instance_path(id: &str) -> Result<PathBuf> {
+pub(crate) fn instance_path(id: &str) -> Result<PathBuf> {
     if id.is_empty()
         || !id
             .chars()

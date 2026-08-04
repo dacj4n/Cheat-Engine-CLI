@@ -10,7 +10,7 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] State inventory is read-only: no recovery, cleanup, root creation, or journal rewrite
 - [x] Empty table/JSON/raw output and corrupt-journal failure contracts are covered
 - [x] Add explicit recovery planning and application without implicit list-time mutation
-- [ ] Add safe state pruning with target-identity and ownership gates
+- [x] Add preview-first, retention-bounded state pruning with released-ownership and script-reference gates
 - [ ] Add persistent trace-hit sessions and filters
 - [ ] Add automatic pointer-map generation, traversal, and rescan
 - [ ] Add structure definition, snapshots, and comparison

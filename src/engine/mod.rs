@@ -13,6 +13,7 @@ pub mod process;
 pub mod recovery;
 pub mod scan;
 pub mod state_inventory;
+pub mod state_prune;
 pub mod task;
 pub mod trace;
 pub mod value;

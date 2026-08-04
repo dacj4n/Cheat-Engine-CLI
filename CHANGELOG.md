@@ -10,6 +10,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 - Read-only `state list` inventory schema for validated patch and Auto Assembler journals, including conservative ownership, exact target-identity status, recovery availability, stable ordering, and table/JSON/raw output.
 - Explicit `recover list/show/apply` plans for interrupted patch and script operations, with exact target-identity gates, non-forcing patch restoration, original-byte confirmation, and conservative orphan-patch inference for the script commit gap.
+- Preview-first `state prune` with a 30-day default retention period and explicit `--apply`; only unreferenced released journals qualify, while applied/prepared/unknown ownership and retained script dependencies are preserved. Applied entries are atomically moved into an in-root `pruned/` quarantine instead of being deleted.
 
 ### Changed
 
@@ -18,7 +19,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 217 Rust tests pass with 0 failed and 0 ignored, including targetless empty-state output, mixed journal aggregation, corrupt-journal failure, list/show no-mutation sentinels, exact-identity apply rejection, prepared patch restoration, unchanged-script finalization, and orphan-patch script recovery.
+- 218 Rust tests pass with 0 failed and 0 ignored, including targetless empty-state output, mixed journal aggregation, corrupt-journal failure, list/show no-mutation sentinels, explicit recovery gates, prune retention/dependency filtering, recoverable quarantine, idempotence, and destination-collision rejection.
 
 ## [0.2.0] - 2026-08-04
 

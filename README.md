@@ -22,7 +22,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 217 Rust tests pass with 0 failed and 0 ignored.
+- 218 Rust tests pass with 0 failed and 0 ignored.
 - The headless upstream-logic Tutorial Unit6-Unit9 suite passes 4/4 public-CLI regressions, including four-level relocation.
 - The independent Windows target suite passes 22/22 real cross-process scenarios.
 - A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
@@ -451,7 +451,9 @@ The state root contains scan generations, active pointers, checksums, patch jour
 
 `ce state list` validates and combines patch and script journals without requiring a target process. It reports conservative `active`, `released`, or `uncertain` ownership and marks an identity `current` or `stale` only when an exact active target identity is available; otherwise it reports `detached`. Listing never performs prepared-record recovery, removes temporary files, creates the state root, or rewrites journals. Corrupt journals fail the entire inventory instead of being silently skipped.
 
-`recover list` and `recover show DOMAIN ID` are also read-only. `recover apply DOMAIN ID` requires the exact live target identity and never forces conflicting bytes. Interrupted patches restore through their transaction journal. Interrupted scripts restore a linked patch, conservatively infer one unique unclaimed patch from the script commit gap, or confirm that original bytes remain. Ambiguous ownership is reported as `manual_review` and automatic application is refused. `patch list` and `script list` no longer perform implicit recovery. Safe pruning remains future v0.3 work.
+`recover list` and `recover show DOMAIN ID` are also read-only. `recover apply DOMAIN ID` requires the exact live target identity and never forces conflicting bytes. Interrupted patches restore through their transaction journal. Interrupted scripts restore a linked patch, conservatively infer one unique unclaimed patch from the script commit gap, or confirm that original bytes remain. Ambiguous ownership is reported as `manual_review` and automatic application is refused. `patch list` and `script list` no longer perform implicit recovery.
+
+`state prune` is preview-only by default and uses a 30-day retention period. Only `restored`, `disabled`, or fully rolled-back records older than the cutoff qualify. Active, prepared, and unknown ownership is never pruned, and a patch referenced by any retained script is blocked. `state prune --apply` does not permanently delete records: each candidate is atomically moved under the configured root's `pruned/patches` or `pruned/scripts` quarantine. A destination collision rejects the batch before any move, and ordinary move failures roll back earlier moves. Permanent purge and a supported quarantine-restore command are not exposed yet.
 
 ```powershell
 ce --state-dir .\state state list
@@ -459,6 +461,8 @@ ce --output json --state-dir .\state state list
 ce --state-dir .\state recover list
 ce --state-dir .\state recover show patch PATCH_ID
 ce --process 1234 --state-dir .\state recover apply patch PATCH_ID
+ce --state-dir .\state state prune
+ce --state-dir .\state state prune --older-than-days 90 --apply
 ```
 
 ## Command reference
@@ -482,6 +486,7 @@ ce --process 1234 --state-dir .\state recover apply patch PATCH_ID
 | `patch list`, `patch restore` | Inspect and restore patch journals |
 | `script check`, `script enable`, `script disable`, `script list` | Validate and execute the supported safe Auto Assembler subset |
 | `state list` | Read-only inventory of validated patch and script journals |
+| `state prune` | Preview or quarantine old unreferenced released journals |
 | `recover list`, `recover show`, `recover apply` | Inspect or explicitly apply non-forcing interrupted-operation recovery |
 | `table` | Manage internal address tables and safe CT import/export |
 | `completion` | Generate PowerShell completion |

@@ -298,6 +298,15 @@ pub enum ScriptCmd {
 pub enum StateCmd {
     /// List validated patch and script journals without recovery or cleanup
     List,
+    /// Preview or quarantine old released journals
+    Prune {
+        /// Minimum journal age in days
+        #[arg(long, default_value = "30", value_parser = parse_retention_days)]
+        older_than_days: u64,
+        /// Atomically move candidates into the recoverable pruned quarantine
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -481,6 +490,17 @@ fn parse_patch_instruction_count(value: &str) -> Result<usize, String> {
         Ok(value)
     } else {
         Err("instruction count must not exceed 1048576".to_string())
+    }
+}
+
+fn parse_retention_days(value: &str) -> Result<u64, String> {
+    let value = value
+        .parse::<u64>()
+        .map_err(|_| "retention days must be a non-negative integer".to_string())?;
+    if value <= 36_500 {
+        Ok(value)
+    } else {
+        Err("retention days must not exceed 36500".to_string())
     }
 }
 

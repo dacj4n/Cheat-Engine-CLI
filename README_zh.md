@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 217 项 Rust 测试通过，0 failed、0 ignored。
+- 218 项 Rust 测试通过，0 failed、0 ignored。
 - 按上游逻辑改造的 headless Tutorial Unit6–Unit9 回归通过 4/4 个公开 CLI 门槛，包括四级指针整体迁移。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 22/22 通过。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
@@ -451,7 +451,9 @@ JSON 成功 envelope：
 
 `ce state list` 无需目标进程即可校验并汇总 patch 与 script journal。它以保守规则报告 `active`、`released` 或 `uncertain` 所有权；只有存在完全匹配的 active target identity 时才标记 `current`，存在不匹配目标时标记 `stale`，否则标记 `detached`。查看过程不会恢复 prepared 记录、删除临时文件、创建状态根目录或重写 journal；任何损坏 journal 都会使 inventory 明确失败，而不是被静默跳过。
 
-`recover list` 与 `recover show DOMAIN ID` 同样只读。`recover apply DOMAIN ID` 要求完全匹配的在线 target identity，并且绝不会强制覆盖冲突字节。中断的 patch 通过事务 journal 恢复；中断的 script 会恢复已关联 patch、保守推断 script 提交窗口中唯一且无人引用的 patch，或确认原始字节仍存在。所有权不唯一时计划标记为 `manual_review` 并拒绝自动执行。`patch list` 与 `script list` 不再隐式恢复。安全 prune 仍属于后续 v0.3 工作。
+`recover list` 与 `recover show DOMAIN ID` 同样只读。`recover apply DOMAIN ID` 要求完全匹配的在线 target identity，并且绝不会强制覆盖冲突字节。中断的 patch 通过事务 journal 恢复；中断的 script 会恢复已关联 patch、保守推断 script 提交窗口中唯一且无人引用的 patch，或确认原始字节仍存在。所有权不唯一时计划标记为 `manual_review` 并拒绝自动执行。`patch list` 与 `script list` 不再隐式恢复。
+
+`state prune` 默认只预览，并采用 30 天保留期。只有早于 cutoff 且处于 `restored`、`disabled` 或完整回滚状态的记录才有资格；active、prepared 和 unknown 所有权永不清理，仍被任何保留 script 引用的 patch 也会被阻止。`state prune --apply` 不会永久删除记录，而是把每项原子移动到当前状态根目录下的 `pruned/patches` 或 `pruned/scripts` 隔离区。目标冲突会在移动前拒绝整个批次，普通移动失败会回滚此前移动。目前尚不公开永久 purge 和受支持的隔离区恢复命令。
 
 ```powershell
 ce --state-dir .\state state list
@@ -459,6 +461,8 @@ ce --output json --state-dir .\state state list
 ce --state-dir .\state recover list
 ce --state-dir .\state recover show patch PATCH_ID
 ce --process 1234 --state-dir .\state recover apply patch PATCH_ID
+ce --state-dir .\state state prune
+ce --state-dir .\state state prune --older-than-days 90 --apply
 ```
 
 ## 命令速查
@@ -482,6 +486,7 @@ ce --process 1234 --state-dir .\state recover apply patch PATCH_ID
 | `patch list`、`patch restore` | 查看和恢复 patch journal |
 | `script check`、`script enable`、`script disable`、`script list` | 校验并执行受支持的安全 Auto Assembler 子集 |
 | `state list` | 只读汇总已校验的 patch 与 script journal |
+| `state prune` | 预览或隔离旧的、无人引用的 released journal |
 | `recover list`、`recover show`、`recover apply` | 查看或显式执行不强制覆盖的中断操作恢复 |
 | `table` | 管理内部地址表和安全 CT 导入导出 |
 | `completion` | 生成 PowerShell 补全 |

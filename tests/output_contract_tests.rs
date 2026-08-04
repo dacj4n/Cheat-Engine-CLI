@@ -2430,3 +2430,176 @@ fn state_list_rejects_corrupt_journals() {
 
     std::fs::remove_dir_all(&state_root).unwrap();
 }
+
+#[test]
+fn state_prune_previews_and_quarantines_only_unreferenced_released_journals() {
+    let state_root = unique_output_path("state_prune", "dir");
+    let patches = state_root.join("patches");
+    let scripts = state_root.join("scripts");
+    std::fs::create_dir_all(&patches).unwrap();
+    std::fs::create_dir_all(&scripts).unwrap();
+    let target = serde_json::json!({
+        "pid": 5151,
+        "creation_time": 987654,
+        "normalized_image_path": "c:\\fixtures\\prune.exe",
+        "is_64bit": true,
+        "pointer_width": 8
+    });
+    let write_patch = |id: &str, state: &str, updated_at: u64| {
+        let path = patches.join(format!("{id}.json"));
+        std::fs::write(
+            &path,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "id": id,
+                "target": target.clone(),
+                "address_expression": "0x1000",
+                "resolved_address": "0x1000",
+                "original_bytes": "90",
+                "patched_bytes": "CC",
+                "protections": [],
+                "created_at_unix_ms": 1,
+                "updated_at_unix_ms": updated_at,
+                "state": state,
+                "last_error": null
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        path
+    };
+    let write_script = |id: &str, state: &str, patch_id: &str| {
+        let path = scripts.join(format!("{id}.json"));
+        std::fs::write(
+            &path,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "id": id,
+                "source": "fixture.cea",
+                "kind": "single_write",
+                "target": target.clone(),
+                "address_expression": "0x1000",
+                "resolved_address": "0x1000",
+                "expected_bytes": [144],
+                "replacement_bytes": [204],
+                "patch_id": patch_id,
+                "state": state,
+                "created_at_unix_ms": 1,
+                "updated_at_unix_ms": 1,
+                "last_error": null
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        path
+    };
+
+    let released_patch = write_patch("patch-released", "restored", 1);
+    let blocked_patch = write_patch("patch-blocked", "restored", 1);
+    let active_patch = write_patch("patch-active", "applied", 1);
+    let recent_patch = write_patch("patch-recent", "restored", u64::MAX);
+    let released_script = write_script("script-released", "disabled", "patch-released");
+    let retained_script = write_script("script-retained", "enabled", "patch-blocked");
+    let released_patch_bytes = std::fs::read(&released_patch).unwrap();
+    let released_script_bytes = std::fs::read(&released_script).unwrap();
+
+    let preview = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["state", "prune", "--older-than-days", "0"])
+        .output()
+        .unwrap();
+    assert!(preview.status.success());
+    assert!(preview.stderr.is_empty());
+    let preview: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(preview["command"], "state.prune.plan");
+    assert_eq!(preview["data"]["total"], 2);
+    assert_eq!(preview["data"]["blocked_total"], 1);
+    assert_eq!(preview["data"]["candidates"][0]["id"], "patch-released");
+    assert_eq!(preview["data"]["candidates"][1]["id"], "script-released");
+    assert_eq!(preview["data"]["blocked"][0]["id"], "patch-blocked");
+    assert_eq!(
+        preview["data"]["blocked"][0]["referenced_by"],
+        serde_json::json!(["script-retained"])
+    );
+    assert!(!state_root.join("pruned").exists());
+    assert_eq!(
+        std::fs::read(&released_patch).unwrap(),
+        released_patch_bytes
+    );
+    assert_eq!(
+        std::fs::read(&released_script).unwrap(),
+        released_script_bytes
+    );
+
+    let table = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "table", "--state-dir"])
+        .arg(&state_root)
+        .args(["state", "prune", "--older-than-days", "0"])
+        .output()
+        .unwrap();
+    assert!(table.status.success());
+    let table = String::from_utf8_lossy(&table.stdout);
+    assert!(table.contains("candidate"));
+    assert!(table.contains("blocked"));
+    assert!(table.contains("script-retained"));
+
+    let applied = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["state", "prune", "--older-than-days", "0", "--apply"])
+        .output()
+        .unwrap();
+    assert!(
+        applied.status.success(),
+        "state prune apply failed: {}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let applied: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(applied["command"], "state.prune.apply");
+    assert_eq!(applied["data"]["total"], 2);
+    assert!(!released_patch.exists());
+    assert!(!released_script.exists());
+    assert_eq!(
+        std::fs::read(state_root.join("pruned/patches/patch-released.json")).unwrap(),
+        released_patch_bytes
+    );
+    assert_eq!(
+        std::fs::read(state_root.join("pruned/scripts/script-released.json")).unwrap(),
+        released_script_bytes
+    );
+    assert!(blocked_patch.exists());
+    assert!(active_patch.exists());
+    assert!(recent_patch.exists());
+    assert!(retained_script.exists());
+
+    let repeated = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["state", "prune", "--older-than-days", "0", "--apply"])
+        .output()
+        .unwrap();
+    assert!(repeated.status.success());
+    let repeated: serde_json::Value = serde_json::from_slice(&repeated.stdout).unwrap();
+    assert_eq!(repeated["data"]["total"], 0);
+
+    std::fs::copy(
+        state_root.join("pruned/patches/patch-released.json"),
+        &released_patch,
+    )
+    .unwrap();
+    let collision = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["state", "prune", "--older-than-days", "0", "--apply"])
+        .output()
+        .unwrap();
+    assert_eq!(collision.status.code(), Some(2));
+    assert!(collision.stdout.is_empty());
+    assert_eq!(
+        std::fs::read(&released_patch).unwrap(),
+        released_patch_bytes
+    );
+
+    std::fs::remove_dir_all(&state_root).unwrap();
+}

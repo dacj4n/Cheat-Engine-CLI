@@ -426,6 +426,89 @@ fn handle_state(
             );
             Ok(())
         }
+        StateCmd::Prune {
+            older_than_days,
+            apply,
+        } => {
+            if apply {
+                let result = crate::engine::state_prune::apply(older_than_days)?;
+                if output == OutputFormat::Json {
+                    return crate::output::print_command_result("state.prune.apply", &result);
+                }
+                crate::output::print_results(
+                    output,
+                    &result.entries,
+                    &["Domain", "ID", "State", "Target", "Updated", "Quarantine"],
+                    |entry| {
+                        vec![
+                            entry.entry.domain.as_str().into(),
+                            entry.entry.id.clone(),
+                            entry.entry.state.clone(),
+                            entry.entry.target.pid.to_string(),
+                            entry.entry.updated_at_unix_ms.to_string(),
+                            entry.quarantined_path.clone(),
+                        ]
+                    },
+                );
+                Ok(())
+            } else {
+                let plan = crate::engine::state_prune::plan(older_than_days)?;
+                if output == OutputFormat::Json {
+                    return crate::output::print_command_result("state.prune.plan", &plan);
+                }
+                let rows = plan
+                    .candidates
+                    .iter()
+                    .map(|entry| {
+                        (
+                            "candidate".to_string(),
+                            entry.domain.as_str().to_string(),
+                            entry.id.clone(),
+                            entry.state.clone(),
+                            entry.target.pid.to_string(),
+                            entry.updated_at_unix_ms.to_string(),
+                            "-".to_string(),
+                        )
+                    })
+                    .chain(plan.blocked.iter().map(|entry| {
+                        (
+                            "blocked".to_string(),
+                            entry.domain.as_str().to_string(),
+                            entry.id.clone(),
+                            "released".to_string(),
+                            "-".to_string(),
+                            "-".to_string(),
+                            format!("{}: {}", entry.reason, entry.referenced_by.join(", ")),
+                        )
+                    }))
+                    .collect::<Vec<_>>();
+                crate::output::print_results(
+                    output,
+                    &rows,
+                    &[
+                        "Disposition",
+                        "Domain",
+                        "ID",
+                        "State",
+                        "Target",
+                        "Updated",
+                        "Reason",
+                    ],
+                    |entry| {
+                        vec![
+                            entry.0.clone(),
+                            entry.1.clone(),
+                            entry.2.clone(),
+                            entry.3.clone(),
+                            entry.4.clone(),
+                            entry.5.clone(),
+                            entry.6.clone(),
+                        ]
+                    },
+                );
+                Ok(())
+            }
+        }
     }
 }
 

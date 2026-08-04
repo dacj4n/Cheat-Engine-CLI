@@ -11,10 +11,11 @@ use windows::Win32::System::Diagnostics::Debug::{
 use windows::Win32::System::Memory::{VirtualProtectEx, PAGE_EXECUTE_READWRITE};
 use windows::Win32::System::Threading::{ResumeThread, SuspendThread};
 
-use crate::engine::debug::{DebugEvent, DebugEventKind, SoftwareBreakpoint, ThreadArchitecture};
+use crate::engine::debug::{
+    is_breakpoint_exception, is_single_step_exception, DebugEvent, DebugEventKind,
+    SoftwareBreakpoint, ThreadArchitecture,
+};
 
-const STATUS_BREAKPOINT: u32 = 0x8000_0003;
-const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
 const TRAP_FLAG: u32 = 0x100;
 
 #[derive(Debug)]
@@ -73,7 +74,7 @@ impl SoftwareBreakpointManager {
         let DebugEventKind::Exception { code, address, .. } = event.kind else {
             return;
         };
-        if code != STATUS_BREAKPOINT {
+        if !is_breakpoint_exception(code) {
             return;
         }
         let Some(original_byte) = self.breakpoints.get(&address).copied() else {
@@ -160,10 +161,7 @@ impl SoftwareBreakpointManager {
 
         let expected_single_step = matches!(
             event.kind,
-            DebugEventKind::Exception {
-                code: STATUS_SINGLE_STEP,
-                ..
-            }
+            DebugEventKind::Exception { code, .. } if is_single_step_exception(code)
         );
         let mut errors = Vec::new();
         match thread_handle(threads, step.thread_id)

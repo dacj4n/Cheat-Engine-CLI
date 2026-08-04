@@ -318,6 +318,8 @@ On the Windows backend, apply, failed-apply rollback, restore, and failed-restor
 
 The entry bytes and cave allocation share one persistent journal. Restore stops the target, restores the entry first, verifies that no suspended instruction pointer remains inside the cave, and only then releases it. If a thread is still leaving the cave, restore keeps the allocation tracked and asks for a retry instead of freeing executable memory underneath that thread. Raw payload bytes are intentionally explicit at this stage; `patch inject` does not parse Auto Assembler scripts, start a remote thread, or inject a DLL.
 
+The automated Step 7 gate runs this transaction against both x64 and real i686 targets. From the x64 CLI, the WOW64 path captures 32-bit contexts, handles the Windows-specific WX86 breakpoint/single-step exception codes, completes software execute and hardware write traces, injects a 32-bit cave, restores the entry, and verifies that the RX allocation was released.
+
 ## Address tables and Cheat Engine CT files
 
 Internal tables use the stable `.cecli.json` format:
@@ -494,7 +496,7 @@ These are no longer permanent product exclusions. v0.2 now has the debugger life
 ## v0.2 development order
 
 1. Run the packaged official Cheat Engine Tutorial Steps 5-7 manually; equivalent optimized automated trace/NOP, pointer-relocation, and code-injection gates now pass.
-2. Add the real i686/WOW64 injection and debugger gate.
+2. Completed: add the real i686/WOW64 context, trace, injection, and recovery gate.
 3. Build the safe Auto Assembler subset on the recoverable injection transaction.
 4. Add automatic pointer scanning and pointer-map persistence before structure/runtime integrations.
 

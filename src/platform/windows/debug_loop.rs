@@ -19,8 +19,8 @@ use windows::Win32::System::Diagnostics::Debug::{
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
 
 use crate::engine::debug::{
-    ContinueDisposition, DebugEvent, DebugEventKind, DebugSessionBackend, SoftwareBreakpoint,
-    ThreadArchitecture,
+    is_breakpoint_exception, ContinueDisposition, DebugEvent, DebugEventKind, DebugSessionBackend,
+    SoftwareBreakpoint, ThreadArchitecture,
 };
 
 use super::software_breakpoint::SoftwareBreakpointManager;
@@ -31,7 +31,6 @@ const DETACH_TIMEOUT: Duration = Duration::from_secs(5);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const HRESULT_SEM_TIMEOUT: i32 = 0x8007_0079u32 as i32;
 const HRESULT_ACCESS_DENIED: i32 = 0x8007_0005u32 as i32;
-const STATUS_BREAKPOINT: u32 = 0x8000_0003;
 
 #[derive(Debug)]
 enum WorkerCommand {
@@ -611,10 +610,7 @@ fn detach_running(
                 continue_os(&event, ContinueDisposition::Handled)?;
                 handles.release_after(&event);
             }
-            DebugEventKind::Exception {
-                code: STATUS_BREAKPOINT,
-                ..
-            } => {
+            DebugEventKind::Exception { code, .. } if is_breakpoint_exception(*code) => {
                 if let Ok(debug_process) = handles.process() {
                     breakpoints.rollback(debug_process, &handles.threads, architecture, None)?;
                 }
@@ -702,7 +698,7 @@ fn translate_event(raw: DEBUG_EVENT, id: u64, initial_breakpoint_pending: &mut b
     };
     let recommended_disposition = match &kind {
         DebugEventKind::Exception { code, .. }
-            if *code == STATUS_BREAKPOINT && *initial_breakpoint_pending =>
+            if is_breakpoint_exception(*code) && *initial_breakpoint_pending =>
         {
             *initial_breakpoint_pending = false;
             ContinueDisposition::Handled

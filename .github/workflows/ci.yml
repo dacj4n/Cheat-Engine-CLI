@@ -12,6 +12,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          targets: i686-pc-windows-msvc
           components: rustfmt, clippy
 
       - name: Check formatting
@@ -19,6 +20,9 @@ jobs:
 
       - name: Build test targets
         run: cargo build --manifest-path test_target/Cargo.toml --release --target-dir test_target/target3
+
+      - name: Build i686 WOW64 target
+        run: cargo build --manifest-path test_target/Cargo.toml --bin ce-scene22 --release --target i686-pc-windows-msvc --target-dir test_target/target-i686
 
       - name: Check workspace
         run: cargo check --workspace --all-targets

@@ -18,11 +18,23 @@ pub fn configure_test_state() {
     ce::state::configure(&state_dir);
 }
 
+#[allow(dead_code)]
 pub fn test_target_exe(name: &str) -> PathBuf {
     let target_dir = std::env::var_os("CE_TEST_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root().join("test_target").join("target3"));
     target_dir.join("release").join(format!("{}.exe", name))
+}
+
+#[allow(dead_code)]
+pub fn i686_test_target_exe(name: &str) -> PathBuf {
+    let target_dir = std::env::var_os("CE_I686_TEST_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root().join("test_target").join("target-i686"));
+    target_dir
+        .join("i686-pc-windows-msvc")
+        .join("release")
+        .join(format!("{name}.exe"))
 }
 
 pub fn unique_output_path(prefix: &str, extension: &str) -> PathBuf {

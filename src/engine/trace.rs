@@ -8,13 +8,12 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 
 use crate::engine::debug::{
-    DebugEventKind, DebugSessionState, HardwareWatchpointAccess, SuspendedThread, ThreadBackend,
-    ThreadContext, ThreadHardwareWatchpoint,
+    is_breakpoint_exception, is_single_step_exception, DebugEventKind, DebugSessionState,
+    HardwareWatchpointAccess, SuspendedThread, ThreadBackend, ThreadContext,
+    ThreadHardwareWatchpoint,
 };
 use crate::engine::Session;
 
-const STATUS_BREAKPOINT: u32 = 0x8000_0003;
-const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
 const WAIT_SLICE: Duration = Duration::from_millis(100);
 const MAX_TRACE_HITS: u64 = 10_000;
 const MAX_TRACE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -148,10 +147,9 @@ fn execute_attached(
             continue;
         };
         match pending.event().kind {
-            DebugEventKind::Exception {
-                code: STATUS_BREAKPOINT,
-                ..
-            } => startup_complete = true,
+            DebugEventKind::Exception { code, .. } if is_breakpoint_exception(code) => {
+                startup_complete = true
+            }
             DebugEventKind::ProcessExited { .. } => target_exited = true,
             _ => {}
         }
@@ -270,10 +268,7 @@ fn data_attached(
             match pending.event().kind {
                 DebugEventKind::ThreadCreated { .. } => watchpoints.sync_threads(session)?,
                 DebugEventKind::ThreadExited { .. } => watchpoints.forget_thread(thread_id),
-                DebugEventKind::Exception {
-                    code: STATUS_SINGLE_STEP,
-                    ..
-                } => {
+                DebugEventKind::Exception { code, .. } if is_single_step_exception(code) => {
                     if let Some(hit) = watchpoints.take_hit(thread_id)? {
                         let context = hit.context;
                         let resolved =
@@ -366,10 +361,7 @@ fn consume_debugger_startup(
         };
         let startup_complete = matches!(
             pending.event().kind,
-            DebugEventKind::Exception {
-                code: STATUS_BREAKPOINT,
-                ..
-            }
+            DebugEventKind::Exception { code, .. } if is_breakpoint_exception(code)
         );
         if matches!(pending.event().kind, DebugEventKind::ProcessExited { .. }) {
             *target_exited = true;

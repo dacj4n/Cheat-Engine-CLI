@@ -318,6 +318,8 @@ Windows backend 的 apply、apply 失败回滚、restore 和 restore 失败回�
 
 入口字节与 cave 分配共用同一份持久 journal。restore 会停止目标、先恢复入口、确认所有暂停线程的 instruction pointer 均已离开 cave，之后才释放内存。如果线程仍在退出 cave，restore 会保留并继续跟踪该分配，要求稍后重试，不会在线程脚下释放可执行内存。当前 payload 有意采用明确的原始字节；`patch inject` 不解析 Auto Assembler 脚本，也不创建远程线程或注入 DLL。
 
+自动化 Step 7 门槛现在同时运行 x64 和真实 i686 目标。x64 CLI 通过 WOW64 路径捕获 32 位 context，处理 Windows 专用的 WX86 breakpoint/single-step 异常码，完成软件执行追踪、硬件写入追踪、32 位 code cave 注入、入口恢复，并验证 RX allocation 已被释放。
+
 ## 地址表和 Cheat Engine CT
 
 内部地址表使用稳定的 `.cecli.json` 格式：
@@ -494,7 +496,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 ## v0.2 开发顺序
 
 1. 对随附的官方 Cheat Engine Tutorial 执行 Step 5-7 人工门槛；等价的优化目标 trace/NOP、指针迁移和代码注入自动门槛已经通过。
-2. 加入真实 i686/WOW64 注入与 debugger 门槛。
+2. 已完成：加入真实 i686/WOW64 context、trace、注入与恢复门槛。
 3. 在可恢复注入事务之上实现安全 Auto Assembler 子集。
 4. 在结构/runtime 集成前完成自动 Pointer Scanner 和 pointer map 持久化。
 

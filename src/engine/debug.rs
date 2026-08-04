@@ -12,6 +12,19 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+const STATUS_BREAKPOINT: u32 = 0x8000_0003;
+const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
+const STATUS_WX86_BREAKPOINT: u32 = 0x4000_001F;
+const STATUS_WX86_SINGLE_STEP: u32 = 0x4000_001E;
+
+pub(crate) fn is_breakpoint_exception(code: u32) -> bool {
+    matches!(code, STATUS_BREAKPOINT | STATUS_WX86_BREAKPOINT)
+}
+
+pub(crate) fn is_single_step_exception(code: u32) -> bool {
+    matches!(code, STATUS_SINGLE_STEP | STATUS_WX86_SINGLE_STEP)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThreadArchitecture {

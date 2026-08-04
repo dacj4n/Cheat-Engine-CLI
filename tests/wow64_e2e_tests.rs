@@ -1,0 +1,230 @@
+//! Cross-bitness gates for an x64 CLI debugging and patching a real x86 target.
+
+mod support;
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ce::engine::backend::ProcessProvider;
+use ce::engine::debug::{SuspendedThread, ThreadArchitecture};
+use ce::platform::windows::WindowsProcessProvider;
+use support::{configure_test_state, i686_test_target_exe, unique_output_path, ManagedChild};
+
+fn start_wow64_target() -> (ManagedChild, u32, u64, String) {
+    configure_test_state();
+    let executable = i686_test_target_exe("ce-scene22");
+    assert!(
+        executable.is_file(),
+        "i686 target is missing at {}; build ce-scene22 for i686-pc-windows-msvc",
+        executable.display()
+    );
+    let info_path = unique_output_path("wow64-code-injection", "txt");
+    let mut command = Command::new(executable);
+    command
+        .arg(&info_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = ManagedChild::spawn_with_cleanup(&mut command, [info_path.clone()])
+        .expect("failed to start the WOW64 target");
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(text) = std::fs::read_to_string(&info_path) {
+            let mut lines = text.lines();
+            if lines.next().and_then(|line| line.parse::<u32>().ok()) == Some(pid) {
+                let fields: HashMap<_, _> = lines.filter_map(|line| line.split_once(':')).collect();
+                if let (Some(health), Some(writer)) = (fields.get("health"), fields.get("writer")) {
+                    let health_address =
+                        u64::from_str_radix(health.trim_start_matches("0x"), 16).unwrap();
+                    return (child, pid, health_address, (*writer).to_owned());
+                }
+            }
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("WOW64 target exited before publishing state: {status}");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("WOW64 target did not publish state before timeout")
+}
+
+fn send_command(target: &mut ManagedChild, command: &str) {
+    let stdin = target.stdin.as_mut().expect("WOW64 target stdin is piped");
+    writeln!(stdin, "{command}").unwrap();
+    stdin.flush().unwrap();
+}
+
+fn read_i32(engine: &ce::engine::Engine, address: u64) -> i32 {
+    let bytes = ce::engine::memory::read_raw(engine, address as usize, 4).unwrap();
+    i32::from_le_bytes(bytes.try_into().unwrap())
+}
+
+fn wait_for_i32(engine: &ce::engine::Engine, address: u64, expected: i32) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if read_i32(engine, address) == expected {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!(
+        "WOW64 value at 0x{address:X} did not become {expected}; current={}",
+        read_i32(engine, address)
+    );
+}
+
+#[test]
+fn wow64_context_trace_and_code_injection_restore_gate() {
+    let (mut target, pid, health, writer) = start_wow64_target();
+    assert!(health <= u64::from(u32::MAX));
+
+    let backend = WindowsProcessProvider.open(pid).unwrap();
+    assert!(!backend.info().is_64bit);
+    assert_eq!(backend.identity().pointer_width, 4);
+    let debug = backend
+        .debug_backend()
+        .expect("WOW64 target must expose debugger capabilities");
+    let thread = debug.threads().unwrap().into_iter().next().unwrap();
+    assert_eq!(thread.architecture(), ThreadArchitecture::X86);
+    let suspended = SuspendedThread::acquire(thread).unwrap();
+    let context = suspended.context().unwrap();
+    assert_eq!(context.architecture, ThreadArchitecture::X86);
+    assert!(context.instruction_pointer <= u64::from(u32::MAX));
+    assert!(context.stack_pointer <= u64::from(u32::MAX));
+    suspended.resume().unwrap();
+
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(pid).unwrap();
+
+    let execute_trace = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "trace",
+            "execute",
+            &writer,
+            "--count",
+            "1",
+            "--timeout",
+            "10000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(400));
+    send_command(&mut target, "c");
+    let execute_output = execute_trace.wait_with_output().unwrap();
+    assert!(
+        execute_output.status.success(),
+        "WOW64 execute trace failed: {}",
+        String::from_utf8_lossy(&execute_output.stderr)
+    );
+    let execute_json: serde_json::Value = serde_json::from_slice(&execute_output.stdout).unwrap();
+    assert_eq!(execute_json["data"]["captured_hits"], 1);
+    wait_for_i32(&engine, health, 99);
+
+    let trace = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "trace",
+            "writes",
+            &format!("0x{health:X}"),
+            "--size",
+            "4",
+            "--count",
+            "1",
+            "--timeout",
+            "10000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(400));
+    send_command(&mut target, "c");
+    let trace_output = trace.wait_with_output().unwrap();
+    assert!(
+        trace_output.status.success(),
+        "WOW64 write trace failed: {}",
+        String::from_utf8_lossy(&trace_output.stderr)
+    );
+    let trace_json: serde_json::Value = serde_json::from_slice(&trace_output.stdout).unwrap();
+    assert_eq!(
+        trace_json["data"]["captured_hits"],
+        1,
+        "unexpected WOW64 trace result: {trace_json}; target status: {:?}",
+        target.try_wait().unwrap()
+    );
+    assert_eq!(
+        trace_json["data"]["hits"][0]["memory"]["effective_address"],
+        format!("0x{health:X}")
+    );
+    wait_for_i32(&engine, health, 98);
+
+    let applied = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "patch",
+            "inject",
+            &writer,
+            "83",
+            "01",
+            "02",
+            "--overwrite",
+            "5",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        applied.status.success(),
+        "WOW64 injection failed: {}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let applied: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
+    let patch_id = applied["data"][0]["id"].as_str().unwrap();
+    let cave = applied["data"][0]["allocation"]["address"]
+        .as_str()
+        .unwrap();
+    let cave_address = u64::from_str_radix(cave.trim_start_matches("0x"), 16).unwrap();
+    assert!(cave_address <= u64::from(u32::MAX));
+
+    send_command(&mut target, "c");
+    wait_for_i32(&engine, health, 100);
+    assert!(target.try_wait().unwrap().is_none());
+
+    let restored = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "patch",
+            "restore",
+            patch_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "WOW64 restore failed: {}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    assert!(ce::engine::memory::read_raw(&engine, cave_address as usize, 1).is_err());
+    send_command(&mut target, "c");
+    wait_for_i32(&engine, health, 99);
+    engine.detach().unwrap();
+    send_command(&mut target, "q");
+}

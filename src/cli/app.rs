@@ -189,6 +189,32 @@ pub enum TraceCmd {
         #[arg(long, default_value = "10000", value_parser = parse_trace_timeout)]
         timeout: u64,
     },
+    /// Find instructions that write a data address
+    Writes {
+        address: String,
+        /// Watched byte width; the address must have matching alignment
+        #[arg(long, default_value = "4", value_parser = parse_watchpoint_size)]
+        size: u8,
+        /// Number of hardware-watchpoint hits to capture
+        #[arg(long, default_value = "1", value_parser = parse_trace_count)]
+        count: u64,
+        /// Overall debugger startup and capture timeout in milliseconds
+        #[arg(long, default_value = "10000", value_parser = parse_trace_timeout)]
+        timeout: u64,
+    },
+    /// Find instructions that read or write a data address
+    Accesses {
+        address: String,
+        /// Watched byte width; the address must have matching alignment
+        #[arg(long, default_value = "4", value_parser = parse_watchpoint_size)]
+        size: u8,
+        /// Number of hardware-watchpoint hits to capture
+        #[arg(long, default_value = "1", value_parser = parse_trace_count)]
+        count: u64,
+        /// Overall debugger startup and capture timeout in milliseconds
+        #[arg(long, default_value = "10000", value_parser = parse_trace_timeout)]
+        timeout: u64,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -352,6 +378,16 @@ fn parse_trace_timeout(value: &str) -> Result<u64, String> {
         Ok(value)
     } else {
         Err("trace timeout must not exceed 3600000 milliseconds".to_string())
+    }
+}
+
+fn parse_watchpoint_size(value: &str) -> Result<u8, String> {
+    match value {
+        "1" => Ok(1),
+        "2" => Ok(2),
+        "4" => Ok(4),
+        "8" => Ok(8),
+        _ => Err("watchpoint size must be 1, 2, 4, or 8 bytes".to_string()),
     }
 }
 

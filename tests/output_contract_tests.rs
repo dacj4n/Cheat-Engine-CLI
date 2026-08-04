@@ -3,6 +3,7 @@
 mod support;
 
 use std::io::Write;
+use std::os::windows::ffi::OsStrExt;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
@@ -45,7 +46,7 @@ fn start_memory_target() -> (ManagedChild, u32, String) {
     panic!("ce-target.exe did not publish its memory addresses");
 }
 
-fn start_trace_target() -> (ManagedChild, u32, String) {
+fn start_trace_target() -> (ManagedChild, u32, String, String) {
     configure_test_state();
     let info_path = unique_output_path("output_contract_trace", "txt");
     let mut command = Command::new(test_target_exe("ce-scene20"));
@@ -65,10 +66,13 @@ fn start_trace_target() -> (ManagedChild, u32, String) {
             if lines.next().and_then(|line| line.parse::<u32>().ok()) != Some(pid) {
                 continue;
             }
-            if let Some(address) =
-                lines.find_map(|line| line.strip_prefix("attack_func:").map(ToOwned::to_owned))
+            let fields: std::collections::HashMap<_, _> = lines
+                .filter_map(|line| line.split_once(':'))
+                .map(|(name, value)| (name, value.to_owned()))
+                .collect();
+            if let (Some(address), Some(health)) = (fields.get("attack_func"), fields.get("health"))
             {
-                return (child, pid, address);
+                return (child, pid, address.clone(), health.clone());
             }
         }
         if let Some(status) = child.try_wait().unwrap() {
@@ -76,6 +80,72 @@ fn start_trace_target() -> (ManagedChild, u32, String) {
         }
     }
     panic!("ce-scene20.exe did not publish its trace address");
+}
+
+fn send_trace_command(target: &mut ManagedChild, command: &str) {
+    let stdin = target.stdin.as_mut().expect("trace target stdin is piped");
+    writeln!(stdin, "{command}").unwrap();
+    stdin.flush().unwrap();
+}
+
+fn start_cancellable_ce(arguments: &str) -> PROCESS_INFORMATION {
+    let executable = std::path::PathBuf::from(env!("CARGO_BIN_EXE_ce"));
+    let application = executable
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let command = format!("\"{}\" {arguments}", executable.display());
+    let mut command = std::ffi::OsStr::new(&command)
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut process = PROCESS_INFORMATION::default();
+    unsafe {
+        // SAFETY: application and command are writable NUL-terminated buffers;
+        // the returned process handle is owned by cancel_cancellable_ce.
+        CreateProcessW(
+            PCWSTR(application.as_ptr()),
+            PWSTR(command.as_mut_ptr()),
+            None,
+            None,
+            false,
+            CREATE_NEW_PROCESS_GROUP,
+            None,
+            PCWSTR::null(),
+            &startup,
+            &mut process,
+        )
+        .expect("failed to start cancellable ce process");
+        CloseHandle(process.hThread).unwrap();
+    }
+    process
+}
+
+fn cancel_cancellable_ce(process: PROCESS_INFORMATION) -> u32 {
+    unsafe {
+        GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, process.dwProcessId)
+            .expect("failed to cancel ce process");
+    }
+    let wait = unsafe { WaitForSingleObject(process.hProcess, 15_000) };
+    if wait != WAIT_OBJECT_0 {
+        unsafe {
+            TerminateProcess(process.hProcess, 99).unwrap();
+            let _ = WaitForSingleObject(process.hProcess, 5_000);
+            CloseHandle(process.hProcess).unwrap();
+        }
+        panic!("cancelled ce process did not exit within 15 seconds");
+    }
+    let mut exit_code = 0;
+    unsafe {
+        GetExitCodeProcess(process.hProcess, &mut exit_code).unwrap();
+        CloseHandle(process.hProcess).unwrap();
+    }
+    exit_code
 }
 
 #[test]
@@ -160,7 +230,7 @@ fn default_help_contains_only_the_supported_command_surface() {
 
 #[test]
 fn execute_trace_is_finite_json_and_leaves_the_target_running() {
-    let (mut target, pid, address) = start_trace_target();
+    let (mut target, pid, address, _) = start_trace_target();
     let mut trace = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([
             "--process",
@@ -243,52 +313,140 @@ fn execute_trace_is_finite_json_and_leaves_the_target_running() {
 }
 
 #[test]
-fn ctrl_break_cancels_execute_trace_and_restores_breakpoint() {
-    use std::os::windows::ffi::OsStrExt;
+fn data_trace_writes_and_accesses_resolve_real_instructions() {
+    let (mut target, pid, _, health) = start_trace_target();
 
-    let (mut target, pid, address) = start_trace_target();
+    for mode in ["writes", "accesses"] {
+        let mut trace = Command::new(env!("CARGO_BIN_EXE_ce"))
+            .args([
+                "--process",
+                &pid.to_string(),
+                "--output",
+                "json",
+                "trace",
+                mode,
+                &health,
+                "--size",
+                "4",
+                "--count",
+                "2",
+                "--timeout",
+                "10000",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("failed to start data trace");
+        let mut completed = false;
+        for _ in 0..100 {
+            if trace.try_wait().unwrap().is_some() {
+                completed = true;
+                break;
+            }
+            let stdin = target.stdin.as_mut().expect("trace target stdin is piped");
+            writeln!(stdin, "a").unwrap();
+            stdin.flush().unwrap();
+            thread::sleep(Duration::from_millis(100));
+        }
+        if !completed {
+            let _ = trace.kill();
+        }
+        let output = trace.wait_with_output().unwrap();
+        assert!(
+            completed && output.status.success(),
+            "trace {mode} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["command"], format!("trace.{mode}"));
+        assert_eq!(json["data"]["captured_hits"], 2);
+        assert_eq!(json["data"]["timed_out"], false);
+        let hits = json["data"]["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 2);
+        for hit in hits {
+            assert!(hit["instruction_address"].as_str().is_some());
+            assert!(hit["instruction"].as_str().is_some());
+            assert_eq!(hit["accessed_address"], health);
+        }
+        assert!(
+            target.try_wait().unwrap().is_none(),
+            "trace target exited after {mode} capture"
+        );
+    }
+
+    let stdin = target.stdin.as_mut().expect("trace target stdin is piped");
+    writeln!(stdin, "q").unwrap();
+    stdin.flush().unwrap();
+}
+
+#[test]
+fn data_trace_timeout_restores_watchpoints() {
+    let (mut target, pid, _, health) = start_trace_target();
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "trace",
+            "writes",
+            &health,
+            "--size",
+            "4",
+            "--timeout",
+            "300",
+        ])
+        .output()
+        .expect("failed to run data trace timeout");
+    assert!(
+        output.status.success(),
+        "data trace timeout failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["data"]["captured_hits"], 0);
+    assert_eq!(json["data"]["timed_out"], true);
+
+    send_trace_command(&mut target, "a");
+    thread::sleep(Duration::from_millis(200));
+    assert!(
+        target.try_wait().unwrap().is_none(),
+        "target crashed after timed-out watchpoint cleanup"
+    );
+    send_trace_command(&mut target, "q");
+}
+
+#[test]
+fn ctrl_break_cancels_data_trace_and_restores_watchpoints() {
+    let (mut target, pid, _, health) = start_trace_target();
+    let process = start_cancellable_ce(&format!(
+        "--process {pid} trace writes {health} --size 4 --count 100 --timeout 30000"
+    ));
+    thread::sleep(Duration::from_millis(500));
+    send_trace_command(&mut target, "a");
+    thread::sleep(Duration::from_millis(200));
+
+    assert_eq!(cancel_cancellable_ce(process), 130);
+    send_trace_command(&mut target, "a");
+    thread::sleep(Duration::from_millis(200));
+    assert!(
+        target.try_wait().unwrap().is_none(),
+        "target crashed after cancelled watchpoint cleanup"
+    );
+    send_trace_command(&mut target, "q");
+}
+
+#[test]
+fn ctrl_break_cancels_execute_trace_and_restores_breakpoint() {
+    let (mut target, pid, address, _) = start_trace_target();
     let address_value = u64::from_str_radix(address.trim_start_matches("0x"), 16).unwrap();
     let engine = ce::engine::Engine::new();
     engine.attach_pid(pid).unwrap();
     let original = ce::engine::memory::read_raw(&engine, address_value as usize, 1).unwrap()[0];
 
-    let executable = std::path::PathBuf::from(env!("CARGO_BIN_EXE_ce"));
-    let application = executable
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let command = format!(
-        "\"{}\" --process {pid} trace execute {address} --timeout 30000",
-        executable.display()
-    );
-    let mut command = std::ffi::OsStr::new(&command)
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let startup = STARTUPINFOW {
-        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-        ..Default::default()
-    };
-    let mut process = PROCESS_INFORMATION::default();
-    unsafe {
-        // SAFETY: application and command are writable NUL-terminated buffers;
-        // process handles are closed on every path below.
-        CreateProcessW(
-            PCWSTR(application.as_ptr()),
-            PWSTR(command.as_mut_ptr()),
-            None,
-            None,
-            false,
-            CREATE_NEW_PROCESS_GROUP,
-            None,
-            PCWSTR::null(),
-            &startup,
-            &mut process,
-        )
-        .expect("failed to start cancellable trace process");
-        CloseHandle(process.hThread).unwrap();
-    }
+    let process = start_cancellable_ce(&format!(
+        "--process {pid} trace execute {address} --timeout 30000"
+    ));
 
     let mut armed = false;
     for _ in 0..50 {
@@ -309,26 +467,7 @@ fn ctrl_break_cancels_execute_trace_and_restores_breakpoint() {
         }
         panic!("execute trace did not arm its breakpoint before cancellation");
     }
-
-    unsafe {
-        GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, process.dwProcessId)
-            .expect("failed to cancel execute trace");
-    }
-    let wait = unsafe { WaitForSingleObject(process.hProcess, 15_000) };
-    if wait != WAIT_OBJECT_0 {
-        unsafe {
-            TerminateProcess(process.hProcess, 99).unwrap();
-            let _ = WaitForSingleObject(process.hProcess, 5_000);
-            CloseHandle(process.hProcess).unwrap();
-        }
-        panic!("cancelled execute trace did not exit within 15 seconds");
-    }
-    let mut exit_code = 0;
-    unsafe {
-        GetExitCodeProcess(process.hProcess, &mut exit_code).unwrap();
-        CloseHandle(process.hProcess).unwrap();
-    }
-    assert_eq!(exit_code, 130);
+    assert_eq!(cancel_cancellable_ce(process), 130);
     assert_eq!(
         ce::engine::memory::read_raw(&engine, address_value as usize, 1).unwrap(),
         [original]

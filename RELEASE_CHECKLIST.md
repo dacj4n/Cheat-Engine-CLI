@@ -13,7 +13,7 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Ten real debugger attach/detach cycles return HANDLE usage to baseline tolerance without killing the target
 - [x] Software breakpoint and single-step reinsertion leave no INT3 or suspended thread behind
 - [x] Public `trace execute` has bounded capture, timeout, JSON, Ctrl+C, and debugger cleanup contracts
-- [ ] Hardware/guard watchpoints support the first stable `trace writes/accesses` command
+- [x] Hardware watchpoints support stable finite `trace writes/accesses`, decoded instruction attribution, new-thread synchronization, and DR cleanup on completion, timeout, and Ctrl+C
 - [ ] Instruction-aware NOP/restore passes the official Tutorial Step 5 gate
 
 ## v0.1 milestone closeout
@@ -32,7 +32,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
-- [x] 178 Rust tests pass with 0 failed and 0 ignored
+- [x] 196 Rust tests pass with 0 failed and 0 ignored
 - [x] Independent Windows x64 target E2E passes 22/22 scenarios
 - [x] Clean target-directory release reproduction
 - [x] No public command uses `todo!()`, `unimplemented!()`, or an experimental placeholder

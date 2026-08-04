@@ -502,7 +502,67 @@ fn handle_trace(
             )?;
             render_execute_trace(output, &result)
         }
+        TraceCmd::Writes {
+            address,
+            size,
+            count,
+            timeout,
+        } => handle_data_trace(
+            engine,
+            &session,
+            DataTraceRequest {
+                access: crate::engine::trace::DataTraceAccess::Writes,
+                address,
+                size,
+                count,
+                timeout,
+            },
+            output,
+        ),
+        TraceCmd::Accesses {
+            address,
+            size,
+            count,
+            timeout,
+        } => handle_data_trace(
+            engine,
+            &session,
+            DataTraceRequest {
+                access: crate::engine::trace::DataTraceAccess::Accesses,
+                address,
+                size,
+                count,
+                timeout,
+            },
+            output,
+        ),
     }
+}
+
+struct DataTraceRequest {
+    access: crate::engine::trace::DataTraceAccess,
+    address: String,
+    size: u8,
+    count: u64,
+    timeout: u64,
+}
+
+fn handle_data_trace(
+    engine: &crate::engine::Engine,
+    session: &crate::engine::Session,
+    request: DataTraceRequest,
+    output: OutputFormat,
+) -> Result<()> {
+    let address = resolve_address(engine, &request.address)? as u64;
+    let result = crate::engine::trace::data(
+        session,
+        request.access,
+        address,
+        request.size,
+        request.count,
+        std::time::Duration::from_millis(request.timeout),
+    )?;
+    render_data_trace(output, &result)
 }
 
 fn render_execute_trace(
@@ -540,6 +600,71 @@ fn render_execute_trace(
                             hit.elapsed_ms.to_string(),
                             hit.thread_id.to_string(),
                             hit.instruction_address.clone(),
+                        ]
+                    },
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn render_data_trace(
+    output: OutputFormat,
+    result: &crate::engine::trace::DataTraceResult,
+) -> Result<()> {
+    let command = match result.access {
+        crate::engine::trace::DataTraceAccess::Writes => "trace.writes",
+        crate::engine::trace::DataTraceAccess::Accesses => "trace.accesses",
+    };
+    let access = command.trim_start_matches("trace.");
+    match output {
+        OutputFormat::Json => crate::output::print_command_result(command, result),
+        OutputFormat::Raw => {
+            for hit in &result.hits {
+                println!(
+                    "{}\t{}\t{}",
+                    hit.instruction_address
+                        .as_deref()
+                        .unwrap_or(&hit.next_instruction_address),
+                    hit.thread_id,
+                    hit.instruction.as_deref().unwrap_or("<unresolved>")
+                );
+            }
+            Ok(())
+        }
+        OutputFormat::Table => {
+            let status = if result.target_exited {
+                "target exited"
+            } else if result.timed_out {
+                "timeout"
+            } else {
+                "complete"
+            };
+            println!(
+                "Trace {access} {} ({} byte): {}/{} hits, {} ms ({status})",
+                result.address,
+                result.size,
+                result.captured_hits,
+                result.requested_hits,
+                result.duration_ms
+            );
+            if !result.hits.is_empty() {
+                crate::output::print_results(
+                    output,
+                    &result.hits,
+                    &["Seq", "Elapsed (ms)", "Thread", "Instruction", "Code"],
+                    |hit| {
+                        vec![
+                            hit.sequence.to_string(),
+                            hit.elapsed_ms.to_string(),
+                            hit.thread_id.to_string(),
+                            hit.instruction_address.clone().unwrap_or_else(|| {
+                                format!("? -> {}", hit.next_instruction_address)
+                            }),
+                            hit.instruction
+                                .clone()
+                                .unwrap_or_else(|| "<unresolved>".to_string()),
                         ]
                     },
                 );

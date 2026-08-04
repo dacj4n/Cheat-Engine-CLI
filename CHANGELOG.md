@@ -15,15 +15,17 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Session-owned debugger lifecycle: replacing or detaching a process session also detaches and joins its debugger worker.
 - Worker-owned software breakpoints with INT3 classification, instruction-pointer rewind, Trap Flag single-step, deterministic re-arm, and peer-thread suspension across the original-byte window.
 - Public finite `trace execute` workflow with automatic debugger startup/cleanup, bounded hit and timeout controls, and compact table/JSON/raw results.
+- Per-thread x86/x64 hardware data-watchpoint ownership using available DR0-DR3 slots, precise DR6 hit handling, and restoration that preserves unrelated debugger state.
+- Public finite `trace writes` and `trace accesses` workflows with new-thread synchronization, instruction attribution, bounded capture, timeout/cancellation cleanup, and compact table/JSON/raw results.
 
 ### Changed
 
 - Package version advanced to `0.2.0` for the first increment of the complete Cheat Engine CLI roadmap.
-- Remaining debugger trace modes, instruction-aware patching, Auto Assembler, pointer scanning, and related capabilities are planned product work rather than permanent exclusions. They remain unavailable as public commands until their safety gates pass.
+- Instruction-aware patching, Auto Assembler, pointer scanning, and related capabilities are planned product work rather than permanent exclusions. They remain unavailable as public commands until their safety gates pass.
 
 ### Validation
 
-- 192 Rust tests pass with 0 failed and 0 ignored (fourteen new debugger/trace tests over v0.1).
+- 196 Rust tests pass with 0 failed and 0 ignored (eighteen new debugger/trace tests over v0.1).
 - Real Windows worker-thread test proves enumeration, suspension, register/context capture, explicit resume, and continued execution.
 - Unit tests cover valid/invalid debugger state transitions and suspension cleanup with pre-existing suspend counts.
 - Real child-process tests prove process/thread/module/initial-breakpoint delivery, exactly-once continue, detach without killing or stalling the target, and clean process-exit handling.
@@ -31,6 +33,8 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - A real optimized target proves repeated software-breakpoint hits, internal single-step consumption, INT3 re-arm, explicit removal, armed detach rollback, and pending-hit detach without losing the interrupted instruction.
 - A real CLI process captures two finite execution hits as one JSON result, reports a no-hit timeout, detaches cleanly in both paths, and leaves the target running.
 - A real CTRL+BREAK cancellation waits until INT3 is armed, returns exit code 130, restores the original byte, detaches, and proves the target can execute the instruction afterward.
+- A real worker-thread test proves a hardware write watchpoint traps through DR6 and restores every owned debug-register slot without disturbing the target.
+- Real CLI tests resolve the instructions that write and access a watched address, preserve the target across consecutive trace sessions, and prove DR cleanup after normal completion, no-hit timeout, and CTRL+BREAK cancellation.
 
 ## [0.1.0] - 2026-08-03
 

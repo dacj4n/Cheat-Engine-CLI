@@ -8,11 +8,15 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ce::engine::debug::{DebugEventKind, DebugSessionState};
+use ce::engine::debug::{
+    ContinueDisposition, DebugEventKind, DebugSessionState, HardwareWatchpointAccess,
+    SuspendedThread,
+};
 use support::{configure_test_state, test_target_exe, unique_output_path, ManagedChild};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
 
 const STATUS_BREAKPOINT: u32 = 0x8000_0003;
+const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
 static DEBUG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
@@ -193,6 +197,101 @@ fn detaching_with_pending_software_breakpoint_restores_instruction_and_ip() {
     send_command(&mut child, "a");
     wait_for_i32(&engine, target.health, 90);
     engine.detach().unwrap();
+    send_command(&mut child, "q");
+    wait_for_exit(&mut child);
+}
+
+#[test]
+fn hardware_write_watchpoint_hits_and_restores_every_thread_debug_context() {
+    let _guard = debug_test_guard();
+    let (mut child, pid, target) = start_debug_target();
+    let engine = ce::engine::Engine::new();
+    let session = engine.attach_pid(pid).unwrap();
+    session.start_debugger().unwrap();
+    continue_startup_events(&session);
+
+    let target_process = session.target();
+    let debug_backend = target_process
+        .backend()
+        .debug_backend()
+        .expect("Windows target supports debugging");
+    let threads = debug_backend.threads().unwrap();
+    let mut watchpoints = Vec::new();
+    let mut originals = std::collections::HashMap::new();
+    for thread in &threads {
+        let Ok(suspended) = SuspendedThread::acquire(std::sync::Arc::clone(thread)) else {
+            continue;
+        };
+        originals.insert(thread.id(), suspended.context().unwrap());
+        let watchpoint = suspended
+            .install_hardware_watchpoint(target.health, HardwareWatchpointAccess::Write, 4)
+            .unwrap();
+        watchpoints.push((std::sync::Arc::clone(thread), watchpoint));
+        suspended.resume().unwrap();
+    }
+    assert!(!watchpoints.is_empty());
+
+    send_command(&mut child, "a");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut hit_context = None;
+    while Instant::now() < deadline {
+        let Some(pending) = session
+            .next_debug_event(Duration::from_millis(500))
+            .unwrap()
+        else {
+            continue;
+        };
+        let is_single_step = matches!(
+            pending.event().kind,
+            DebugEventKind::Exception {
+                code: STATUS_SINGLE_STEP,
+                ..
+            }
+        );
+        if is_single_step {
+            let thread_id = pending.event().thread_id;
+            let (thread, watchpoint) = watchpoints
+                .iter()
+                .find(|(_, watchpoint)| watchpoint.thread_id == thread_id)
+                .expect("single-step thread owns a watchpoint");
+            let suspended = SuspendedThread::acquire(std::sync::Arc::clone(thread)).unwrap();
+            hit_context = suspended.take_hardware_watchpoint_hit(watchpoint).unwrap();
+            suspended.resume().unwrap();
+            pending.continue_with(ContinueDisposition::Handled).unwrap();
+            if hit_context.is_some() {
+                break;
+            }
+        } else {
+            pending.continue_recommended().unwrap();
+        }
+    }
+
+    let hit_context = hit_context.expect("hardware write watchpoint did not trigger");
+    assert_ne!(hit_context.instruction_pointer, 0);
+    wait_for_i32(&engine, target.health, 95);
+
+    for (thread, watchpoint) in &watchpoints {
+        let suspended = SuspendedThread::acquire(std::sync::Arc::clone(thread)).unwrap();
+        suspended.remove_hardware_watchpoint(watchpoint).unwrap();
+        let restored = suspended.context().unwrap();
+        suspended.resume().unwrap();
+        let original = originals.get(&thread.id()).unwrap();
+        assert_eq!(restored.dr0, original.dr0);
+        assert_eq!(restored.dr1, original.dr1);
+        assert_eq!(restored.dr2, original.dr2);
+        assert_eq!(restored.dr3, original.dr3);
+        assert_eq!(restored.dr7, original.dr7);
+    }
+
+    send_command(&mut child, "a");
+    wait_for_i32(&engine, target.health, 90);
+    assert!(session
+        .next_debug_event(Duration::from_millis(250))
+        .unwrap()
+        .is_none());
+
+    engine.detach().unwrap();
+    assert!(child.try_wait().unwrap().is_none());
     send_command(&mut child, "q");
     wait_for_exit(&mut child);
 }

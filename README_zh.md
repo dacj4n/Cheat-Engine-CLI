@@ -2,7 +2,7 @@
 
 `ce` 是一个面向 Windows 的命令行内存扫描与修改工具，参考 Cheat Engine 最核心的用户态工作流设计。项目目标是让本地、经过授权的进程内存检查和自动化具备少量、稳定、可预测的命令与输出，而不是在终端里机械复制 Cheat Engine 的全部 GUI 功能。
 
-当前开发包版本为 `0.2.0`，最近完成的里程碑是 `v0.1` 标签。v0.2 保留稳定的 v0.1 命令，并在通过真实进程和故障恢复验证后加入首个 debugger 工作流 `trace execute`。
+当前开发包版本为 `0.2.0`，最近完成的里程碑是 `v0.1` 标签。v0.2 保留稳定的 v0.1 命令，并已在真实进程和故障恢复验证后提供有限的指令执行、内存写入和内存访问追踪。
 
 ## 项目定位
 
@@ -246,18 +246,22 @@ freeze stop 1
 
 任务由 Session 拥有。stop、detach、reattach、目标退出、Ctrl+C、REPL EOF 和进程析构都会取消并 join 所属任务。连续三次 I/O 失败后任务进入 `failed`，不会无限刷错。
 
-## 有限指令追踪
+## 有限 Debugger 追踪
 
 无需手工管理 debugger 状态即可捕获某条指令地址的执行：
 
 ```powershell
 ce --process 1234 trace execute game.exe+0x1234 --count 3 --timeout 10000
 ce --process 1234 --output json trace execute 0x7FF612341000 --count 1
+ce --process 1234 trace writes game.exe+0x4560 --size 4 --count 3 --timeout 10000
+ce --process 1234 trace accesses game.exe+0x4560 --size 4 --count 3 --timeout 10000
 ```
 
-`trace execute` 会自动附加 debugger、消费启动事件、拥有并恢复 INT3 断点、捕获有限次数的命中，然后自动 detach。每次命中包含序号、相对耗时毫秒数、线程 ID 和指令地址。table 输出保持紧凑，JSON 只输出一个 command-result 对象，raw 每行输出一个 `地址<TAB>线程ID` 记录。
+`trace execute` 会自动附加 debugger、消费启动事件、拥有并恢复 INT3 断点、捕获有限次数的命中，然后自动 detach。每次命中包含序号、相对耗时毫秒数、线程 ID 和指令地址。
 
-超时属于正常的有限结果：命令以成功状态结束，并返回 `timed_out=true` 和已经捕获的命中。Ctrl+C 返回退出码 130，但仍会执行 debugger 清理。命中数上限为 10,000，超时上限为一小时。该命令目前只追踪指令执行；数据读写 watchpoint 是下一阶段。
+`trace writes` 回答“谁写入了这个地址”，`trace accesses` 同时捕获读和写。命令会在每个可用目标线程的空闲 DR0–DR3 槽安装硬件数据断点、同步新建线程、把命中归因到解码后的真实指令，并且只恢复自己占用的槽。`--size` 支持 1、2、4、8 字节；地址必须按大小自然对齐，8 字节仅支持 x64 目标。如果四个硬件断点槽都已占用，命令会给出明确错误。
+
+table 输出为紧凑摘要和命中表，JSON 只输出一个 command-result 对象。raw 的执行命中格式为 `地址<TAB>线程ID`，数据命中会增加第三列解码指令。超时属于正常有限结果：命令成功返回 `timed_out=true` 及部分命中。Ctrl+C 返回退出码 130，但仍会恢复 INT3/DR 状态并 detach。命中数上限为 10,000，超时上限为一小时。
 
 ## Dump、汇编和反汇编
 
@@ -409,6 +413,7 @@ JSON 成功 envelope：
 | `scan results`、`scan status`、`scan undo`、`scan reset` | 查看或管理扫描状态 |
 | `watch` | 输出有限次数的周期快照 |
 | `trace execute` | 捕获有限次数的指令执行断点命中 |
+| `trace writes`、`trace accesses` | 定位写入或访问指定地址的指令 |
 | `freeze start`、`freeze list`、`freeze stop` | 运行和管理 Session 所有的数值锁定任务 |
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
 | `patch write`、`patch nop`、`patch jump` | 应用经过验证的字节补丁 |
@@ -454,7 +459,6 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 
 当前公开 CLI 尚未提供：
 
-- 数据访问/写入追踪和“谁访问/写入了这个地址”（指令执行追踪已通过 `trace execute` 提供）；
 - 自动 Pointer Scanner；
 - Auto Assembler 或 Lua 执行；
 - code cave 分配、DLL 注入和远程线程注入；
@@ -465,15 +469,14 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 - 后台 agent 或常驻服务；
 - PDB、Mono 或 .NET runtime 集成。
 
-这些能力不再是永久排除的产品范围。v0.2 现已具备 debugger 生命周期、Windows 线程/context 所有权、debug event、软件断点和有限指令追踪；后续增量依次加入 writes/accesses trace、指令级 NOP/恢复、代码注入、Auto Assembler、Pointer Scanner、结构分析及其他集成。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
+这些能力不再是永久排除的产品范围。v0.2 现已具备 debugger 生命周期、Windows 线程/context 所有权、debug event、可恢复的软件与硬件断点，以及有限 execute/write/access trace。后续增量依次加入指令级 NOP/恢复、代码注入、Auto Assembler、Pointer Scanner、结构分析及其他集成。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
 
 ## v0.2 开发顺序
 
-1. 完成当前 DebugSession event loop 的加固和跨位宽矩阵。
-2. 在保持输出紧凑、可脚本化的前提下，为已经公开的有限 `trace execute` 工作流按需增加寄存器快照。
-3. 加入 hardware/guard watchpoint，以及具有紧凑 table 和 JSONL 输出的 `trace writes/accesses`。
-4. 将指令边界安全的 NOP/恢复与 stop-the-world patch transaction 集成。
-5. 在真实 x86/x64 目标上通过 Cheat Engine Tutorial Step 5、6，再继续扩展代码注入和 Pointer Scanner。
+1. 将指令边界安全的 NOP/恢复与 stop-the-world patch transaction 集成。
+2. 先在真实 x64 目标通过 Cheat Engine Tutorial Step 5、6，再加入真实 i686/WOW64 门槛。
+3. 加入 code cave 分配、注入回滚，以及后续 Tutorial 所需的安全 Auto Assembler 子集。
+4. 在结构/runtime 集成前完成 Pointer Scanner 和 pointer map 持久化。
 
 ## 文档索引
 

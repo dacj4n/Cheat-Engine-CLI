@@ -9,10 +9,13 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Threading::{
     OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION,
-    THREAD_SUSPEND_RESUME,
+    THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
 };
 
-use crate::engine::debug::{DebugBackend, ThreadArchitecture, ThreadBackend, ThreadContext};
+use crate::engine::debug::{
+    DebugBackend, HardwareWatchpointAccess, ThreadArchitecture, ThreadBackend, ThreadContext,
+    ThreadHardwareWatchpoint,
+};
 
 use super::backend::{OwnedHandle, WindowsLocalBackend};
 
@@ -59,6 +62,56 @@ impl ThreadBackend for WindowsThreadBackend {
     fn context(&self) -> Result<ThreadContext> {
         read_context(self)
     }
+
+    fn install_hardware_watchpoint(
+        &self,
+        address: u64,
+        access: HardwareWatchpointAccess,
+        size: u8,
+    ) -> Result<ThreadHardwareWatchpoint> {
+        super::hardware_watchpoint::install(
+            self.id,
+            self.handle.raw(),
+            self.architecture,
+            address,
+            access,
+            size,
+        )
+    }
+
+    fn remove_hardware_watchpoint(&self, watchpoint: &ThreadHardwareWatchpoint) -> Result<()> {
+        if watchpoint.thread_id != self.id {
+            anyhow::bail!(
+                "Hardware watchpoint belongs to thread {}, not thread {}",
+                watchpoint.thread_id,
+                self.id
+            );
+        }
+        super::hardware_watchpoint::remove(self.handle.raw(), self.architecture, watchpoint)
+    }
+
+    fn take_hardware_watchpoint_hit(
+        &self,
+        watchpoint: &ThreadHardwareWatchpoint,
+    ) -> Result<Option<ThreadContext>> {
+        if watchpoint.thread_id != self.id {
+            anyhow::bail!(
+                "Hardware watchpoint belongs to thread {}, not thread {}",
+                watchpoint.thread_id,
+                self.id
+            );
+        }
+        let context = read_context(self)?;
+        if context.dr6 & (1u64 << watchpoint.slot) == 0 {
+            return Ok(None);
+        }
+        super::hardware_watchpoint::clear_hit(
+            self.handle.raw(),
+            self.architecture,
+            watchpoint.slot,
+        )?;
+        Ok(Some(context))
+    }
 }
 
 impl DebugBackend for WindowsLocalBackend {
@@ -91,7 +144,10 @@ impl DebugBackend for WindowsLocalBackend {
                 let handle = unsafe {
                     // SAFETY: the thread ID came from the current OS snapshot.
                     OpenThread(
-                        THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION,
+                        THREAD_SUSPEND_RESUME
+                            | THREAD_GET_CONTEXT
+                            | THREAD_SET_CONTEXT
+                            | THREAD_QUERY_INFORMATION,
                         false,
                         entry.th32ThreadID,
                     )

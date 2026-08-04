@@ -18,6 +18,47 @@ pub enum ThreadArchitecture {
     X64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HardwareWatchpointAccess {
+    Write,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThreadHardwareWatchpoint {
+    pub thread_id: u32,
+    pub address: u64,
+    pub access: HardwareWatchpointAccess,
+    pub size: u8,
+    pub slot: u8,
+    pub(crate) original_address: u64,
+    pub(crate) original_control_bits: u64,
+}
+
+pub fn validate_hardware_watchpoint(
+    architecture: ThreadArchitecture,
+    address: u64,
+    size: u8,
+) -> Result<()> {
+    let valid_size =
+        matches!(size, 1 | 2 | 4) || (size == 8 && architecture == ThreadArchitecture::X64);
+    if !valid_size {
+        bail!(
+            "Hardware watchpoint size must be 1, 2, or 4 bytes{}",
+            if architecture == ThreadArchitecture::X64 {
+                ", or 8 bytes on x64"
+            } else {
+                ""
+            }
+        );
+    }
+    if !address.is_multiple_of(u64::from(size)) {
+        bail!("Hardware watchpoint address 0x{address:X} must be aligned to {size} bytes");
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadContext {
     pub architecture: ThreadArchitecture,
@@ -55,6 +96,23 @@ pub trait ThreadBackend: Debug + Send + Sync {
     fn suspend(&self) -> Result<u32>;
     fn resume(&self) -> Result<u32>;
     fn context(&self) -> Result<ThreadContext>;
+    fn install_hardware_watchpoint(
+        &self,
+        _address: u64,
+        _access: HardwareWatchpointAccess,
+        _size: u8,
+    ) -> Result<ThreadHardwareWatchpoint> {
+        bail!("This thread backend does not support hardware watchpoints")
+    }
+    fn remove_hardware_watchpoint(&self, _watchpoint: &ThreadHardwareWatchpoint) -> Result<()> {
+        bail!("This thread backend does not support hardware watchpoints")
+    }
+    fn take_hardware_watchpoint_hit(
+        &self,
+        _watchpoint: &ThreadHardwareWatchpoint,
+    ) -> Result<Option<ThreadContext>> {
+        bail!("This thread backend does not support hardware watchpoints")
+    }
 }
 
 /// Thread-level debugger capabilities bound to one process identity.
@@ -180,6 +238,27 @@ impl SuspendedThread {
 
     pub fn context(&self) -> Result<ThreadContext> {
         self.thread.context()
+    }
+
+    pub fn install_hardware_watchpoint(
+        &self,
+        address: u64,
+        access: HardwareWatchpointAccess,
+        size: u8,
+    ) -> Result<ThreadHardwareWatchpoint> {
+        self.thread
+            .install_hardware_watchpoint(address, access, size)
+    }
+
+    pub fn remove_hardware_watchpoint(&self, watchpoint: &ThreadHardwareWatchpoint) -> Result<()> {
+        self.thread.remove_hardware_watchpoint(watchpoint)
+    }
+
+    pub fn take_hardware_watchpoint_hit(
+        &self,
+        watchpoint: &ThreadHardwareWatchpoint,
+    ) -> Result<Option<ThreadContext>> {
+        self.thread.take_hardware_watchpoint_hit(watchpoint)
     }
 
     pub fn resume(mut self) -> Result<u32> {

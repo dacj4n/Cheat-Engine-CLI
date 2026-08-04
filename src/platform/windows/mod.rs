@@ -3,6 +3,7 @@
 mod backend;
 mod debug_loop;
 mod file;
+mod hardware_watchpoint;
 mod software_breakpoint;
 mod thread;
 

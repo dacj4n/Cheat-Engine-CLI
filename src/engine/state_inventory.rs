@@ -16,6 +16,7 @@ pub enum StateDomain {
     Patch,
     Script,
     Trace,
+    PointerMap,
 }
 
 impl StateDomain {
@@ -24,6 +25,7 @@ impl StateDomain {
             Self::Patch => "patch",
             Self::Script => "script",
             Self::Trace => "trace",
+            Self::PointerMap => "pointer_map",
         }
     }
 
@@ -32,6 +34,7 @@ impl StateDomain {
             Self::Patch => 0,
             Self::Script => 1,
             Self::Trace => 2,
+            Self::PointerMap => 3,
         }
     }
 }
@@ -118,6 +121,11 @@ pub fn list(engine: &Engine) -> Result<StateInventory> {
             crate::storage::trace_store::list()?
                 .into_iter()
                 .map(|trace| trace_entry(trace, active_identity.as_ref())),
+        )
+        .chain(
+            crate::storage::pointer_map::list()?
+                .into_iter()
+                .map(|map| pointer_map_entry(map, active_identity.as_ref())),
         )
         .collect::<Vec<_>>();
 
@@ -214,6 +222,24 @@ fn trace_entry(
         target_status: target_status(&trace.target, active_identity),
         target: trace.target,
         updated_at_unix_ms: trace.completed_at_unix_ms,
+        recoverable: false,
+        last_error: None,
+    }
+}
+
+fn pointer_map_entry(
+    map: crate::storage::pointer_map::PointerMapSummary,
+    active_identity: Option<&TargetIdentity>,
+) -> StateInventoryEntry {
+    StateInventoryEntry {
+        domain: StateDomain::PointerMap,
+        id: map.id,
+        kind: "reverse_index".into(),
+        state: "complete".into(),
+        ownership: StateOwnership::Released,
+        target_status: target_status(&map.target, active_identity),
+        target: map.target,
+        updated_at_unix_ms: map.created_at_unix_ms,
         recoverable: false,
         last_error: None,
     }

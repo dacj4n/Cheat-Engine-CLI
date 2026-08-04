@@ -7,8 +7,8 @@ use std::io::{self, Write};
 use std::str::FromStr;
 
 use crate::cli::app::{
-    Cli, Cmd, FreezeCmd, PatchCmd, RecoverCmd, RecoverDomain, ScanCmd, ScriptCmd, StateCmd,
-    TableCmd, TableSymbolCmd, TraceCmd, TraceDataBackend, TraceKindFilter,
+    Cli, Cmd, FreezeCmd, PatchCmd, PointerCmd, PointerMapCmd, RecoverCmd, RecoverDomain, ScanCmd,
+    ScriptCmd, StateCmd, TableCmd, TableSymbolCmd, TraceCmd, TraceDataBackend, TraceKindFilter,
 };
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
@@ -92,6 +92,7 @@ fn command_name(command: &Cmd) -> &'static str {
         Cmd::Read { .. } => "memory.read",
         Cmd::Write { .. } => "memory.write",
         Cmd::Scan(_) => "scan",
+        Cmd::Pointer(_) => "pointer",
         Cmd::Freeze(_) => "freeze",
         Cmd::Patch(_) => "patch",
         Cmd::Script(_) => "script",
@@ -259,6 +260,7 @@ fn handle_cmd(
             render_memory_write(output, &result)?;
         }
         Cmd::Scan(scan) => handle_scan(engine, scan, output)?,
+        Cmd::Pointer(pointer) => handle_pointer(engine, pointer, output)?,
         Cmd::Freeze(freeze) => handle_freeze(engine, freeze, output, mode)?,
         Cmd::Patch(patch) => handle_patch(engine, patch, output)?,
         Cmd::Script(script) => handle_script(engine, script, output)?,
@@ -1497,6 +1499,79 @@ fn handle_scan(
             render_scan_reset(output)?;
         }
     }
+    Ok(())
+}
+
+fn handle_pointer(
+    engine: &crate::engine::Engine,
+    command: PointerCmd,
+    output: OutputFormat,
+) -> Result<()> {
+    match command {
+        PointerCmd::Map(command) => match command {
+            PointerMapCmd::Create { alignment } => {
+                let session = engine
+                    .active_session()?
+                    .context("No process attached. Use --process TARGET or attach in the REPL")?;
+                let alignment =
+                    alignment.unwrap_or(u32::from(session.target().identity().pointer_width));
+                let map = crate::engine::pointer_map::create(&session, alignment)?;
+                render_pointer_maps(output, "pointer.map.create", &[map])
+            }
+            PointerMapCmd::List => {
+                let maps = crate::storage::pointer_map::list()?;
+                render_pointer_maps(output, "pointer.map.list", &maps)
+            }
+            PointerMapCmd::Show { id } => {
+                let map = crate::storage::pointer_map::show(&id)?;
+                render_pointer_maps(output, "pointer.map.show", &[map])
+            }
+        },
+    }
+}
+
+fn render_pointer_maps(
+    output: OutputFormat,
+    command: &'static str,
+    maps: &[crate::storage::pointer_map::PointerMapSummary],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return if maps.len() == 1 && command != "pointer.map.list" {
+            crate::output::print_command_result(command, &maps[0])
+        } else {
+            crate::output::print_command_result(command, maps)
+        };
+    }
+    crate::output::print_results(
+        output,
+        maps,
+        &[
+            "ID",
+            "Target",
+            "Width",
+            "Alignment",
+            "Regions",
+            "Scanned",
+            "Entries",
+            "Data",
+            "Verified",
+            "Created",
+        ],
+        |map| {
+            vec![
+                map.id.clone(),
+                map.target.pid.to_string(),
+                map.pointer_width.to_string(),
+                map.alignment.to_string(),
+                map.region_count.to_string(),
+                map.bytes_scanned.to_string(),
+                map.entries.to_string(),
+                map.data_bytes.to_string(),
+                map.checksum_verified.to_string(),
+                map.created_at_unix_ms.to_string(),
+            ]
+        },
+    );
     Ok(())
 }
 

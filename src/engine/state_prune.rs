@@ -88,7 +88,7 @@ pub fn apply(older_than_days: u64) -> Result<StatePruneResult> {
             if !is_within_root(&source) || !is_within_root(&destination) {
                 bail!("State prune path escaped the configured state root");
             }
-            if !source.is_file() {
+            if !source.is_file() && !source.is_dir() {
                 bail!(
                     "State prune source disappeared before apply: {}",
                     source.display()
@@ -164,6 +164,7 @@ fn plan_at(older_than_days: u64, now_unix_ms: u64) -> Result<StatePrunePlan> {
     let patches = crate::engine::patch::load_records_read_only()?;
     let scripts = crate::engine::auto_assembler::load_instances_read_only()?;
     let traces = crate::storage::trace_store::list()?;
+    let pointer_maps = crate::storage::pointer_map::list()?;
 
     let script_candidates = scripts
         .iter()
@@ -199,6 +200,18 @@ fn plan_at(older_than_days: u64, now_unix_ms: u64) -> Result<StatePrunePlan> {
                 state: trace.completion.as_str().into(),
                 target: trace.target.clone(),
                 updated_at_unix_ms: trace.completed_at_unix_ms,
+            }),
+    );
+    candidates.extend(
+        pointer_maps
+            .iter()
+            .filter(|map| map.created_at_unix_ms <= cutoff)
+            .map(|map| StatePruneEntry {
+                domain: StateDomain::PointerMap,
+                id: map.id.clone(),
+                state: "complete".into(),
+                target: map.target.clone(),
+                updated_at_unix_ms: map.created_at_unix_ms,
             }),
     );
     let mut blocked = Vec::new();
@@ -248,6 +261,7 @@ fn source_path(entry: &StatePruneEntry) -> Result<PathBuf> {
         StateDomain::Patch => crate::engine::patch::record_path(&entry.id),
         StateDomain::Script => crate::engine::auto_assembler::instance_path(&entry.id),
         StateDomain::Trace => crate::storage::trace_store::record_path(&entry.id),
+        StateDomain::PointerMap => crate::storage::pointer_map::directory_path(&entry.id),
     }
 }
 
@@ -262,6 +276,7 @@ fn quarantine_path(entry: &StatePruneEntry) -> Result<PathBuf> {
             StateDomain::Patch => "patches",
             StateDomain::Script => "scripts",
             StateDomain::Trace => "traces",
+            StateDomain::PointerMap => "pointer-maps",
         })
         .join(file_name))
 }
@@ -317,6 +332,7 @@ fn domain_key(domain: StateDomain) -> u8 {
         StateDomain::Patch => 0,
         StateDomain::Script => 1,
         StateDomain::Trace => 2,
+        StateDomain::PointerMap => 3,
     }
 }
 

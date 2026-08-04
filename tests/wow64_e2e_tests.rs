@@ -100,6 +100,29 @@ fn wow64_context_trace_and_code_injection_restore_gate() {
 
     let engine = ce::engine::Engine::new();
     engine.attach_pid(pid).unwrap();
+    let pointer_state = tempfile::tempdir().unwrap();
+    let pointer_map = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "--state-dir",
+        ])
+        .arg(pointer_state.path())
+        .args(["pointer", "map", "create"])
+        .output()
+        .unwrap();
+    assert!(
+        pointer_map.status.success(),
+        "WOW64 pointer-map creation failed: {}",
+        String::from_utf8_lossy(&pointer_map.stderr)
+    );
+    let pointer_map: serde_json::Value = serde_json::from_slice(&pointer_map.stdout).unwrap();
+    assert_eq!(pointer_map["data"]["pointer_width"], 4);
+    assert_eq!(pointer_map["data"]["alignment"], 4);
+    assert!(pointer_map["data"]["entries"].as_u64().unwrap() > 0);
+    assert_eq!(pointer_map["data"]["checksum_verified"], true);
     let writer_address = u64::from_str_radix(writer.trim_start_matches("0x"), 16).unwrap();
     let original_entry = ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap();
 

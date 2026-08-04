@@ -309,6 +309,7 @@ fn default_help_contains_only_the_supported_command_surface() {
         "script",
         "watch",
         "trace",
+        "pointer",
         "asm",
         "table",
         "completion",
@@ -321,7 +322,6 @@ fn default_help_contains_only_the_supported_command_surface() {
         "  inject ",
         "  scanner ",
         "  breakpoint ",
-        "  pointer ",
         "  dissect ",
         "  compare ",
         "  connect ",
@@ -1132,6 +1132,139 @@ fn tutorial_step6_access_context_pointer_scan_and_relocation_freeze_workflow() {
     assert_eq!(read_target_i32(&engine, relocated), 5000);
     engine.detach().unwrap();
     send_trace_command(&mut target, "q");
+}
+
+#[test]
+fn pointer_map_is_sorted_verified_targetless_and_quarantinable() {
+    let (mut target, pid, _, _) = start_pointer_target();
+    let state_root = unique_output_path("pointer_map", "dir");
+    let created = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "--state-dir",
+        ])
+        .arg(&state_root)
+        .args(["pointer", "map", "create", "--alignment", "8"])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "pointer map create failed: {}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    assert_eq!(created["command"], "pointer.map.create");
+    assert_eq!(created["data"]["target"]["pid"], pid);
+    assert_eq!(created["data"]["pointer_width"], 8);
+    assert_eq!(created["data"]["alignment"], 8);
+    assert!(created["data"]["bytes_scanned"].as_u64().unwrap() > 0);
+    assert!(created["data"]["entries"].as_u64().unwrap() > 0);
+    assert_eq!(created["data"]["checksum_verified"], true);
+    let id = created["data"]["id"].as_str().unwrap();
+    let directory = state_root.join("pointer-maps").join(id);
+    assert!(directory.join("manifest.json").is_file());
+    assert!(directory.join("entries.bin").is_file());
+    assert!(!std::fs::read_dir(state_root.join("pointer-maps"))
+        .unwrap()
+        .any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with('.')));
+
+    let listed = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["pointer", "map", "list"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed["command"], "pointer.map.list");
+    assert_eq!(listed["data"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["data"][0]["id"], id);
+    assert_eq!(listed["data"][0]["checksum_verified"], false);
+
+    let shown = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["pointer", "map", "show", id])
+        .output()
+        .unwrap();
+    assert!(shown.status.success());
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(shown["data"]["checksum_verified"], true);
+
+    let data_path = directory.join("entries.bin");
+    let original = std::fs::read(&data_path).unwrap();
+    let mut corrupt = original.clone();
+    corrupt[0] ^= 0x80;
+    std::fs::write(&data_path, &corrupt).unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["pointer", "map", "show", id])
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("checksum"));
+    std::fs::write(&data_path, &original).unwrap();
+
+    let inventory = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["state", "list"])
+        .output()
+        .unwrap();
+    assert!(inventory.status.success());
+    let inventory: serde_json::Value = serde_json::from_slice(&inventory.stdout).unwrap();
+    assert_eq!(inventory["data"]["entries"][0]["domain"], "pointer_map");
+    assert_eq!(inventory["data"]["entries"][0]["ownership"], "released");
+
+    let pruned = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["state", "prune", "--older-than-days", "0", "--apply"])
+        .output()
+        .unwrap();
+    assert!(
+        pruned.status.success(),
+        "pointer map prune failed: {}",
+        String::from_utf8_lossy(&pruned.stderr)
+    );
+    assert!(!directory.exists());
+    assert!(state_root
+        .join("pruned/pointer-maps")
+        .join(id)
+        .join("manifest.json")
+        .is_file());
+
+    send_trace_command(&mut target, "q");
+    std::fs::remove_dir_all(&state_root).unwrap();
+}
+
+#[test]
+fn ctrl_break_cancels_pointer_map_without_publishing_partial_state() {
+    let (mut target, pid, _, _) = start_pointer_target();
+    let state_root = unique_output_path("cancel_pointer_map", "dir");
+    let process = start_cancellable_ce(&format!(
+        "--process {pid} --state-dir {} pointer map create --alignment 1",
+        state_root.display()
+    ));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(cancel_cancellable_ce(process), 130);
+    let maps = state_root.join("pointer-maps");
+    if maps.exists() {
+        assert_eq!(std::fs::read_dir(&maps).unwrap().count(), 0);
+    }
+    send_trace_command(&mut target, "q");
+    if state_root.exists() {
+        std::fs::remove_dir_all(state_root).unwrap();
+    }
 }
 
 #[test]

@@ -79,6 +79,10 @@ pub enum Cmd {
     #[command(subcommand)]
     Scan(ScanCmd),
 
+    /// Build and inspect persistent pointer maps
+    #[command(subcommand)]
+    Pointer(PointerCmd),
+
     /// Maintain typed values with session-owned tasks
     #[command(subcommand)]
     Freeze(FreezeCmd),
@@ -446,6 +450,27 @@ pub enum ScanCmd {
     Reset,
 }
 
+#[derive(Subcommand, Debug)]
+pub enum PointerCmd {
+    /// Manage immutable reverse pointer indexes
+    #[command(subcommand)]
+    Map(PointerMapCmd),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PointerMapCmd {
+    /// Stream target pointers into a sorted, atomically published map
+    Create {
+        /// Candidate location alignment; defaults to target pointer width
+        #[arg(long, value_parser = parse_pointer_alignment)]
+        alignment: Option<u32>,
+    },
+    /// List published pointer maps without attaching to a target
+    List,
+    /// Verify and show one published pointer map
+    Show { id: String },
+}
+
 pub(crate) fn parse_result_limit(value: &str) -> Result<usize, String> {
     let value = value
         .parse::<usize>()
@@ -454,6 +479,17 @@ pub(crate) fn parse_result_limit(value: &str) -> Result<usize, String> {
         Ok(value)
     } else {
         Err("limit must be between 1 and 10000".to_string())
+    }
+}
+
+fn parse_pointer_alignment(value: &str) -> Result<u32, String> {
+    let alignment = value
+        .parse::<u32>()
+        .map_err(|_| "pointer alignment must be an integer".to_string())?;
+    if alignment.is_power_of_two() && alignment <= 4096 {
+        Ok(alignment)
+    } else {
+        Err("pointer alignment must be a power of two between 1 and 4096".to_string())
     }
 }
 

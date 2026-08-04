@@ -221,6 +221,23 @@ ce --process 1234 scan reset
 - Incomplete first scans cannot be refined.
 - Stored scans are bound to PID, creation time, normalized image path, architecture, and pointer width.
 
+## Pointer maps
+
+Build an immutable reverse index of pointer values to their storage locations:
+
+```powershell
+ce --process 1234 pointer map create
+ce --process 1234 pointer map create --alignment 4
+ce pointer map list
+ce pointer map show PMAP_ID
+```
+
+`pointer map create` enumerates the target's readable regions once, decodes 4-byte pointers for x86/WOW64 or 8-byte pointers for x64, and retains values that point into a readable target region. Candidate locations use the target pointer width as their default alignment; an explicit power-of-two alignment from 1 through 4096 is allowed.
+
+Records are externally sorted by `(pointer value, storage location)` in bounded in-memory runs, merged with a bounded file fan-in, checksummed, and published by one final directory rename. Read errors, partial reads, disk errors, or Ctrl+C remove the temporary build and never publish a partial map. `list` checks manifests and data lengths without hashing potentially large files; `show` performs the full sorted-order, entry-count, and checksum verification. Published maps are released entries in `state list` and retention-aware `state prune` quarantines whole map directories under `pruned/pointer-maps`.
+
+This increment provides the map writer and durable index contract only. Multi-level traversal, result paging, comparison, and rescan are the next Pointer Scanner batches; `pointer map create` is not yet a claim that Tutorial Step 8 is complete.
+
 ## Watch and freeze
 
 Watch one or more addresses for a finite number of successful snapshots:
@@ -459,13 +476,13 @@ State root precedence:
 3. `%LOCALAPPDATA%\ce-cli`;
 4. `.ce-cli` if `LOCALAPPDATA` is unavailable.
 
-The state root contains scan generations, active pointers, checksums, patch/script journals, immutable trace sessions, quarantined state, and REPL history. Use a dedicated `--state-dir` for automation and isolated tests. Do not edit manifests or journals manually.
+The state root contains scan generations, active pointers, checksums, patch/script journals, immutable trace sessions, pointer maps, quarantined state, and REPL history. Use a dedicated `--state-dir` for automation and isolated tests. Do not edit manifests or journals manually.
 
 `ce state list` validates and combines patch and script journals without requiring a target process. It reports conservative `active`, `released`, or `uncertain` ownership and marks an identity `current` or `stale` only when an exact active target identity is available; otherwise it reports `detached`. Listing never performs prepared-record recovery, removes temporary files, creates the state root, or rewrites journals. Corrupt journals fail the entire inventory instead of being silently skipped.
 
 `recover list` and `recover show DOMAIN ID` are also read-only. `recover apply DOMAIN ID` requires the exact live target identity and never forces conflicting bytes. Interrupted patches restore through their transaction journal. Interrupted scripts restore a linked patch, conservatively infer one unique unclaimed patch from the script commit gap, or confirm that original bytes remain. Ambiguous ownership is reported as `manual_review` and automatic application is refused. `patch list` and `script list` no longer perform implicit recovery.
 
-`state prune` is preview-only by default and uses a 30-day retention period. Only released patch/script journals and immutable trace sessions older than the cutoff qualify. Active, prepared, and unknown ownership is never pruned, and a patch referenced by any retained script is blocked. `state prune --apply` does not permanently delete records: each candidate is atomically moved under the configured root's `pruned/patches`, `pruned/scripts`, or `pruned/traces` quarantine. A destination collision rejects the batch before any move, and ordinary move failures roll back earlier moves. Permanent purge and a supported quarantine-restore command are not exposed yet.
+`state prune` is preview-only by default and uses a 30-day retention period. Only released patch/script journals, immutable trace sessions, and complete pointer maps older than the cutoff qualify. Active, prepared, and unknown ownership is never pruned, and a patch referenced by any retained script is blocked. `state prune --apply` does not permanently delete records: each candidate is atomically moved under the configured root's `pruned/patches`, `pruned/scripts`, `pruned/traces`, or `pruned/pointer-maps` quarantine. A destination collision rejects the batch before any move, and ordinary move failures roll back earlier moves. Permanent purge and a supported quarantine-restore command are not exposed yet.
 
 ```powershell
 ce --state-dir .\state state list

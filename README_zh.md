@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 192 项 Rust 测试通过，0 failed、0 ignored。
+- 209 项 Rust 测试通过，0 failed、0 ignored。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 22/22 通过。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
 - 100 次 attach/detach 后 HANDLE 数量回到基线范围。
@@ -322,7 +322,23 @@ Windows backend 的 apply、apply 失败回滚、restore 和 restore 失败回�
 
 `script check FILE --bitness 32|64` 最多读取 1 MiB UTF-8，要求唯一且有序的 `[ENABLE]`/`[DISABLE]`，生成可完整输出为 JSON 的 AST 计划，检查 allocation 和已注册 symbol 的清理所有权，并汇编每条被接受的指令。parser 识别 `alloc`/`globalalloc`/`dealloc`、label/define、assert、AOB scan 声明、register/unregister symbol、`db`/`dw`/`dd`/`dq` 和已记录的 `asm` 指令子集。未知语法、Lua/预处理 directive、畸形注释、部分计划和不对称所有权会让整份文件失败。
 
-`script enable FILE` 当前只执行第一个刻意收窄的事务：`[ENABLE]` 必须依次包含 `assert(ADDRESS,BYTES)`、相同的 `ADDRESS:` 和一次等宽 data write；`[DISABLE]` 必须向同一地址写回 assert 原字节。它复用 stop-the-world patch transaction，持久化引用 patch ID 的 script instance，`script disable ID` 可恢复且幂等，`script list` 用于清点实例。allocation、symbol、AOB 解析、instruction/code-cave 写入和多地址脚本仍然只可 check，并会在任何目标修改前被拒绝。
+`script enable FILE` 当前执行两种刻意收窄的事务。第一种是单个带 assert 的等宽 data replacement；第二种是下面这个严格的原始字节 code-cave 形态（名称和地址可以替换）：
+
+```text
+[ENABLE]
+alloc(newmem,4096,0x140001000)
+assert(0x140001000,83 29 01 90 90)
+newmem:
+db 0x83,0x01,0x02
+0x140001000:
+jmp newmem
+[DISABLE]
+0x140001000:
+db 0x83,0x29,0x01,0x90,0x90
+dealloc(newmem)
+```
+
+code-cave 形式只允许一次 4096-byte near allocation、一个 payload、一个入口、完全匹配的恢复字节，并要求 assert 覆盖至少五个完整指令字节；共享 injection engine 会自动追加 return jump。两种形式都会在目标停止后再次核验 assert，持久化关联 patch journal 的类型化 script instance，且 `script disable ID` 可恢复、幂等。通用 allocation、symbol、AOB resolution、汇编 instruction payload、多入口和多地址脚本仍然只可 check，并会在任何目标修改前被拒绝。
 
 ## 地址表和 Cheat Engine CT
 
@@ -486,7 +502,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 当前公开 CLI 尚未提供：
 
 - 自动 Pointer Scanner；
-- 通用 Auto Assembler allocation/code-cave 脚本或 Lua 执行；
+- 通用 Auto Assembler allocation/symbol/AOB/多写入脚本或 Lua 执行；
 - DLL 注入和远程线程注入；
 - speedhack；
 - structure dissect；
@@ -501,7 +517,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 
 1. 对随附的官方 Cheat Engine Tutorial 执行 Step 5-7 人工门槛；等价的优化目标 trace/NOP、指针迁移和代码注入自动门槛已经通过。
 2. 已完成：加入真实 i686/WOW64 context、trace、注入与恢复门槛。
-3. 在已经完成的只读 `script check` AST/计划地基上，继续实现事务性 enable/disable。
+3. 已完成基础门槛：事务性 single-write 与 canonical 原始字节 code-cave Auto Assembler enable/disable 均通过真实 x64 和 WOW64 验证。
 4. 在结构/runtime 集成前完成自动 Pointer Scanner 和 pointer map 持久化。
 
 ## 文档索引

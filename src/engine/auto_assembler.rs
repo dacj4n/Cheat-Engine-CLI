@@ -1,7 +1,8 @@
-//! Strict, read-only Auto Assembler planning.
+//! Strict Auto Assembler planning and transactional execution.
 //!
-//! This module deliberately has no target/backend dependency. A successful
-//! check produces a complete serializable plan; it never applies the plan.
+//! Checking produces a complete serializable plan without target access.
+//! Execution accepts only separately gated plan shapes and delegates mutation
+//! to the shared patch transaction engine.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -90,6 +91,9 @@ pub enum PlannedOperation {
         source: String,
         bytes: Vec<u8>,
     },
+    JumpSymbol {
+        target: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +110,14 @@ pub enum ScriptInstanceState {
     Disabled,
     FailedRolledBack,
     Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptInstanceKind {
+    #[default]
+    SingleWrite,
+    CodeCave,
 }
 
 impl ScriptInstanceState {
@@ -125,6 +137,8 @@ pub struct ScriptInstance {
     pub schema_version: u32,
     pub id: String,
     pub source: String,
+    #[serde(default)]
+    pub kind: ScriptInstanceKind,
     pub target: TargetIdentity,
     pub address_expression: String,
     pub resolved_address: String,
@@ -146,8 +160,22 @@ pub fn enable(engine: &Engine, path: &Path) -> Result<ScriptInstance> {
     let canonical = fs::canonicalize(path)
         .with_context(|| format!("Failed to resolve Auto Assembler script {}", path.display()))?;
     let plan = check_file(&canonical, bitness)?;
-    let write = single_write_plan(&plan)?;
-    let expression = AddressExpression::from_str(&write.address_expression)
+    let executable = executable_plan(&plan)?;
+    let (kind, address_expression, expected_bytes, replacement_bytes) = match &executable {
+        ExecutablePlan::SingleWrite(write) => (
+            ScriptInstanceKind::SingleWrite,
+            write.address_expression.clone(),
+            write.expected_bytes.clone(),
+            write.replacement_bytes.clone(),
+        ),
+        ExecutablePlan::CodeCave(cave) => (
+            ScriptInstanceKind::CodeCave,
+            cave.address_expression.clone(),
+            cave.expected_bytes.clone(),
+            cave.payload.clone(),
+        ),
+    };
+    let expression = AddressExpression::from_str(&address_expression)
         .context("Invalid Auto Assembler write address")?;
     let resolved = expression.resolve_for_session(&session)?;
     let now = unix_millis();
@@ -155,11 +183,12 @@ pub fn enable(engine: &Engine, path: &Path) -> Result<ScriptInstance> {
         schema_version: INSTANCE_SCHEMA_VERSION,
         id: next_instance_id(target.info().pid),
         source: canonical.display().to_string(),
+        kind,
         target: target.identity(),
-        address_expression: write.address_expression.clone(),
+        address_expression: address_expression.clone(),
         resolved_address: format!("0x{resolved:X}"),
-        expected_bytes: write.expected_bytes.clone(),
-        replacement_bytes: write.replacement_bytes.clone(),
+        expected_bytes: expected_bytes.clone(),
+        replacement_bytes: replacement_bytes.clone(),
         patch_id: None,
         state: ScriptInstanceState::Prepared,
         created_at_unix_ms: now,
@@ -168,15 +197,27 @@ pub fn enable(engine: &Engine, path: &Path) -> Result<ScriptInstance> {
     };
     create_instance(&instance)?;
 
-    let patch = crate::engine::patch::apply_asserted(
-        engine,
-        crate::engine::patch::PatchRequest {
-            address_expression: write.address_expression,
-            expected_address: Some(resolved),
-            bytes: write.replacement_bytes,
-        },
-        write.expected_bytes,
-    );
+    let patch = match executable {
+        ExecutablePlan::SingleWrite(write) => crate::engine::patch::apply_asserted(
+            engine,
+            crate::engine::patch::PatchRequest {
+                address_expression: write.address_expression,
+                expected_address: Some(resolved),
+                bytes: write.replacement_bytes,
+            },
+            write.expected_bytes,
+        ),
+        ExecutablePlan::CodeCave(cave) => crate::engine::patch::inject_asserted(
+            engine,
+            crate::engine::patch::InjectionRequest {
+                address_expression: cave.address_expression,
+                overwrite: cave.expected_bytes.len(),
+                payload: cave.payload,
+                preserve_original: false,
+            },
+            cave.expected_bytes,
+        ),
+    };
     let patch = match patch {
         Ok(patch) => patch,
         Err(error) => {
@@ -381,6 +422,13 @@ fn parse_statement(line: &str, line_number: usize, bitness: u32) -> Result<Plann
         return parse_directive(name, arguments, line_number);
     }
     if let Some((directive, values)) = line.split_once(char::is_whitespace) {
+        if directive.eq_ignore_ascii_case("jmp")
+            && validate_identifier(values.trim(), line_number).is_ok()
+        {
+            return Ok(PlannedOperation::JumpSymbol {
+                target: values.trim().to_string(),
+            });
+        }
         let width = match directive.to_ascii_lowercase().as_str() {
             "db" => Some(1),
             "dw" => Some(2),
@@ -408,6 +456,32 @@ pub(crate) struct SingleWritePlan {
     pub address_expression: String,
     pub expected_bytes: Vec<u8>,
     pub replacement_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CodeCavePlan {
+    address_expression: String,
+    expected_bytes: Vec<u8>,
+    payload: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExecutablePlan {
+    SingleWrite(SingleWritePlan),
+    CodeCave(CodeCavePlan),
+}
+
+fn executable_plan(plan: &ScriptPlan) -> Result<ExecutablePlan> {
+    if matches!(
+        plan.enable
+            .statements
+            .first()
+            .map(|statement| &statement.operation),
+        Some(PlannedOperation::Allocation { .. })
+    ) {
+        return code_cave_plan(plan).map(ExecutablePlan::CodeCave);
+    }
+    single_write_plan(plan).map(ExecutablePlan::SingleWrite)
 }
 
 pub(crate) fn single_write_plan(plan: &ScriptPlan) -> Result<SingleWritePlan> {
@@ -468,6 +542,79 @@ fn parse_disable_single_write(statements: &[PlannedStatement]) -> Result<(String
         bail!("[DISABLE] address position must be followed by one db/dw/dd/dq restore");
     };
     Ok((expression.clone(), bytes.clone()))
+}
+
+fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
+    let enable = &plan.enable.statements;
+    let disable = &plan.disable.statements;
+    if enable.len() != 6 || disable.len() != 3 {
+        bail!("Executable code-cave AA requires alloc, assert, payload label/data, entry position/jump, then matching restore/dealloc");
+    }
+    let PlannedOperation::Allocation {
+        name,
+        size,
+        near: Some(near),
+        global: false,
+    } = &enable[0].operation
+    else {
+        bail!("Code-cave [ENABLE] must begin with alloc(NAME,4096,ADDRESS)");
+    };
+    if *size != 4096 {
+        bail!("Executable code-cave alloc size must be exactly 4096 bytes");
+    }
+    let PlannedOperation::Assert { address, bytes } = &enable[1].operation else {
+        bail!("Code-cave alloc must be followed by assert(ADDRESS,BYTES)");
+    };
+    if near != address {
+        bail!("Code-cave alloc near address must match the asserted entry address");
+    }
+    let PlannedOperation::Label {
+        name: payload_label,
+    } = &enable[2].operation
+    else {
+        bail!("Code-cave assert must be followed by the allocation label");
+    };
+    if payload_label != name {
+        bail!("Code-cave payload label must match the allocation name");
+    }
+    let PlannedOperation::Data { bytes: payload, .. } = &enable[3].operation else {
+        bail!("Code-cave allocation label must contain one raw data payload");
+    };
+    let PlannedOperation::Position { expression } = &enable[4].operation else {
+        bail!("Code-cave payload must be followed by the asserted entry ADDRESS:");
+    };
+    if expression != address {
+        bail!("Code-cave entry position must match the asserted address");
+    }
+    let PlannedOperation::JumpSymbol { target } = &enable[5].operation else {
+        bail!("Code-cave entry position must contain jmp ALLOCATION_NAME");
+    };
+    if target != name {
+        bail!("Code-cave entry jump must target the allocation name");
+    }
+    let PlannedOperation::Position {
+        expression: disable_address,
+    } = &disable[0].operation
+    else {
+        bail!("Code-cave [DISABLE] must begin with the entry ADDRESS:");
+    };
+    let PlannedOperation::Data { bytes: restore, .. } = &disable[1].operation else {
+        bail!("Code-cave disable entry must contain the asserted original bytes");
+    };
+    let PlannedOperation::Deallocation { name: deallocation } = &disable[2].operation else {
+        bail!("Code-cave disable restore must be followed by dealloc(ALLOCATION_NAME)");
+    };
+    if disable_address != address || restore != bytes || deallocation != name {
+        bail!("Code-cave disable section does not exactly restore entry bytes and allocation ownership");
+    }
+    if bytes.len() < 5 {
+        bail!("Code-cave entry assert must cover at least 5 complete instruction bytes");
+    }
+    Ok(CodeCavePlan {
+        address_expression: address.clone(),
+        expected_bytes: bytes.clone(),
+        payload: payload.clone(),
+    })
 }
 
 fn parse_directive(name: &str, arguments: &str, line: usize) -> Result<PlannedOperation> {
@@ -556,15 +703,26 @@ fn validate_ownership(enable: &[PlannedStatement], disable: &[PlannedStatement])
     let mut deallocations = BTreeSet::new();
     let mut symbols = BTreeSet::new();
     let mut unregisters = BTreeSet::new();
+    let mut jump_targets = BTreeSet::new();
+    let mut jump_references = Vec::new();
     for statement in enable {
         match &statement.operation {
             PlannedOperation::Allocation { name, global, .. } => {
                 if !allocations.insert(name.to_ascii_lowercase()) {
                     bail!("Line {}: duplicate allocation '{name}'", statement.line);
                 }
+                jump_targets.insert(name.to_ascii_lowercase());
                 if !global {
                     required_deallocations.insert(name.to_ascii_lowercase());
                 }
+            }
+            PlannedOperation::Label { name }
+            | PlannedOperation::Define { name, .. }
+            | PlannedOperation::AobScan { name, .. } => {
+                jump_targets.insert(name.to_ascii_lowercase());
+            }
+            PlannedOperation::JumpSymbol { target } => {
+                jump_references.push((statement.line, target));
             }
             PlannedOperation::Symbol {
                 name,
@@ -581,6 +739,11 @@ fn validate_ownership(enable: &[PlannedStatement], disable: &[PlannedStatement])
                 statement.line
             ),
             _ => {}
+        }
+    }
+    for (line, target) in jump_references {
+        if !jump_targets.contains(&target.to_ascii_lowercase()) {
+            bail!("Line {line}: jump references unknown Auto Assembler symbol '{target}'");
         }
     }
     for statement in disable {
@@ -815,7 +978,9 @@ fn recover_prepared_instance(engine: &Engine, instance: &mut ScriptInstance) -> 
         instance.last_error = Some(
             "Interrupted enable left the asserted original bytes; no disable is required".into(),
         );
-    } else if current == instance.replacement_bytes {
+    } else if instance.kind == ScriptInstanceKind::SingleWrite
+        && current == instance.replacement_bytes
+    {
         instance.state = ScriptInstanceState::Unknown;
         instance.last_error = Some(
             "Interrupted enable left replacement bytes; inspect the patch journal before recovery"
@@ -823,8 +988,15 @@ fn recover_prepared_instance(engine: &Engine, instance: &mut ScriptInstance) -> 
         );
     } else {
         instance.state = ScriptInstanceState::Unknown;
-        instance.last_error =
-            Some("Interrupted enable conflicts with both asserted and replacement bytes".into());
+        instance.last_error = Some(match instance.kind {
+            ScriptInstanceKind::SingleWrite => {
+                "Interrupted enable conflicts with both asserted and replacement bytes".into()
+            }
+            ScriptInstanceKind::CodeCave => {
+                "Interrupted code-cave enable changed the entry bytes; inspect the patch journal before recovery"
+                    .into()
+            }
+        });
     }
     update_instance(instance)
 }
@@ -866,10 +1038,19 @@ fn validate_instance(instance: &ScriptInstance) -> Result<()> {
         );
     }
     let _ = instance_path(&instance.id)?;
-    if instance.expected_bytes.is_empty()
-        || instance.expected_bytes.len() != instance.replacement_bytes.len()
-    {
-        bail!("Script instance byte lengths are invalid");
+    match instance.kind {
+        ScriptInstanceKind::SingleWrite
+            if instance.expected_bytes.is_empty()
+                || instance.expected_bytes.len() != instance.replacement_bytes.len() =>
+        {
+            bail!("Single-write script instance byte lengths are invalid");
+        }
+        ScriptInstanceKind::CodeCave
+            if instance.expected_bytes.len() < 5 || instance.replacement_bytes.is_empty() =>
+        {
+            bail!("Code-cave script instance byte lengths are invalid");
+        }
+        _ => {}
     }
     if matches!(
         instance.state,
@@ -932,6 +1113,29 @@ mod tests {
         assert_eq!(write.address_expression, "0x1000");
         assert_eq!(write.expected_bytes, [1, 2, 3, 4]);
         assert_eq!(write.replacement_bytes, [9, 0, 0, 0]);
+
+        let code_cave = check_source(
+            "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
+            "memory".into(),
+            64,
+        )
+        .unwrap();
+        let ExecutablePlan::CodeCave(cave) = executable_plan(&code_cave).unwrap() else {
+            panic!("canonical allocation script was not planned as a code cave");
+        };
+        assert_eq!(cave.address_expression, "0x2000");
+        assert_eq!(cave.expected_bytes, [0x83, 0x29, 0x01, 0x90, 0x90]);
+        assert_eq!(cave.payload, [0x83, 0x01, 0x02]);
+
+        for invalid in [
+            "[ENABLE]\nalloc(newmem,256,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
+            "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\n0x2000:\njmp other\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
+            "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x90,0x90,0x90,0x90,0x90\ndealloc(newmem)",
+        ] {
+            if let Ok(plan) = check_source(invalid, "memory".into(), 64) {
+                assert!(executable_plan(&plan).is_err());
+            }
+        }
     }
 
     #[test]

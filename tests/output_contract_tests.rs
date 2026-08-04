@@ -797,8 +797,10 @@ fn tutorial_step6_access_context_pointer_scan_and_relocation_freeze_workflow() {
 fn tutorial_step7_code_injection_and_restore_workflow() {
     let (mut target, pid, health, writer) = start_injection_target();
     let health_address = u64::from_str_radix(health.trim_start_matches("0x"), 16).unwrap();
+    let writer_address = u64::from_str_radix(writer.trim_start_matches("0x"), 16).unwrap();
     let engine = ce::engine::Engine::new();
     engine.attach_pid(pid).unwrap();
+    let original_entry = ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap();
 
     let applied = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([
@@ -856,6 +858,97 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
 
     send_trace_command(&mut target, "c");
     wait_for_target_i32(&engine, health_address, 101);
+    assert!(target.try_wait().unwrap().is_none());
+
+    let expected = original_entry
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let restore = original_entry
+        .iter()
+        .map(|byte| format!("0x{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("step7-code-cave.aa");
+    std::fs::write(
+        &script,
+        format!(
+            "[ENABLE]\nalloc(newmem,4096,{writer})\nassert({writer},{expected})\nnewmem:\ndb 0x83,0x01,0x02\n{writer}:\njmp newmem\n[DISABLE]\n{writer}:\ndb {restore}\ndealloc(newmem)\n"
+        ),
+    )
+    .unwrap();
+    let enabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "enable",
+        ])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        enabled.status.success(),
+        "AA code-cave enable failed: {}",
+        String::from_utf8_lossy(&enabled.stderr)
+    );
+    let enabled: serde_json::Value = serde_json::from_slice(&enabled.stdout).unwrap();
+    assert_eq!(enabled["data"][0]["kind"], "code_cave");
+    let instance_id = enabled["data"][0]["id"].as_str().unwrap();
+    let aa_patch_id = enabled["data"][0]["patch_id"].as_str().unwrap();
+    let patches = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "patch",
+            "list",
+        ])
+        .output()
+        .unwrap();
+    assert!(patches.status.success());
+    let patches: serde_json::Value = serde_json::from_slice(&patches.stdout).unwrap();
+    let aa_cave = patches["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|patch| patch["id"] == aa_patch_id)
+        .unwrap()["allocation"]["address"]
+        .as_str()
+        .unwrap();
+    let aa_cave_address = u64::from_str_radix(aa_cave.trim_start_matches("0x"), 16).unwrap();
+    send_trace_command(&mut target, "c");
+    wait_for_target_i32(&engine, health_address, 103);
+
+    let disabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "disable",
+            instance_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        disabled.status.success(),
+        "AA code-cave disable failed: {}",
+        String::from_utf8_lossy(&disabled.stderr)
+    );
+    assert!(ce::engine::memory::read_raw(&engine, aa_cave_address as usize, 1).is_err());
+    assert_eq!(
+        ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap(),
+        original_entry
+    );
+    send_trace_command(&mut target, "c");
+    wait_for_target_i32(&engine, health_address, 102);
     assert!(target.try_wait().unwrap().is_none());
     engine.detach().unwrap();
     send_trace_command(&mut target, "q");

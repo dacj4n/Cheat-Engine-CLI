@@ -352,9 +352,31 @@ fn apply_inner(
 }
 
 pub fn inject(engine: &Engine, request: InjectionRequest) -> Result<PatchRecord> {
+    inject_inner(engine, request, None)
+}
+
+pub(crate) fn inject_asserted(
+    engine: &Engine,
+    request: InjectionRequest,
+    expected_original: Vec<u8>,
+) -> Result<PatchRecord> {
+    inject_inner(engine, request, Some(expected_original))
+}
+
+fn inject_inner(
+    engine: &Engine,
+    request: InjectionRequest,
+    expected_original: Option<Vec<u8>>,
+) -> Result<PatchRecord> {
     validate_patch_bytes(&request.payload)?;
     if request.overwrite < 5 {
         bail!("Code injection overwrite must be at least 5 bytes");
+    }
+    if let Some(expected) = &expected_original {
+        validate_patch_bytes(expected)?;
+        if expected.len() != request.overwrite {
+            bail!("Injection assert byte length must match overwrite length");
+        }
     }
     let session = engine
         .active_session()?
@@ -366,6 +388,14 @@ pub fn inject(engine: &Engine, request: InjectionRequest) -> Result<PatchRecord>
     let address = expression.resolve_for_session(&session)?;
     let bitness = if target.info().is_64bit { 64 } else { 32 };
     let original = read_complete(&target, address, request.overwrite)?;
+    if expected_original
+        .as_ref()
+        .is_some_and(|expected| expected != &original)
+    {
+        bail!(
+            "Injection assert failed at 0x{address:X}: current bytes do not match expected bytes"
+        );
+    }
     decode_nop_length(
         bitness,
         address,
@@ -380,6 +410,14 @@ pub fn inject(engine: &Engine, request: InjectionRequest) -> Result<PatchRecord>
     let _lock = RepositoryLock::acquire()?;
     let suspensions = suspend_target_threads(&target)
         .context("Injection did not start because the target could not be stopped")?;
+    if let Some(expected) = &expected_original {
+        let current = read_complete(&target, address, expected.len());
+        if current.is_err() || current.as_ref().is_ok_and(|current| current != expected) {
+            let resume = resume_target_threads(suspensions);
+            resume.context("Injection assert failed and target resume also failed")?;
+            bail!("Injection assert failed at 0x{address:X} after target suspension");
+        }
+    }
     let allocation = match target.backend().allocate_near(address, CODE_CAVE_SIZE) {
         Ok(allocation) => allocation,
         Err(error) => {

@@ -22,7 +22,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 192 Rust tests pass with 0 failed and 0 ignored.
+- 209 Rust tests pass with 0 failed and 0 ignored.
 - The independent Windows target suite passes 22/22 real cross-process scenarios.
 - A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
 - 100 attach/detach cycles return HANDLE usage to baseline.
@@ -322,7 +322,23 @@ The automated Step 7 gate runs this transaction against both x64 and real i686 t
 
 `script check FILE --bitness 32|64` reads at most 1 MiB of UTF-8, requires exactly one ordered `[ENABLE]`/`[DISABLE]` pair, builds a complete JSON-capable AST plan, checks allocation and registered-symbol cleanup ownership, and assembles every accepted instruction. The parser recognizes `alloc`/`globalalloc`/`dealloc`, label/define, assert, AOB scan declarations, register/unregister symbol, `db`/`dw`/`dd`/`dq`, and the documented `asm` instruction subset. Unknown syntax, Lua/preprocessor directives, malformed comments, partial plans, and unbalanced ownership reject the entire file.
 
-`script enable FILE` currently executes only the first deliberately narrow transaction: `[ENABLE]` must contain exactly `assert(ADDRESS,BYTES)`, the matching `ADDRESS:`, and one equal-width data write; `[DISABLE]` must write the asserted bytes back to the same address. It uses the stop-the-world patch transaction, persists a script instance linked to its patch ID, and `script disable ID` is recoverable and idempotent. `script list` inventories those instances. Allocation, symbols, AOB resolution, instruction/code-cave writes, and multi-address scripts remain check-only and are rejected before any target mutation.
+`script enable FILE` executes two deliberately narrow transactions. The first is one asserted, equal-width data replacement. The second is this exact raw-byte code-cave shape (names and addresses may vary):
+
+```text
+[ENABLE]
+alloc(newmem,4096,0x140001000)
+assert(0x140001000,83 29 01 90 90)
+newmem:
+db 0x83,0x01,0x02
+0x140001000:
+jmp newmem
+[DISABLE]
+0x140001000:
+db 0x83,0x29,0x01,0x90,0x90
+dealloc(newmem)
+```
+
+The code-cave form requires one 4096-byte near allocation, one payload, one entry, matching restore bytes, and an assert covering at least five complete instruction bytes. The shared injection engine appends the return jump automatically. Both forms recheck the assert while the target is stopped, persist a typed script instance linked to the patch journal, and make `script disable ID` recoverable and idempotent. General allocations, symbols, AOB resolution, assembled instruction payloads, multiple entries, and multi-address scripts remain check-only and are rejected before any target mutation.
 
 ## Address tables and Cheat Engine CT files
 
@@ -486,7 +502,7 @@ Run the long REPL soak separately:
 The following capabilities are not available in the current public CLI yet:
 
 - automatic pointer scanner;
-- general Auto Assembler allocation/code-cave scripts or Lua execution;
+- general Auto Assembler allocation/symbol/AOB/multi-write scripts or Lua execution;
 - DLL injection or remote-thread injection;
 - speedhack;
 - structure dissect;
@@ -501,7 +517,7 @@ These are no longer permanent product exclusions. v0.2 now has the debugger life
 
 1. Run the packaged official Cheat Engine Tutorial Steps 5-7 manually; equivalent optimized automated trace/NOP, pointer-relocation, and code-injection gates now pass.
 2. Completed: add the real i686/WOW64 context, trace, injection, and recovery gate.
-3. Continue the safe Auto Assembler subset from the completed read-only `script check` AST/planning foundation to transactional enable/disable.
+3. Completed foundation: transactional single-write and canonical raw-byte code-cave Auto Assembler enable/disable pass real x64 and WOW64 gates.
 4. Add automatic pointer scanning and pointer-map persistence before structure/runtime integrations.
 
 ## Documentation

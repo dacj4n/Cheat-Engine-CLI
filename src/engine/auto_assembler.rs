@@ -30,6 +30,8 @@ use crate::engine::context::Engine;
 const SCRIPT_SCHEMA_VERSION: u32 = 1;
 const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
 const MAX_STATEMENTS: usize = 10_000;
+const MAX_EXECUTABLE_CAVE_PAYLOAD_STATEMENTS: usize = 64;
+const MAX_EXECUTABLE_CAVE_PAYLOAD_BYTES: usize = 4091;
 const INSTANCE_SCHEMA_VERSION: u32 = 1;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
@@ -702,8 +704,10 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
             bail!("Executable registersymbol must name the aobscanmodule entry symbol");
         }
     }
-    if enable.len() != 6 || disable.len() != 3 {
-        bail!("Executable code-cave AA requires alloc, assert, payload label/data, entry position/jump, then matching restore/dealloc");
+    if !(6..=5 + MAX_EXECUTABLE_CAVE_PAYLOAD_STATEMENTS).contains(&enable.len())
+        || disable.len() != 3
+    {
+        bail!("Executable code-cave AA requires alloc, assert, payload label, 1-64 data/restricted-instruction statements, entry position/jump, then matching restore/dealloc");
     }
     let PlannedOperation::Allocation {
         name,
@@ -738,23 +742,37 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
     if payload_label != name {
         bail!("Code-cave payload label must match the allocation name");
     }
-    let payload = match &enable[3].operation {
-        PlannedOperation::Data { bytes, .. } => bytes,
-        PlannedOperation::Instruction { source, bytes } => {
-            super::asm::validate_code_cave_payload(source)?;
-            bytes
-        }
-        _ => bail!(
-            "Code-cave allocation label must contain one data or restricted instruction payload"
-        ),
-    };
-    let Some(expression) = position_expression(&enable[4].operation) else {
+    let entry_position_index = enable.len() - 2;
+    let mut payload = Vec::new();
+    for statement in &enable[3..entry_position_index] {
+        let bytes = match &statement.operation {
+            PlannedOperation::Data { bytes, .. } => bytes,
+            PlannedOperation::Instruction { source, bytes } => {
+                super::asm::validate_code_cave_payload(source)?;
+                bytes
+            }
+            _ => bail!(
+                "Code-cave allocation label may contain only data or restricted instruction payload statements"
+            ),
+        };
+        payload
+            .len()
+            .checked_add(bytes.len())
+            .filter(|length| *length <= MAX_EXECUTABLE_CAVE_PAYLOAD_BYTES)
+            .context("Executable code-cave payload must not exceed 4091 bytes")?;
+        payload.extend_from_slice(bytes);
+    }
+    if payload.is_empty() {
+        bail!("Executable code-cave payload must not be empty");
+    }
+    let Some(expression) = position_expression(&enable[entry_position_index].operation) else {
         bail!("Code-cave payload must be followed by the asserted entry ADDRESS:");
     };
     if expression != address {
         bail!("Code-cave entry position must match the asserted address");
     }
-    let PlannedOperation::JumpSymbol { target } = &enable[5].operation else {
+    let PlannedOperation::JumpSymbol { target } = &enable[entry_position_index + 1].operation
+    else {
         bail!("Code-cave entry position must contain jmp ALLOCATION_NAME");
     };
     if target != name {
@@ -778,7 +796,7 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
     Ok(CodeCavePlan {
         address_expression: address.clone(),
         expected_bytes: bytes.clone(),
-        payload: payload.clone(),
+        payload,
         aob_locator,
         registered_symbol,
     })
@@ -1453,7 +1471,7 @@ mod tests {
         assert_eq!(write.replacement_bytes, [9, 0, 0, 0]);
 
         let code_cave = check_source(
-            "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\nadd dword ptr [rcx],2\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
+            "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\nadd dword ptr [rcx],1\nadd dword ptr [rcx],1\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
             "memory".into(),
             64,
         )
@@ -1463,7 +1481,7 @@ mod tests {
         };
         assert_eq!(cave.address_expression, "0x2000");
         assert_eq!(cave.expected_bytes, [0x83, 0x29, 0x01, 0x90, 0x90]);
-        assert_eq!(cave.payload, [0x83, 0x01, 0x02]);
+        assert_eq!(cave.payload, [0x83, 0x01, 0x01, 0x83, 0x01, 0x01]);
         assert!(cave.aob_locator.is_none());
         assert!(cave.registered_symbol.is_none());
 
@@ -1497,6 +1515,13 @@ mod tests {
                 assert!(executable_plan(&plan).is_err());
             }
         }
+
+        let oversized_statement_payload = format!(
+            "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\n{}0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
+            "add dword ptr [rcx],1\n".repeat(65)
+        );
+        let plan = check_source(&oversized_statement_payload, "memory".into(), 64).unwrap();
+        assert!(executable_plan(&plan).is_err());
     }
 
     #[test]

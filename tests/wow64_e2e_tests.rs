@@ -243,7 +243,7 @@ fn wow64_context_trace_and_code_injection_restore_gate() {
     std::fs::write(
         &script,
         format!(
-            "[ENABLE]\nalloc(newmem,4096,{writer})\nassert({writer},{expected})\nnewmem:\nadd dword ptr [ecx],2\n{writer}:\njmp newmem\n[DISABLE]\n{writer}:\ndb {restore}\ndealloc(newmem)\n"
+            "[ENABLE]\nalloc(newmem,4096,{writer})\nassert({writer},{expected})\nnewmem:\nadd dword ptr [ecx],1\nadd dword ptr [ecx],1\n{writer}:\njmp newmem\n[DISABLE]\n{writer}:\ndb {restore}\ndealloc(newmem)\n"
         ),
     )
     .unwrap();

@@ -875,7 +875,7 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
     std::fs::write(
         &script,
         format!(
-            "[ENABLE]\nalloc(newmem,4096,{writer})\nassert({writer},{expected})\nnewmem:\nadd dword ptr [rcx],2\n{writer}:\njmp newmem\n[DISABLE]\n{writer}:\ndb {restore}\ndealloc(newmem)\n"
+            "[ENABLE]\nalloc(newmem,4096,{writer})\nassert({writer},{expected})\nnewmem:\nadd dword ptr [rcx],1\nadd dword ptr [rcx],1\n{writer}:\njmp newmem\n[DISABLE]\n{writer}:\ndb {restore}\ndealloc(newmem)\n"
         ),
     )
     .unwrap();

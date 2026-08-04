@@ -331,7 +331,8 @@ patch repository 会跨 CLI 进程独占管理每个 active entry range 和 code
 alloc(newmem,4096,0x140001000)
 assert(0x140001000,83 29 01 90 90)
 newmem:
-add dword ptr [rcx],2
+add dword ptr [rcx],1
+add dword ptr [rcx],1
 0x140001000:
 jmp newmem
 [DISABLE]
@@ -340,7 +341,7 @@ db 0x83,0x29,0x01,0x90,0x90
 dealloc(newmem)
 ```
 
-code-cave 形式只允许一次 4096-byte near allocation、一个 payload、一个入口、完全匹配的恢复字节，并要求 assert 覆盖至少五个完整指令字节。payload 可以是原始 `db`/`dw`/`dd`/`dq` 数据，也可以是恰好一条预编码、位置无关的 `add dword ptr [BASE_REGISTER],IMMEDIATE` 指令（对应的 x86 示例使用 `ecx`）；共享 injection engine 会自动追加 return jump。operand 内的 label/symbol、branch、return、displacement/index 和多指令 payload 仍会被拒绝。两种形式都会在目标停止后再次核验 assert，持久化关联 patch journal 的类型化 script instance，且 `script disable ID` 可恢复、幂等。通用 allocation、多入口和多地址脚本仍然只可 check，并会在任何目标修改前被拒绝。
+code-cave 形式只允许一次 4096-byte near allocation、一个 payload、一个入口、完全匹配的恢复字节，并要求 assert 覆盖至少五个完整指令字节。直线 payload 可以包含 1–64 条原始 `db`/`dw`/`dd`/`dq` 或预编码、位置无关的 `add dword ptr [BASE_REGISTER],IMMEDIATE` statement（对应的 x86 示例使用 `ecx`），合计不超过 4091 bytes；共享 injection engine 会自动追加 return jump。payload 内的 label/symbol、branch、return 和 displacement/index addressing 仍会被拒绝。两种形式都会在目标停止后再次核验 assert，持久化关联 patch journal 的类型化 script instance，且 `script disable ID` 可恢复、幂等。通用 allocation、多入口和多地址脚本仍然只可 check，并会在任何目标修改前被拒绝。
 
 同一个 canonical cave 还可以在最前面使用一次 `aobscanmodule(INJECT,MODULE,PATTERN)`，并以 `INJECT` 替换入口地址。只有指定的已加载模块唯一、全部可读扫描区间完整、且 pattern 恰好命中一次时才允许执行。零匹配或多匹配会在 script journal、allocation 和写入产生前失败；目标暂停后的 assert 仍会在 allocation 前再次核验解析出的字节。全进程 `aobscan`、AOB 地址运算和 AOB 驱动的多写入计划仍然只可 check。
 
@@ -525,7 +526,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 
 1. 对随附的官方 Cheat Engine Tutorial 执行 Step 5-7 人工门槛；等价的优化目标 trace/NOP、指针迁移和代码注入自动门槛已经通过。
 2. 已完成：加入真实 i686/WOW64 context、trace、注入与恢复门槛。
-3. 已完成基础门槛：事务性 single-write 与 canonical 原始字节或单条受限指令 code-cave Auto Assembler enable/disable 均通过真实 x64 和 WOW64 验证。
+3. 已完成基础门槛：事务性 single-write 与 canonical 有界直线 code-cave Auto Assembler enable/disable 均通过真实 x64 和 WOW64 验证。
 4. 在结构/runtime 集成前完成自动 Pointer Scanner 和 pointer map 持久化。
 
 ## 文档索引

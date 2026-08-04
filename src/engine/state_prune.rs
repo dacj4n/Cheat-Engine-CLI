@@ -163,6 +163,7 @@ fn plan_at(older_than_days: u64, now_unix_ms: u64) -> Result<StatePrunePlan> {
     let cutoff = now_unix_ms.saturating_sub(retention);
     let patches = crate::engine::patch::load_records_read_only()?;
     let scripts = crate::engine::auto_assembler::load_instances_read_only()?;
+    let traces = crate::storage::trace_store::list()?;
 
     let script_candidates = scripts
         .iter()
@@ -188,6 +189,18 @@ fn plan_at(older_than_days: u64, now_unix_ms: u64) -> Result<StatePrunePlan> {
         });
 
     let mut candidates = script_candidates;
+    candidates.extend(
+        traces
+            .iter()
+            .filter(|trace| trace.completed_at_unix_ms <= cutoff)
+            .map(|trace| StatePruneEntry {
+                domain: StateDomain::Trace,
+                id: trace.id.clone(),
+                state: trace.completion.as_str().into(),
+                target: trace.target.clone(),
+                updated_at_unix_ms: trace.completed_at_unix_ms,
+            }),
+    );
     let mut blocked = Vec::new();
     for record in patches
         .iter()
@@ -234,6 +247,7 @@ fn source_path(entry: &StatePruneEntry) -> Result<PathBuf> {
     match entry.domain {
         StateDomain::Patch => crate::engine::patch::record_path(&entry.id),
         StateDomain::Script => crate::engine::auto_assembler::instance_path(&entry.id),
+        StateDomain::Trace => crate::storage::trace_store::record_path(&entry.id),
     }
 }
 
@@ -247,6 +261,7 @@ fn quarantine_path(entry: &StatePruneEntry) -> Result<PathBuf> {
         .join(match entry.domain {
             StateDomain::Patch => "patches",
             StateDomain::Script => "scripts",
+            StateDomain::Trace => "traces",
         })
         .join(file_name))
 }
@@ -301,6 +316,7 @@ fn domain_key(domain: StateDomain) -> u8 {
     match domain {
         StateDomain::Patch => 0,
         StateDomain::Script => 1,
+        StateDomain::Trace => 2,
     }
 }
 

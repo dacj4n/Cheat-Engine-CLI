@@ -256,15 +256,18 @@ ce --process 1234 trace execute game.exe+0x1234 --count 3 --timeout 10000
 ce --process 1234 --output json trace execute 0x7FF612341000 --count 1
 ce --process 1234 trace writes game.exe+0x4560 --size 4 --count 3 --timeout 10000
 ce --process 1234 trace accesses game.exe+0x4560 --size 4 --count 3 --timeout 10000
-ce trace list
-ce trace show TRACE_ID
+ce trace list --kind writes --pid 1234 --offset 0 --limit 20
+ce trace show TRACE_ID --thread 4321 --instruction "mov" --offset 0 --limit 100
+ce trace show TRACE_ID --unique-instruction
 ```
 
 `trace execute` 会自动附加 debugger、消费启动事件、拥有并恢复 INT3 断点、捕获有限次数的命中，然后自动 detach。每次命中包含序号、相对耗时毫秒数、线程 ID 和指令地址。
 
 `trace writes` 回答“谁写入了这个地址”，`trace accesses` 同时捕获读和写。命令会在每个可用目标线程的空闲 DR0–DR3 槽安装硬件数据断点、同步新建线程、把命中归因到解码后的真实指令，并且只恢复自己占用的槽。每个成功解析的数据命中还包含匹配内存操作数的有效地址、访问宽度/类型、位移，以及相关 base/index 寄存器名称和值。`--size` 支持 1、2、4、8 字节；地址必须按大小自然对齐，8 字节仅支持 x64 目标。如果四个硬件断点槽都已占用，命令会给出明确错误。
 
-debugger 清理成功后，每个正常完成、超时或目标退出的 trace 都会原子发布为不可变 schema-v1 session，捕获输出包含对应 `trace_id`。journal 保存精确 target identity 与全部有界 hit context。`trace list` 和 `trace show TRACE_ID` 无需目标进程且严格只读。启动/捕获失败、Ctrl+C、清理失败或持久化失败都不会发布半份 JSON；损坏记录会使列表失败而不是被跳过。trace prune 与 filter 属于后续 v0.3 工作。
+debugger 清理成功后，每个正常完成、超时或目标退出的 trace 都会原子发布为不可变 schema-v1 session，捕获输出包含对应 `trace_id`。journal 保存精确 target identity 与全部有界 hit context。`trace list` 和 `trace show TRACE_ID` 无需目标进程且严格只读。启动/捕获失败、Ctrl+C、清理失败或持久化失败都不会发布半份 JSON；损坏记录会使列表失败而不是被跳过。
+
+`trace list` 提供有界 offset/limit 分页，并可按 trace kind 或持久化 target PID 过滤。`trace show` 对 hit 分页，并可按线程 ID、指令地址或反汇编文本的大小写无关子串过滤。`--unique-instruction` 会在分页前按 instruction address 仅保留第一次匹配。JSON 明确报告 total、filtered、returned、has-more 和 next-offset。持久 trace 会作为 released 项进入 `state list`；达到保留期后，`state prune` 会把它移动到 `pruned/traces`。
 
 table 输出为紧凑摘要和命中表，JSON 只输出一个 command-result 对象。raw 的执行命中格式为 `地址<TAB>线程ID`，数据命中会增加第三列解码指令。超时属于正常有限结果：命令成功返回 `timed_out=true` 及部分命中。Ctrl+C 返回退出码 130，但仍会恢复 INT3/DR 状态并 detach。命中数上限为 10,000，超时上限为一小时。
 
@@ -457,7 +460,7 @@ JSON 成功 envelope：
 
 `recover list` 与 `recover show DOMAIN ID` 同样只读。`recover apply DOMAIN ID` 要求完全匹配的在线 target identity，并且绝不会强制覆盖冲突字节。中断的 patch 通过事务 journal 恢复；中断的 script 会恢复已关联 patch、保守推断 script 提交窗口中唯一且无人引用的 patch，或确认原始字节仍存在。所有权不唯一时计划标记为 `manual_review` 并拒绝自动执行。`patch list` 与 `script list` 不再隐式恢复。
 
-`state prune` 默认只预览，并采用 30 天保留期。只有早于 cutoff 且处于 `restored`、`disabled` 或完整回滚状态的记录才有资格；active、prepared 和 unknown 所有权永不清理，仍被任何保留 script 引用的 patch 也会被阻止。`state prune --apply` 不会永久删除记录，而是把每项原子移动到当前状态根目录下的 `pruned/patches` 或 `pruned/scripts` 隔离区。目标冲突会在移动前拒绝整个批次，普通移动失败会回滚此前移动。目前尚不公开永久 purge 和受支持的隔离区恢复命令。
+`state prune` 默认只预览，并采用 30 天保留期。只有 released patch/script journal 与早于 cutoff 的不可变 trace session 才有资格；active、prepared 和 unknown 所有权永不清理，仍被任何保留 script 引用的 patch 也会被阻止。`state prune --apply` 不会永久删除记录，而是把每项原子移动到当前状态根目录下的 `pruned/patches`、`pruned/scripts` 或 `pruned/traces` 隔离区。目标冲突会在移动前拒绝整个批次，普通移动失败会回滚此前移动。目前尚不公开永久 purge 和受支持的隔离区恢复命令。
 
 ```powershell
 ce --state-dir .\state state list

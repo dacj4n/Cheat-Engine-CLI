@@ -12,7 +12,7 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Add explicit recovery planning and application without implicit list-time mutation
 - [x] Add preview-first, retention-bounded state pruning with released-ownership and script-reference gates
 - [x] Add immutable persistent trace-hit sessions with targetless read-only list/show
-- [ ] Add trace session filters, bounded paging, and retention-aware pruning
+- [x] Add trace kind/PID/thread/instruction/unique filters, bounded paging, inventory, and retention-aware pruning
 - [ ] Add automatic pointer-map generation, traversal, and rescan
 - [ ] Add structure definition, snapshots, and comparison
 - [ ] Add multi-instruction AA and Shared Code conditional injection

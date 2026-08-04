@@ -192,9 +192,34 @@ pub enum FreezeCmd {
 #[derive(Subcommand, Debug)]
 pub enum TraceCmd {
     /// List persisted finite trace sessions without attaching to a target
-    List,
+    List {
+        #[arg(long, value_enum)]
+        kind: Option<TraceKindFilter>,
+        /// Filter by persisted target PID
+        #[arg(long, value_parser = parse_positive_u32)]
+        pid: Option<u32>,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "20", value_parser = parse_result_limit)]
+        limit: usize,
+    },
     /// Show one persisted trace session and its hits
-    Show { id: String },
+    Show {
+        id: String,
+        /// Filter hits by thread ID
+        #[arg(long, value_parser = parse_positive_u32)]
+        thread: Option<u32>,
+        /// Case-insensitive address or decoded-instruction substring
+        #[arg(long)]
+        instruction: Option<String>,
+        /// Keep only the first hit for each instruction address
+        #[arg(long)]
+        unique_instruction: bool,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "100", value_parser = parse_result_limit)]
+        limit: usize,
+    },
     /// Break when an instruction address executes
     Execute {
         address: String,
@@ -231,6 +256,13 @@ pub enum TraceCmd {
         #[arg(long, default_value = "10000", value_parser = parse_trace_timeout)]
         timeout: u64,
     },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum TraceKindFilter {
+    Execute,
+    Writes,
+    Accesses,
 }
 
 #[derive(Subcommand, Debug)]
@@ -433,6 +465,17 @@ fn parse_positive_u64(value: &str) -> Result<u64, String> {
     let value = value
         .parse::<u64>()
         .map_err(|_| "value must be a positive integer".to_string())?;
+    if value > 0 {
+        Ok(value)
+    } else {
+        Err("value must be greater than zero".to_string())
+    }
+}
+
+fn parse_positive_u32(value: &str) -> Result<u32, String> {
+    let value = value
+        .parse::<u32>()
+        .map_err(|_| "value must be a positive 32-bit integer".to_string())?;
     if value > 0 {
         Ok(value)
     } else {

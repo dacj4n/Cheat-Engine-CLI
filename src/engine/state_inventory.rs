@@ -15,6 +15,7 @@ pub const STATE_INVENTORY_SCHEMA_VERSION: u32 = 1;
 pub enum StateDomain {
     Patch,
     Script,
+    Trace,
 }
 
 impl StateDomain {
@@ -22,6 +23,7 @@ impl StateDomain {
         match self {
             Self::Patch => "patch",
             Self::Script => "script",
+            Self::Trace => "trace",
         }
     }
 
@@ -29,6 +31,7 @@ impl StateDomain {
         match self {
             Self::Patch => 0,
             Self::Script => 1,
+            Self::Trace => 2,
         }
     }
 }
@@ -111,6 +114,11 @@ pub fn list(engine: &Engine) -> Result<StateInventory> {
                 .into_iter()
                 .map(|instance| script_entry(instance, active_identity.as_ref())),
         )
+        .chain(
+            crate::storage::trace_store::list()?
+                .into_iter()
+                .map(|trace| trace_entry(trace, active_identity.as_ref())),
+        )
         .collect::<Vec<_>>();
 
     entries.sort_by(|left, right| {
@@ -190,6 +198,24 @@ fn script_entry(
         updated_at_unix_ms: instance.updated_at_unix_ms,
         recoverable,
         last_error: instance.last_error,
+    }
+}
+
+fn trace_entry(
+    trace: crate::storage::trace_store::TraceSummary,
+    active_identity: Option<&TargetIdentity>,
+) -> StateInventoryEntry {
+    StateInventoryEntry {
+        domain: StateDomain::Trace,
+        id: trace.id,
+        kind: trace.kind.as_str().into(),
+        state: trace.completion.as_str().into(),
+        ownership: StateOwnership::Released,
+        target_status: target_status(&trace.target, active_identity),
+        target: trace.target,
+        updated_at_unix_ms: trace.completed_at_unix_ms,
+        recoverable: false,
+        last_error: None,
     }
 }
 

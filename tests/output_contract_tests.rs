@@ -158,10 +158,9 @@ fn persisted_trace_count() -> usize {
         "trace list failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["data"]
-        .as_array()
-        .unwrap()
-        .len()
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["data"]["total"]
+        .as_u64()
+        .unwrap() as usize
 }
 
 fn send_trace_command(target: &mut ManagedChild, command: &str) {
@@ -694,35 +693,88 @@ fn execute_trace_is_finite_json_and_leaves_the_target_running() {
     assert!(target.try_wait().unwrap().is_none());
 
     let listed = Command::new(env!("CARGO_BIN_EXE_ce"))
-        .args(["--output", "json", "trace", "list"])
+        .args([
+            "--output",
+            "json",
+            "trace",
+            "list",
+            "--kind",
+            "execute",
+            "--pid",
+            &pid.to_string(),
+            "--limit",
+            "1",
+        ])
         .output()
         .unwrap();
     assert!(listed.status.success());
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(listed["command"], "trace.list");
-    assert!(listed["data"].as_array().unwrap().iter().any(|trace| {
-        trace["id"] == trace_id
-            && trace["kind"] == "execute"
-            && trace["captured_hits"] == 2
-            && trace["completion"] == "complete"
-    }));
+    assert_eq!(listed["data"]["returned"], 1);
+    assert!(listed["data"]["traces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|trace| {
+            trace["id"] == trace_id
+                && trace["kind"] == "execute"
+                && trace["captured_hits"] == 2
+                && trace["completion"] == "complete"
+        }));
 
     let shown = Command::new(env!("CARGO_BIN_EXE_ce"))
-        .args(["--output", "json", "trace", "show", trace_id])
+        .args([
+            "--output", "json", "trace", "show", trace_id, "--offset", "1", "--limit", "1",
+        ])
         .output()
         .unwrap();
     assert!(shown.status.success());
     let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
     assert_eq!(shown["command"], "trace.show");
-    assert_eq!(shown["data"]["id"], trace_id);
-    assert_eq!(shown["data"]["target"]["pid"], pid);
-    assert_eq!(shown["data"]["trace"]["kind"], "execute");
+    assert_eq!(shown["data"]["session"]["id"], trace_id);
+    assert_eq!(shown["data"]["session"]["target"]["pid"], pid);
+    assert_eq!(shown["data"]["total_hits"], 2);
+    assert_eq!(shown["data"]["filtered_hits"], 2);
+    assert_eq!(shown["data"]["returned"], 1);
+    assert_eq!(shown["data"]["hits"][0]["sequence"], 2);
+
+    let unique = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output",
+            "json",
+            "trace",
+            "show",
+            trace_id,
+            "--instruction",
+            &address,
+            "--unique-instruction",
+        ])
+        .output()
+        .unwrap();
+    assert!(unique.status.success());
+    let unique: serde_json::Value = serde_json::from_slice(&unique.stdout).unwrap();
+    assert_eq!(unique["data"]["filtered_hits"], 1);
+    assert_eq!(unique["data"]["hits"][0]["instruction_address"], address);
+
+    let thread_value = json["data"]["hits"][0]["thread_id"].as_u64().unwrap();
+    let expected_thread_hits = json["data"]["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|hit| hit["thread_id"].as_u64() == Some(thread_value))
+        .count();
+    let thread_id = thread_value.to_string();
+    let by_thread = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output", "json", "trace", "show", trace_id, "--thread", &thread_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(by_thread.status.success());
+    let by_thread: serde_json::Value = serde_json::from_slice(&by_thread.stdout).unwrap();
     assert_eq!(
-        shown["data"]["trace"]["result"]["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
+        by_thread["data"]["filtered_hits"],
+        expected_thread_hits as u64
     );
 
     let timeout_output = Command::new(env!("CARGO_BIN_EXE_ce"))
@@ -2493,8 +2545,10 @@ fn state_prune_previews_and_quarantines_only_unreferenced_released_journals() {
     let state_root = unique_output_path("state_prune", "dir");
     let patches = state_root.join("patches");
     let scripts = state_root.join("scripts");
+    let traces = state_root.join("traces");
     std::fs::create_dir_all(&patches).unwrap();
     std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::create_dir_all(&traces).unwrap();
     let target = serde_json::json!({
         "pid": 5151,
         "creation_time": 987654,
@@ -2557,8 +2611,58 @@ fn state_prune_previews_and_quarantines_only_unreferenced_released_journals() {
     let recent_patch = write_patch("patch-recent", "restored", u64::MAX);
     let released_script = write_script("script-released", "disabled", "patch-released");
     let retained_script = write_script("script-retained", "enabled", "patch-blocked");
+    let trace_path = traces.join("trace-fixture.json");
+    std::fs::write(
+        &trace_path,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "id": "trace-fixture",
+            "target": target.clone(),
+            "completed_at_unix_ms": 1,
+            "trace": {
+                "kind": "execute",
+                "result": {
+                    "trace_id": "trace-fixture",
+                    "pid": 5151,
+                    "address": "0x1000",
+                    "requested_hits": 1,
+                    "captured_hits": 1,
+                    "timed_out": false,
+                    "target_exited": false,
+                    "duration_ms": 1,
+                    "hits": [{
+                        "sequence": 1,
+                        "elapsed_ms": 1,
+                        "thread_id": 7,
+                        "instruction_address": "0x1000"
+                    }]
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let released_patch_bytes = std::fs::read(&released_patch).unwrap();
     let released_script_bytes = std::fs::read(&released_script).unwrap();
+    let trace_bytes = std::fs::read(&trace_path).unwrap();
+
+    let inventory = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["state", "list"])
+        .output()
+        .unwrap();
+    assert!(inventory.status.success());
+    let inventory: serde_json::Value = serde_json::from_slice(&inventory.stdout).unwrap();
+    assert!(inventory["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| {
+            entry["domain"] == "trace"
+                && entry["id"] == "trace-fixture"
+                && entry["ownership"] == "released"
+        }));
 
     let preview = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args(["--output", "json", "--state-dir"])
@@ -2570,10 +2674,11 @@ fn state_prune_previews_and_quarantines_only_unreferenced_released_journals() {
     assert!(preview.stderr.is_empty());
     let preview: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
     assert_eq!(preview["command"], "state.prune.plan");
-    assert_eq!(preview["data"]["total"], 2);
+    assert_eq!(preview["data"]["total"], 3);
     assert_eq!(preview["data"]["blocked_total"], 1);
     assert_eq!(preview["data"]["candidates"][0]["id"], "patch-released");
     assert_eq!(preview["data"]["candidates"][1]["id"], "script-released");
+    assert_eq!(preview["data"]["candidates"][2]["id"], "trace-fixture");
     assert_eq!(preview["data"]["blocked"][0]["id"], "patch-blocked");
     assert_eq!(
         preview["data"]["blocked"][0]["referenced_by"],
@@ -2614,7 +2719,7 @@ fn state_prune_previews_and_quarantines_only_unreferenced_released_journals() {
     );
     let applied: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
     assert_eq!(applied["command"], "state.prune.apply");
-    assert_eq!(applied["data"]["total"], 2);
+    assert_eq!(applied["data"]["total"], 3);
     assert!(!released_patch.exists());
     assert!(!released_script.exists());
     assert_eq!(
@@ -2624,6 +2729,10 @@ fn state_prune_previews_and_quarantines_only_unreferenced_released_journals() {
     assert_eq!(
         std::fs::read(state_root.join("pruned/scripts/script-released.json")).unwrap(),
         released_script_bytes
+    );
+    assert_eq!(
+        std::fs::read(state_root.join("pruned/traces/trace-fixture.json")).unwrap(),
+        trace_bytes
     );
     assert!(blocked_patch.exists());
     assert!(active_patch.exists());
@@ -2673,7 +2782,8 @@ fn trace_store_listing_is_targetless_read_only_and_rejects_corruption() {
     assert!(empty.status.success());
     let empty: serde_json::Value = serde_json::from_slice(&empty.stdout).unwrap();
     assert_eq!(empty["command"], "trace.list");
-    assert_eq!(empty["data"], serde_json::json!([]));
+    assert_eq!(empty["data"]["total"], 0);
+    assert_eq!(empty["data"]["traces"], serde_json::json!([]));
     assert!(
         !empty_root.exists(),
         "trace list created an empty state root"

@@ -12,6 +12,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Explicit `recover list/show/apply` plans for interrupted patch and script operations, with exact target-identity gates, non-forcing patch restoration, original-byte confirmation, and conservative orphan-patch inference for the script commit gap.
 - Preview-first `state prune` with a 30-day default retention period and explicit `--apply`; only unreferenced released journals qualify, while applied/prepared/unknown ownership and retained script dependencies are preserved. Applied entries are atomically moved into an in-root `pruned/` quarantine instead of being deleted.
 - Versioned immutable trace-session journals for completed execute/write/access traces, with full target identity and bounded hit context, plus targetless read-only `trace list/show` in table, JSON, and raw formats.
+- Stable trace session/hit page envelopes: list filtering by kind and target PID; hit filtering by thread or case-insensitive instruction address/text; first-hit-per-instruction deduplication; bounded offset/limit output. Trace sessions now appear as released state inventory entries and participate in retention-aware quarantine pruning.
 
 ### Changed
 
@@ -20,7 +21,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 219 Rust tests pass with 0 failed and 0 ignored, including targetless empty trace stores, immutable list/show, corrupt trace rejection, execute/write/access and timeout publication, and proof that Ctrl+C publishes no partial trace session.
+- 219 Rust tests pass with 0 failed and 0 ignored, including trace list/hit pagination, kind/PID/thread/instruction/unique filtering, trace state inventory and quarantine pruning, immutable list/show, corrupt trace rejection, and proof that Ctrl+C publishes no partial session.
 
 ## [0.2.0] - 2026-08-04
 

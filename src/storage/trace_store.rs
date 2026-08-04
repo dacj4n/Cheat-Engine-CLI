@@ -1,5 +1,6 @@
 //! Immutable, atomically published finite trace sessions.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -84,6 +85,56 @@ pub struct TraceSummary {
     pub completed_at_unix_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TraceListPage {
+    pub schema_version: u32,
+    pub offset: usize,
+    pub limit: usize,
+    pub total: usize,
+    pub returned: usize,
+    pub has_more: bool,
+    pub next_offset: Option<usize>,
+    pub traces: Vec<TraceSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceListQuery {
+    pub kind: Option<TraceKind>,
+    pub target_pid: Option<u32>,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceHitQuery {
+    pub thread_id: Option<u32>,
+    pub instruction: Option<String>,
+    pub unique_instruction: bool,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum StoredTraceHit {
+    Execute(crate::engine::trace::ExecuteTraceHit),
+    Data(Box<crate::engine::trace::DataTraceHit>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TraceHitPage {
+    pub schema_version: u32,
+    pub session: TraceSummary,
+    pub total_hits: usize,
+    pub filtered_hits: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub returned: usize,
+    pub has_more: bool,
+    pub next_offset: Option<usize>,
+    pub hits: Vec<StoredTraceHit>,
+}
+
 pub fn persist_execute(
     target: TargetIdentity,
     result: &mut ExecuteTraceResult,
@@ -129,11 +180,86 @@ pub fn list() -> Result<Vec<TraceSummary>> {
     Ok(summaries)
 }
 
+pub fn list_page(query: &TraceListQuery) -> Result<TraceListPage> {
+    validate_page(query.offset, query.limit)?;
+    let filtered = list()?
+        .into_iter()
+        .filter(|trace| query.kind.is_none_or(|kind| trace.kind == kind))
+        .filter(|trace| query.target_pid.is_none_or(|pid| trace.target.pid == pid))
+        .collect::<Vec<_>>();
+    let total = filtered.len();
+    let traces = filtered
+        .into_iter()
+        .skip(query.offset)
+        .take(query.limit)
+        .collect::<Vec<_>>();
+    let returned = traces.len();
+    let next = query.offset.saturating_add(returned);
+    let has_more = next < total;
+    Ok(TraceListPage {
+        schema_version: TRACE_STORE_SCHEMA_VERSION,
+        offset: query.offset,
+        limit: query.limit,
+        total,
+        returned,
+        has_more,
+        next_offset: has_more.then_some(next),
+        traces,
+    })
+}
+
 pub fn show(id: &str) -> Result<TraceRecord> {
     let path = record_path(id)?;
     let record = load_record(&path).with_context(|| format!("Trace session {id} was not found"))?;
     validate(&record).with_context(|| format!("Invalid trace session journal {path:?}"))?;
     Ok(record)
+}
+
+pub fn show_page(id: &str, query: &TraceHitQuery) -> Result<TraceHitPage> {
+    validate_page(query.offset, query.limit)?;
+    let record = show(id)?;
+    let session = summary(&record)?;
+    let total_hits = session.captured_hits as usize;
+    let instruction_filter = query
+        .instruction
+        .as_deref()
+        .map(|value| value.to_ascii_lowercase());
+    let mut seen = HashSet::new();
+    let filtered = trace_hits(&record)
+        .into_iter()
+        .filter(|hit| {
+            query
+                .thread_id
+                .is_none_or(|thread| hit_thread(hit) == thread)
+        })
+        .filter(|hit| {
+            instruction_filter
+                .as_deref()
+                .is_none_or(|needle| hit_matches_instruction(hit, needle))
+        })
+        .filter(|hit| !query.unique_instruction || seen.insert(hit_instruction_key(hit)))
+        .collect::<Vec<_>>();
+    let filtered_hits = filtered.len();
+    let hits = filtered
+        .into_iter()
+        .skip(query.offset)
+        .take(query.limit)
+        .collect::<Vec<_>>();
+    let returned = hits.len();
+    let next = query.offset.saturating_add(returned);
+    let has_more = next < filtered_hits;
+    Ok(TraceHitPage {
+        schema_version: TRACE_STORE_SCHEMA_VERSION,
+        session,
+        total_hits,
+        filtered_hits,
+        offset: query.offset,
+        limit: query.limit,
+        returned,
+        has_more,
+        next_offset: has_more.then_some(next),
+        hits,
+    })
 }
 
 fn persist(record: TraceRecord) -> Result<TraceSummary> {
@@ -325,7 +451,7 @@ fn repository_root() -> PathBuf {
     crate::state::root().join("traces")
 }
 
-fn record_path(id: &str) -> Result<PathBuf> {
+pub(crate) fn record_path(id: &str) -> Result<PathBuf> {
     if id.is_empty()
         || !id
             .chars()
@@ -334,6 +460,72 @@ fn record_path(id: &str) -> Result<PathBuf> {
         bail!("Invalid trace session ID");
     }
     Ok(repository_root().join(format!("{id}.json")))
+}
+
+fn validate_page(offset: usize, limit: usize) -> Result<()> {
+    if limit == 0 || limit > 10_000 {
+        bail!("Trace page limit must be between 1 and 10000");
+    }
+    let _ = offset
+        .checked_add(limit)
+        .context("Trace page range overflow")?;
+    Ok(())
+}
+
+fn trace_hits(record: &TraceRecord) -> Vec<StoredTraceHit> {
+    match &record.trace {
+        StoredTraceResult::Execute(result) => result
+            .hits
+            .iter()
+            .cloned()
+            .map(StoredTraceHit::Execute)
+            .collect(),
+        StoredTraceResult::Writes(result) | StoredTraceResult::Accesses(result) => result
+            .hits
+            .iter()
+            .cloned()
+            .map(Box::new)
+            .map(StoredTraceHit::Data)
+            .collect(),
+    }
+}
+
+fn hit_thread(hit: &StoredTraceHit) -> u32 {
+    match hit {
+        StoredTraceHit::Execute(hit) => hit.thread_id,
+        StoredTraceHit::Data(hit) => hit.thread_id,
+    }
+}
+
+fn hit_matches_instruction(hit: &StoredTraceHit, needle: &str) -> bool {
+    match hit {
+        StoredTraceHit::Execute(hit) => hit
+            .instruction_address
+            .to_ascii_lowercase()
+            .contains(needle),
+        StoredTraceHit::Data(hit) => {
+            hit.instruction_address
+                .as_deref()
+                .unwrap_or(&hit.next_instruction_address)
+                .to_ascii_lowercase()
+                .contains(needle)
+                || hit
+                    .instruction
+                    .as_deref()
+                    .is_some_and(|instruction| instruction.to_ascii_lowercase().contains(needle))
+        }
+    }
+}
+
+fn hit_instruction_key(hit: &StoredTraceHit) -> String {
+    match hit {
+        StoredTraceHit::Execute(hit) => hit.instruction_address.to_ascii_lowercase(),
+        StoredTraceHit::Data(hit) => hit
+            .instruction_address
+            .as_deref()
+            .unwrap_or(&hit.next_instruction_address)
+            .to_ascii_lowercase(),
+    }
 }
 
 fn next_trace_id(target_pid: u32) -> String {

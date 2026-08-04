@@ -8,7 +8,7 @@ use std::str::FromStr;
 
 use crate::cli::app::{
     Cli, Cmd, FreezeCmd, PatchCmd, RecoverCmd, RecoverDomain, ScanCmd, ScriptCmd, StateCmd,
-    TableCmd, TableSymbolCmd, TraceCmd,
+    TableCmd, TableSymbolCmd, TraceCmd, TraceKindFilter,
 };
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
@@ -822,13 +822,41 @@ fn handle_trace(
     output: OutputFormat,
 ) -> Result<()> {
     match command {
-        TraceCmd::List => {
-            let traces = crate::storage::trace_store::list()?;
-            render_trace_summaries(output, &traces)
+        TraceCmd::List {
+            kind,
+            pid,
+            offset,
+            limit,
+        } => {
+            let page = crate::storage::trace_store::list_page(
+                &crate::storage::trace_store::TraceListQuery {
+                    kind: kind.map(trace_kind),
+                    target_pid: pid,
+                    offset,
+                    limit,
+                },
+            )?;
+            render_trace_summaries(output, &page)
         }
-        TraceCmd::Show { id } => {
-            let trace = crate::storage::trace_store::show(&id)?;
-            render_stored_trace(output, &trace)
+        TraceCmd::Show {
+            id,
+            thread,
+            instruction,
+            unique_instruction,
+            offset,
+            limit,
+        } => {
+            let page = crate::storage::trace_store::show_page(
+                &id,
+                &crate::storage::trace_store::TraceHitQuery {
+                    thread_id: thread,
+                    instruction,
+                    unique_instruction,
+                    offset,
+                    limit,
+                },
+            )?;
+            render_trace_hits(output, &page)
         }
         TraceCmd::Execute {
             address,
@@ -896,6 +924,14 @@ fn handle_trace(
     }
 }
 
+fn trace_kind(kind: TraceKindFilter) -> crate::storage::trace_store::TraceKind {
+    match kind {
+        TraceKindFilter::Execute => crate::storage::trace_store::TraceKind::Execute,
+        TraceKindFilter::Writes => crate::storage::trace_store::TraceKind::Writes,
+        TraceKindFilter::Accesses => crate::storage::trace_store::TraceKind::Accesses,
+    }
+}
+
 struct DataTraceRequest {
     access: crate::engine::trace::DataTraceAccess,
     address: String,
@@ -926,14 +962,14 @@ fn handle_data_trace(
 
 fn render_trace_summaries(
     output: OutputFormat,
-    traces: &[crate::storage::trace_store::TraceSummary],
+    page: &crate::storage::trace_store::TraceListPage,
 ) -> Result<()> {
     if output == OutputFormat::Json {
-        return crate::output::print_command_result("trace.list", traces);
+        return crate::output::print_command_result("trace.list", page);
     }
     crate::output::print_results(
         output,
-        traces,
+        &page.traces,
         &[
             "ID",
             "Kind",
@@ -964,22 +1000,72 @@ fn render_trace_summaries(
     Ok(())
 }
 
-fn render_stored_trace(
+fn render_trace_hits(
     output: OutputFormat,
-    trace: &crate::storage::trace_store::TraceRecord,
+    page: &crate::storage::trace_store::TraceHitPage,
 ) -> Result<()> {
     if output == OutputFormat::Json {
-        return crate::output::print_command_result("trace.show", trace);
+        return crate::output::print_command_result("trace.show", page);
     }
-    match &trace.trace {
-        crate::storage::trace_store::StoredTraceResult::Execute(result) => {
-            render_execute_trace(output, result)
-        }
-        crate::storage::trace_store::StoredTraceResult::Writes(result)
-        | crate::storage::trace_store::StoredTraceResult::Accesses(result) => {
-            render_data_trace(output, result)
-        }
+    if output == OutputFormat::Table {
+        println!(
+            "Stored trace {}: {}/{} filtered hits, page {}/{}",
+            page.session.id,
+            page.filtered_hits,
+            page.total_hits,
+            page.returned,
+            page.filtered_hits.saturating_sub(page.offset)
+        );
     }
+    let rows = page
+        .hits
+        .iter()
+        .map(|hit| match hit {
+            crate::storage::trace_store::StoredTraceHit::Execute(hit) => vec![
+                hit.sequence.to_string(),
+                hit.elapsed_ms.to_string(),
+                hit.thread_id.to_string(),
+                hit.instruction_address.clone(),
+                "-".into(),
+                "-".into(),
+            ],
+            crate::storage::trace_store::StoredTraceHit::Data(hit) => vec![
+                hit.sequence.to_string(),
+                hit.elapsed_ms.to_string(),
+                hit.thread_id.to_string(),
+                hit.instruction_address
+                    .clone()
+                    .unwrap_or_else(|| hit.next_instruction_address.clone()),
+                hit.instruction
+                    .clone()
+                    .unwrap_or_else(|| "<unresolved>".into()),
+                hit.memory
+                    .as_ref()
+                    .map(|memory| memory.effective_address.clone())
+                    .unwrap_or_else(|| "-".into()),
+            ],
+        })
+        .collect::<Vec<_>>();
+    if output == OutputFormat::Raw {
+        for row in rows {
+            println!("{}", row.join("\t"));
+        }
+        return Ok(());
+    }
+    crate::output::print_results(
+        output,
+        &rows,
+        &[
+            "Seq",
+            "Elapsed (ms)",
+            "Thread",
+            "Instruction",
+            "Code",
+            "Memory",
+        ],
+        Clone::clone,
+    );
+    Ok(())
 }
 
 fn render_execute_trace(

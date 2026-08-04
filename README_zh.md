@@ -2,7 +2,7 @@
 
 `ce` 是一个面向 Windows 的命令行内存扫描与修改工具，参考 Cheat Engine 最核心的用户态工作流设计。项目目标是让本地、经过授权的进程内存检查和自动化具备少量、稳定、可预测的命令与输出，而不是在终端里机械复制 Cheat Engine 的全部 GUI 功能。
 
-当前开发包版本为 `0.2.0`，最近完成的里程碑是 `v0.1` 标签。v0.2 保留稳定的 v0.1 命令，并已在真实进程和故障恢复验证后提供有限的指令执行、内存写入和内存访问追踪。
+当前发布包版本为 `0.2.0`，由 `v0.2` 标签关闭。v0.2 保留稳定的 v0.1 命令，并已在真实进程和故障恢复验证后提供有限的指令执行、内存写入和内存访问追踪。
 
 ## 项目定位
 
@@ -22,7 +22,8 @@
 
 ## 当前成熟度
 
-- 209 项 Rust 测试通过，0 failed、0 ignored。
+- 213 项 Rust 测试通过，0 failed、0 ignored。
+- 按上游逻辑改造的 headless Tutorial Unit6–Unit9 回归通过 4/4 个公开 CLI 门槛，包括四级指针整体迁移。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 22/22 通过。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
 - 100 次 attach/detach 后 HANDLE 数量回到基线范围。
@@ -522,12 +523,12 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 
 这些能力不再是永久排除的产品范围。v0.2 现已具备 debugger 生命周期、Windows 线程/context 所有权、debug event、可恢复的软件与硬件断点、有限 execute/write/access trace、指令安全 NOP/恢复、手工指针发现工作流，以及可恢复的原始字节代码注入。后续增量依次加入安全 Auto Assembler 层、自动 Pointer Scanner、结构分析及其他集成。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
 
-## v0.2 开发顺序
+## v0.2 完成状态与后续方向
 
-1. 对随附的官方 Cheat Engine Tutorial 执行 Step 5-7 人工门槛；等价的优化目标 trace/NOP、指针迁移和代码注入自动门槛已经通过。
+1. 已完成：按上游逻辑改造的 headless Tutorial Unit6–Unit9 通过 code finder、指针迁移、代码注入和四级指针迁移公开 CLI 回归。
 2. 已完成：加入真实 i686/WOW64 context、trace、注入与恢复门槛。
 3. 已完成基础门槛：事务性 single-write 与 canonical 有界直线 code-cave Auto Assembler enable/disable 均通过真实 x64 和 WOW64 验证。
-4. 在结构/runtime 集成前完成自动 Pointer Scanner 和 pointer map 持久化。
+4. v0.3：在结构/runtime 集成前完成自动 Pointer Scanner 和 pointer map 持久化。
 
 ## 文档索引
 

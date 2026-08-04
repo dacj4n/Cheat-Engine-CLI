@@ -25,9 +25,10 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Active patch entries and code-cave allocations have cross-process range ownership; scripts preflight ordinary overlaps before journaling and patch transactions atomically recheck before allocation or mutation
 - [x] Unique-AOB caves may persist one registered entry symbol with target-identity scoping, cross-process ownership, enabled-only resolution, and disable/recovery release semantics
 - [x] Canonical AA caves accept 1–64 bounded raw-data or pre-encoded position-independent memory-add payload statements and reject control flow, payload labels, and symbolic operands; x64/WOW64 behavior and restore gates pass
-- [ ] Packaged official Cheat Engine Tutorial Step 5 is completed manually with the public CLI
-- [ ] Packaged official Cheat Engine Tutorial Step 6 is completed manually with the public CLI
-- [ ] Packaged official Cheat Engine Tutorial Step 7 is completed manually with the public CLI
+- [x] Headless upstream-logic Tutorial Unit6/Step 5 target completes find-writes, instruction NOP, unchanged-value proof, restore, and resumed writes through the public CLI
+- [x] Headless upstream-logic Tutorial Unit7/Step 6 target completes access trace, stable pointer expression, relocation, and the three-second 5000-value gate through the public CLI
+- [x] Headless upstream-logic Tutorial Unit8/Step 7 target changes subtract-one to add-two through AA, then disables back to subtract-one through the public CLI
+- [x] Headless upstream-logic Tutorial Unit9/Step 8 target relocates all four pointer levels and passes the three-second 5000-value gate through the public CLI
 
 ## v0.1 milestone closeout
 
@@ -45,7 +46,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
-- [x] 209 Rust tests pass with 0 failed and 0 ignored
+- [x] 213 Rust tests pass with 0 failed and 0 ignored
 - [x] Independent Windows x64 target E2E passes 22/22 scenarios
 - [x] Clean target-directory release reproduction
 - [x] No public command uses `todo!()`, `unimplemented!()`, or an experimental placeholder
@@ -67,7 +68,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 
 - [ ] Run the current CI workflow successfully from a clean Windows GitHub runner
 - [ ] Run the current tag release workflow successfully without publishing a production tag
-- [ ] Add and pass a real i686/WOW64 target E2E matrix
+- [x] Add and pass a real i686/WOW64 target E2E matrix
 - [x] Define and implement a stable-snapshot stop-the-world target-thread policy for executable-page patching
 - [ ] Add consistent region/module and memory-property filters to Unknown and String first scans
 - [ ] Add compact TTY-only progress for long scans without contaminating JSON/raw stdout

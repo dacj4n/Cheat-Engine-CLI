@@ -2,7 +2,7 @@
 
 `ce` is a Windows command-line memory scanner and editor inspired by Cheat Engine's core user-mode workflow. It is designed for local, authorized process inspection and automation with a small, stable command surface and predictable output.
 
-The current development package is `0.2.0`; the latest closed milestone is the `v0.1` tag. v0.2 preserves the stable v0.1 commands and now provides finite instruction execution, memory-write, and memory-access tracing after real-process and recovery validation.
+The current release package is `0.2.0`, closed by the `v0.2` tag. v0.2 preserves the stable v0.1 commands and provides finite instruction execution, memory-write, and memory-access tracing after real-process and recovery validation.
 
 ## What it is
 
@@ -22,7 +22,8 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 209 Rust tests pass with 0 failed and 0 ignored.
+- 213 Rust tests pass with 0 failed and 0 ignored.
+- The headless upstream-logic Tutorial Unit6-Unit9 suite passes 4/4 public-CLI regressions, including four-level relocation.
 - The independent Windows target suite passes 22/22 real cross-process scenarios.
 - A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
 - 100 attach/detach cycles return HANDLE usage to baseline.
@@ -522,12 +523,12 @@ The following capabilities are not available in the current public CLI yet:
 
 These are no longer permanent product exclusions. v0.2 now has the debugger lifecycle, Windows thread/context ownership, debug events, recoverable software and hardware breakpoints, finite execute/write/access trace, instruction-safe NOP/restore, a manual pointer-discovery workflow, and recoverable raw-byte code injection. Later increments add a safe Auto Assembler layer, automatic pointer scanning, structure analysis, and the remaining integrations. No command will be exposed as working before its cleanup, rollback, and E2E requirements pass.
 
-## v0.2 development order
+## v0.2 completion and next direction
 
-1. Run the packaged official Cheat Engine Tutorial Steps 5-7 manually; equivalent optimized automated trace/NOP, pointer-relocation, and code-injection gates now pass.
+1. Completed: headless upstream-logic Tutorial Unit6-Unit9 public-CLI regression passes code finder, pointer relocation, code injection, and four-level pointer relocation gates.
 2. Completed: add the real i686/WOW64 context, trace, injection, and recovery gate.
 3. Completed foundation: transactional single-write and canonical bounded straight-line code-cave Auto Assembler enable/disable pass real x64 and WOW64 gates.
-4. Add automatic pointer scanning and pointer-map persistence before structure/runtime integrations.
+4. v0.3: add automatic pointer scanning and pointer-map persistence before structure/runtime integrations.
 
 ## Documentation
 

@@ -4,7 +4,7 @@ All notable changes to Cheat Engine CLI are documented here.
 
 The project uses semantic package versions. The `v0.1` Git tag is the release tag for package version `0.1.0`.
 
-## [Unreleased] - 0.2.0 development
+## [0.2.0] - 2026-08-04
 
 ### Added
 
@@ -37,7 +37,8 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 209 Rust tests pass with 0 failed and 0 ignored (thirty-one new debugger/trace/patch/pointer/injection/WOW64/AA workflow tests over v0.1).
+- 213 Rust tests pass with 0 failed and 0 ignored (thirty-five new debugger/trace/patch/pointer/injection/WOW64/AA/Tutorial workflow tests over v0.1).
+- A headless target adapted from upstream Tutorial Unit6-Unit9 passes four public-CLI regressions: code-finder NOP/restore, single-pointer relocation, AA code injection/disable, and four-level pointer relocation within the original three-second gate.
 - Real x64 and i686/WOW64 Step 7 targets enable the canonical AA cave, change the writer from subtract-one to add-two, disable it back to subtract-one, remain alive, and prove the RX allocation was released.
 - Real x64 and i686/WOW64 targets repeat the AA cave lifecycle through `aobscanmodule`; x64 failure gates prove zero and multiple matches create no script journal and leave entry bytes untouched.
 - Real and fake-backend gates prove duplicate scripts, partially overlapping raw patches, and writes into an owned cave are rejected without new journals or changes to the active owner.

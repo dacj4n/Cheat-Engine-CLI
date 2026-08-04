@@ -121,6 +121,11 @@ path = "src/scene21_pointer_trace.rs"
 name = "ce-scene22"
 path = "src/scene22_code_injection.rs"
 
+# CLI adaptation of upstream Tutorial forms Unit6-Unit9 (Steps 5-8)
+[[bin]]
+name = "ce-tutorial-cli"
+path = "src/tutorial_cli.rs"
+
 [dependencies]
 windows = { version = "0.58", features = [
     "Win32_System_Diagnostics_Debug",

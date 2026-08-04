@@ -26,6 +26,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Transactional `script enable/disable/list` for the first executable AA slice: one asserted address and one fixed-width data replacement, with a persistent script instance linked to the stop-the-world patch journal, exact disable bytes, conflict detection, rollback, and idempotent recovery.
 - Transactional execution of one canonical AA code-cave template: a 4096-byte near allocation, suspended-target assert recheck, one raw-byte payload and entry jump, automatic return jump, typed backward-compatible script journals, exact restore, and allocation release.
 - Optional unique `aobscanmodule` resolution for the canonical AA cave, with bounded module-only scanning, zero/multiple-match rejection before journaling, incomplete-read rejection, and an absolute patch target guarded by the suspended-target assert.
+- Cross-process patch-range ownership for active entry bytes and code-cave allocations, with overlap rejection under the repository lock and an AA preflight that avoids publishing a script instance on ordinary conflicts.
 
 ### Changed
 
@@ -37,6 +38,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - 209 Rust tests pass with 0 failed and 0 ignored (thirty-one new debugger/trace/patch/pointer/injection/WOW64/AA workflow tests over v0.1).
 - Real x64 and i686/WOW64 Step 7 targets enable the canonical AA cave, change the writer from subtract-one to add-two, disable it back to subtract-one, remain alive, and prove the RX allocation was released.
 - Real x64 and i686/WOW64 targets repeat the AA cave lifecycle through `aobscanmodule`; x64 failure gates prove zero and multiple matches create no script journal and leave entry bytes untouched.
+- Real and fake-backend gates prove duplicate scripts, partially overlapping raw patches, and writes into an owned cave are rejected without new journals or changes to the active owner.
 - Real Windows worker-thread test proves enumeration, suspension, register/context capture, explicit resume, and continued execution.
 - Unit tests cover valid/invalid debugger state transitions and suspension cleanup with pre-existing suspend counts.
 - Real child-process tests prove process/thread/module/initial-breakpoint delivery, exactly-once continue, detach without killing or stalling the target, and clean process-exit handling.

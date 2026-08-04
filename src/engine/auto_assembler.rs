@@ -188,6 +188,7 @@ pub fn enable(engine: &Engine, path: &Path) -> Result<ScriptInstance> {
     let patch_address_expression = aob_locator
         .as_ref()
         .map_or_else(|| address_expression.clone(), |_| format!("0x{resolved:X}"));
+    crate::engine::patch::ensure_range_available(engine, resolved, expected_bytes.len())?;
     let now = unix_millis();
     let mut instance = ScriptInstance {
         schema_version: INSTANCE_SCHEMA_VERSION,

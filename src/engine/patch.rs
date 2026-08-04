@@ -235,6 +235,7 @@ fn apply_inner(
     {
         bail!("Patch address changed after encoding; retry the command");
     }
+    ensure_range_available_locked(&identity, address, request.bytes.len())?;
     let address_usize = usize::try_from(address).context("Patch address exceeds host range")?;
     let original = read_complete(&target, address, request.bytes.len())?;
     if expected_original
@@ -408,6 +409,7 @@ fn inject_inner(
     validate_protection_cover(address, request.overwrite, &protections)?;
 
     let _lock = RepositoryLock::acquire()?;
+    ensure_range_available_locked(&identity, address, request.overwrite)?;
     let suspensions = suspend_target_threads(&target)
         .context("Injection did not start because the target could not be stopped")?;
     if let Some(expected) = &expected_original {
@@ -1016,6 +1018,65 @@ fn validate_protection_cover(
 
 fn repository_root() -> PathBuf {
     crate::state::root().join("patches")
+}
+
+pub(crate) fn ensure_range_available(engine: &Engine, address: u64, size: usize) -> Result<()> {
+    let target = engine
+        .active_target()?
+        .context("No process attached. Use --process TARGET or attach in the REPL")?;
+    let identity = target.identity();
+    let _lock = RepositoryLock::acquire()?;
+    ensure_range_available_locked(&identity, address, size)
+}
+
+fn ensure_range_available_locked(
+    identity: &TargetIdentity,
+    address: u64,
+    size: usize,
+) -> Result<()> {
+    if size == 0 {
+        bail!("Patch ownership range cannot be empty");
+    }
+    let end = address
+        .checked_add(u64::try_from(size)?)
+        .context("Patch ownership range overflow")?;
+    for record in load_all_records()? {
+        validate_record(&record)?;
+        if &record.target != identity
+            || matches!(
+                record.state,
+                PatchState::Restored | PatchState::FailedRolledBack
+            )
+        {
+            continue;
+        }
+        let existing_start = u64::try_from(parse_resolved_address(&record.resolved_address)?)?;
+        let existing_size = parse_hex(&record.original_bytes)?.len();
+        let existing_end = existing_start
+            .checked_add(u64::try_from(existing_size)?)
+            .context("Patch journal ownership range overflow")?;
+        if address < existing_end && existing_start < end {
+            bail!(
+                "Patch range 0x{address:X}..0x{end:X} conflicts with active patch {} ({}, 0x{existing_start:X}..0x{existing_end:X})",
+                record.id,
+                record.state.as_str()
+            );
+        }
+        if let Some(allocation) = &record.allocation {
+            let allocation_start = u64::try_from(parse_resolved_address(&allocation.address)?)?;
+            let allocation_end = allocation_start
+                .checked_add(u64::try_from(allocation.reserved_size)?)
+                .context("Patch allocation ownership range overflow")?;
+            if address < allocation_end && allocation_start < end {
+                bail!(
+                    "Patch range 0x{address:X}..0x{end:X} conflicts with code cave owned by patch {} ({}, 0x{allocation_start:X}..0x{allocation_end:X})",
+                    record.id,
+                    record.state.as_str()
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 fn record_path(id: &str) -> Result<PathBuf> {

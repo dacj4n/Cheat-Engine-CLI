@@ -318,6 +318,8 @@ On the Windows backend, apply, failed-apply rollback, restore, and failed-restor
 
 The entry bytes and cave allocation share one persistent journal. Restore stops the target, restores the entry first, verifies that no suspended instruction pointer remains inside the cave, and only then releases it. If a thread is still leaving the cave, restore keeps the allocation tracked and asks for a retry instead of freeing executable memory underneath that thread. Raw payload bytes are intentionally explicit at this stage; `patch inject` does not parse Auto Assembler scripts, start a remote thread, or inject a DLL.
 
+The patch repository enforces exclusive ownership of every active entry range and code-cave allocation across CLI processes. An overlapping patch transaction is rejected under the repository lock before a new patch journal, allocation, or write is created. Restored and fully rolled-back records release their ranges; prepared, applied, and unknown records retain ownership until explicitly recovered.
+
 The automated Step 7 gate runs this transaction against both x64 and real i686 targets. From the x64 CLI, the WOW64 path captures 32-bit contexts, handles the Windows-specific WX86 breakpoint/single-step exception codes, completes software execute and hardware write traces, injects a 32-bit cave, restores the entry, and verifies that the RX allocation was released.
 
 `script check FILE --bitness 32|64` reads at most 1 MiB of UTF-8, requires exactly one ordered `[ENABLE]`/`[DISABLE]` pair, builds a complete JSON-capable AST plan, checks allocation and registered-symbol cleanup ownership, and assembles every accepted instruction. The parser recognizes `alloc`/`globalalloc`/`dealloc`, label/define, assert, AOB scan declarations, register/unregister symbol, `db`/`dw`/`dd`/`dq`, and the documented `asm` instruction subset. Unknown syntax, Lua/preprocessor directives, malformed comments, partial plans, and unbalanced ownership reject the entire file.
@@ -341,6 +343,8 @@ dealloc(newmem)
 The code-cave form requires one 4096-byte near allocation, one payload, one entry, matching restore bytes, and an assert covering at least five complete instruction bytes. The shared injection engine appends the return jump automatically. Both forms recheck the assert while the target is stopped, persist a typed script instance linked to the patch journal, and make `script disable ID` recoverable and idempotent. General allocations, symbols, assembled instruction payloads, multiple entries, and multi-address scripts remain check-only and are rejected before any target mutation.
 
 The same canonical cave may use one leading `aobscanmodule(INJECT,MODULE,PATTERN)` and replace its entry address with `INJECT`. Execution accepts this only when the named loaded module is unambiguous, every readable scan range completes, and the pattern has exactly one match. Zero or multiple matches fail before a script journal, allocation, or write exists; the suspended-target assert still verifies the resolved bytes immediately before allocation. Process-wide `aobscan`, AOB arithmetic, and AOB-driven multi-write plans remain check-only.
+
+Before publishing a prepared script instance, `script enable` also preflights its resolved range against the same ownership repository. The patch transaction repeats that check atomically, so concurrent CLI processes cannot bypass it. A normal conflict therefore leaves both script and patch journal counts unchanged and does not disturb the already-enabled owner.
 
 ## Address tables and Cheat Engine CT files
 

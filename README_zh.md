@@ -318,6 +318,8 @@ Windows backend 的 apply、apply 失败回滚、restore 和 restore 失败回�
 
 入口字节与 cave 分配共用同一份持久 journal。restore 会停止目标、先恢复入口、确认所有暂停线程的 instruction pointer 均已离开 cave，之后才释放内存。如果线程仍在退出 cave，restore 会保留并继续跟踪该分配，要求稍后重试，不会在线程脚下释放可执行内存。当前 payload 有意采用明确的原始字节；`patch inject` 不解析 Auto Assembler 脚本，也不创建远程线程或注入 DLL。
 
+patch repository 会跨 CLI 进程独占管理每个 active entry range 和 code-cave allocation。重叠的 patch transaction 会在 repository lock 内、且在新 patch journal、allocation 或写入产生前被拒绝。已恢复和完整回滚的记录会释放范围；prepared、applied 与 unknown 记录会持续持有所有权，直到显式恢复。
+
 自动化 Step 7 门槛现在同时运行 x64 和真实 i686 目标。x64 CLI 通过 WOW64 路径捕获 32 位 context，处理 Windows 专用的 WX86 breakpoint/single-step 异常码，完成软件执行追踪、硬件写入追踪、32 位 code cave 注入、入口恢复，并验证 RX allocation 已被释放。
 
 `script check FILE --bitness 32|64` 最多读取 1 MiB UTF-8，要求唯一且有序的 `[ENABLE]`/`[DISABLE]`，生成可完整输出为 JSON 的 AST 计划，检查 allocation 和已注册 symbol 的清理所有权，并汇编每条被接受的指令。parser 识别 `alloc`/`globalalloc`/`dealloc`、label/define、assert、AOB scan 声明、register/unregister symbol、`db`/`dw`/`dd`/`dq` 和已记录的 `asm` 指令子集。未知语法、Lua/预处理 directive、畸形注释、部分计划和不对称所有权会让整份文件失败。
@@ -341,6 +343,8 @@ dealloc(newmem)
 code-cave 形式只允许一次 4096-byte near allocation、一个 payload、一个入口、完全匹配的恢复字节，并要求 assert 覆盖至少五个完整指令字节；共享 injection engine 会自动追加 return jump。两种形式都会在目标停止后再次核验 assert，持久化关联 patch journal 的类型化 script instance，且 `script disable ID` 可恢复、幂等。通用 allocation、symbol、汇编 instruction payload、多入口和多地址脚本仍然只可 check，并会在任何目标修改前被拒绝。
 
 同一个 canonical cave 还可以在最前面使用一次 `aobscanmodule(INJECT,MODULE,PATTERN)`，并以 `INJECT` 替换入口地址。只有指定的已加载模块唯一、全部可读扫描区间完整、且 pattern 恰好命中一次时才允许执行。零匹配或多匹配会在 script journal、allocation 和写入产生前失败；目标暂停后的 assert 仍会在 allocation 前再次核验解析出的字节。全进程 `aobscan`、AOB 地址运算和 AOB 驱动的多写入计划仍然只可 check。
+
+`script enable` 在发布 prepared script instance 前还会用同一个 ownership repository 预检解析范围；patch transaction 会在原子执行时再次检查，因此并发 CLI 进程无法绕过。普通冲突不会增加 script 或 patch journal 数量，也不会扰动已经启用的 owner。
 
 ## 地址表和 Cheat Engine CT
 

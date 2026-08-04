@@ -879,6 +879,18 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
         ),
     )
     .unwrap();
+    let journal_count = |domain: &str| {
+        std::fs::read_dir(ce::state::root().join(domain))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| {
+                        entry.path().extension().and_then(|value| value.to_str()) == Some("json")
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    };
     let enabled = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([
             "--process",
@@ -900,6 +912,34 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
     assert_eq!(enabled["data"][0]["kind"], "code_cave");
     let instance_id = enabled["data"][0]["id"].as_str().unwrap();
     let aa_patch_id = enabled["data"][0]["patch_id"].as_str().unwrap();
+    let script_journals = journal_count("scripts");
+    let patch_journals = journal_count("patches");
+    let duplicate = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--process", &pid.to_string(), "script", "enable"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("conflicts with active patch"));
+    assert_eq!(journal_count("scripts"), script_journals);
+    assert_eq!(journal_count("patches"), patch_journals);
+
+    let overlapping_patch = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "patch",
+            "write",
+            &format!("0x{:X}", writer_address + 1),
+            "90",
+        ])
+        .output()
+        .unwrap();
+    assert!(!overlapping_patch.status.success());
+    assert!(
+        String::from_utf8_lossy(&overlapping_patch.stderr).contains("conflicts with active patch")
+    );
+    assert_eq!(journal_count("patches"), patch_journals);
     let patches = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([
             "--process",
@@ -922,6 +962,20 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
         .as_str()
         .unwrap();
     let aa_cave_address = u64::from_str_radix(aa_cave.trim_start_matches("0x"), 16).unwrap();
+    let cave_overlap = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "patch",
+            "write",
+            aa_cave,
+            "90",
+        ])
+        .output()
+        .unwrap();
+    assert!(!cave_overlap.status.success());
+    assert!(String::from_utf8_lossy(&cave_overlap.stderr).contains("conflicts with code cave"));
+    assert_eq!(journal_count("patches"), patch_journals);
     send_trace_command(&mut target, "c");
     wait_for_target_i32(&engine, health_address, 103);
 
@@ -947,19 +1001,7 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
         ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap(),
         original_entry
     );
-    let script_journal_count = || {
-        std::fs::read_dir(ce::state::root().join("scripts"))
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .filter(|entry| {
-                        entry.path().extension().and_then(|value| value.to_str()) == Some("json")
-                    })
-                    .count()
-            })
-            .unwrap_or(0)
-    };
-    let journals_before_rejections = script_journal_count();
+    let journals_before_rejections = journal_count("scripts");
     for (name, pattern, expected_error) in [
         ("missing", "DE AD BE EF 13 37", "did not match"),
         ("ambiguous", "90", "ambiguous"),
@@ -979,7 +1021,7 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
             .unwrap();
         assert!(!rejected.status.success());
         assert!(String::from_utf8_lossy(&rejected.stderr).contains(expected_error));
-        assert_eq!(script_journal_count(), journals_before_rejections);
+        assert_eq!(journal_count("scripts"), journals_before_rejections);
         assert_eq!(
             ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap(),
             original_entry

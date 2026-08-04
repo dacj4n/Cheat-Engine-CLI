@@ -825,6 +825,19 @@ fn patch_apply_restore_conflict_and_rollback_are_transactional() {
     assert_eq!(&backend.bytes()[..4], &[0x90, 0x90, 0xCC, 0xCC]);
     assert_eq!(ce::engine::patch::list(&engine).unwrap().len(), 1);
 
+    let overlap = ce::engine::patch::apply(
+        &engine,
+        ce::engine::patch::PatchRequest {
+            address_expression: "0x1002".into(),
+            expected_address: None,
+            bytes: vec![0xAA, 0xBB, 0xCC, 0xDD],
+        },
+    )
+    .unwrap_err();
+    assert!(overlap.to_string().contains("conflicts with active patch"));
+    assert_eq!(&backend.bytes()[..4], &[0x90, 0x90, 0xCC, 0xCC]);
+    assert_eq!(ce::engine::patch::list(&engine).unwrap().len(), 1);
+
     backend.write(BASE, &[9, 9, 9, 9]).unwrap();
     assert!(ce::engine::patch::restore(&engine, &applied.id, false).is_err());
     let restored = ce::engine::patch::restore(&engine, &applied.id, true).unwrap();

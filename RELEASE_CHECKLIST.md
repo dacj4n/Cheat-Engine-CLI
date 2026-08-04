@@ -19,6 +19,7 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Recoverable W^X code-cave injection and release pass an automated optimized real-process equivalent of Tutorial Step 7
 - [x] A real i686 target passes x64-hosted WOW64 context, software-execute and hardware-write trace, code injection, restore, and allocation-release gates
 - [x] Read-only Auto Assembler `script check` rejects malformed/unsafe/partial input and emits a stable complete plan without target access
+- [x] Asserted single-write Auto Assembler enable/disable uses persistent script and patch journals, rejects conflicts before mutation, restores exactly, and is idempotent
 - [ ] Packaged official Cheat Engine Tutorial Step 5 is completed manually with the public CLI
 - [ ] Packaged official Cheat Engine Tutorial Step 6 is completed manually with the public CLI
 - [ ] Packaged official Cheat Engine Tutorial Step 7 is completed manually with the public CLI
@@ -39,7 +40,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
-- [x] 208 Rust tests pass with 0 failed and 0 ignored
+- [x] 209 Rust tests pass with 0 failed and 0 ignored
 - [x] Independent Windows x64 target E2E passes 22/22 scenarios
 - [x] Clean target-directory release reproduction
 - [x] No public command uses `todo!()`, `unimplemented!()`, or an experimental placeholder

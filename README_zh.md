@@ -320,7 +320,9 @@ Windows backend 的 apply、apply 失败回滚、restore 和 restore 失败回�
 
 自动化 Step 7 门槛现在同时运行 x64 和真实 i686 目标。x64 CLI 通过 WOW64 路径捕获 32 位 context，处理 Windows 专用的 WX86 breakpoint/single-step 异常码，完成软件执行追踪、硬件写入追踪、32 位 code cave 注入、入口恢复，并验证 RX allocation 已被释放。
 
-`script check FILE --bitness 32|64` 是安全 Auto Assembler 的第一层。它最多读取 1 MiB UTF-8，要求唯一且有序的 `[ENABLE]`/`[DISABLE]`，生成可完整输出为 JSON 的 AST 计划，检查 allocation 和已注册 symbol 的清理所有权，并汇编每条被接受的指令。当前地基识别 `alloc`/`globalalloc`/`dealloc`、label/define、assert、AOB scan 声明、register/unregister symbol、`db`/`dw`/`dd`/`dq` 和已记录的 `asm` 指令子集。未知语法、Lua/预处理 directive、畸形注释、部分计划和不对称所有权会让整份文件失败。该命令纯只读，不需要目标进程，也不能启用脚本。
+`script check FILE --bitness 32|64` 最多读取 1 MiB UTF-8，要求唯一且有序的 `[ENABLE]`/`[DISABLE]`，生成可完整输出为 JSON 的 AST 计划，检查 allocation 和已注册 symbol 的清理所有权，并汇编每条被接受的指令。parser 识别 `alloc`/`globalalloc`/`dealloc`、label/define、assert、AOB scan 声明、register/unregister symbol、`db`/`dw`/`dd`/`dq` 和已记录的 `asm` 指令子集。未知语法、Lua/预处理 directive、畸形注释、部分计划和不对称所有权会让整份文件失败。
+
+`script enable FILE` 当前只执行第一个刻意收窄的事务：`[ENABLE]` 必须依次包含 `assert(ADDRESS,BYTES)`、相同的 `ADDRESS:` 和一次等宽 data write；`[DISABLE]` 必须向同一地址写回 assert 原字节。它复用 stop-the-world patch transaction，持久化引用 patch ID 的 script instance，`script disable ID` 可恢复且幂等，`script list` 用于清点实例。allocation、symbol、AOB 解析、instruction/code-cave 写入和多地址脚本仍然只可 check，并会在任何目标修改前被拒绝。
 
 ## 地址表和 Cheat Engine CT
 
@@ -484,7 +486,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 当前公开 CLI 尚未提供：
 
 - 自动 Pointer Scanner；
-- Auto Assembler 或 Lua 执行；
+- 通用 Auto Assembler allocation/code-cave 脚本或 Lua 执行；
 - DLL 注入和远程线程注入；
 - speedhack；
 - structure dissect；

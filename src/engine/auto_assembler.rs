@@ -4,14 +4,26 @@
 //! check produces a complete serializable plan; it never applies the plan.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::engine::address::AddressExpression;
+use crate::engine::backend::TargetIdentity;
+use crate::engine::context::Engine;
 
 const SCRIPT_SCHEMA_VERSION: u32 = 1;
 const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
 const MAX_STATEMENTS: usize = 10_000;
+const INSTANCE_SCHEMA_VERSION: u32 = 1;
+static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScriptPlan {
@@ -50,6 +62,9 @@ pub enum PlannedOperation {
     Label {
         name: String,
     },
+    Position {
+        expression: String,
+    },
     Define {
         name: String,
         value: String,
@@ -81,6 +96,167 @@ pub enum PlannedOperation {
 enum Section {
     Enable,
     Disable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptInstanceState {
+    Prepared,
+    Enabled,
+    Disabled,
+    FailedRolledBack,
+    Unknown,
+}
+
+impl ScriptInstanceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prepared => "prepared",
+            Self::Enabled => "enabled",
+            Self::Disabled => "disabled",
+            Self::FailedRolledBack => "failed_rolled_back",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptInstance {
+    pub schema_version: u32,
+    pub id: String,
+    pub source: String,
+    pub target: TargetIdentity,
+    pub address_expression: String,
+    pub resolved_address: String,
+    pub expected_bytes: Vec<u8>,
+    pub replacement_bytes: Vec<u8>,
+    pub patch_id: Option<String>,
+    pub state: ScriptInstanceState,
+    pub created_at_unix_ms: u64,
+    pub updated_at_unix_ms: u64,
+    pub last_error: Option<String>,
+}
+
+pub fn enable(engine: &Engine, path: &Path) -> Result<ScriptInstance> {
+    let session = engine
+        .active_session()?
+        .context("No process attached. Use --process TARGET or attach in the REPL")?;
+    let target = session.target();
+    let bitness = if target.info().is_64bit { 64 } else { 32 };
+    let canonical = fs::canonicalize(path)
+        .with_context(|| format!("Failed to resolve Auto Assembler script {}", path.display()))?;
+    let plan = check_file(&canonical, bitness)?;
+    let write = single_write_plan(&plan)?;
+    let expression = AddressExpression::from_str(&write.address_expression)
+        .context("Invalid Auto Assembler write address")?;
+    let resolved = expression.resolve_for_session(&session)?;
+    let now = unix_millis();
+    let mut instance = ScriptInstance {
+        schema_version: INSTANCE_SCHEMA_VERSION,
+        id: next_instance_id(target.info().pid),
+        source: canonical.display().to_string(),
+        target: target.identity(),
+        address_expression: write.address_expression.clone(),
+        resolved_address: format!("0x{resolved:X}"),
+        expected_bytes: write.expected_bytes.clone(),
+        replacement_bytes: write.replacement_bytes.clone(),
+        patch_id: None,
+        state: ScriptInstanceState::Prepared,
+        created_at_unix_ms: now,
+        updated_at_unix_ms: now,
+        last_error: None,
+    };
+    create_instance(&instance)?;
+
+    let patch = crate::engine::patch::apply_asserted(
+        engine,
+        crate::engine::patch::PatchRequest {
+            address_expression: write.address_expression,
+            expected_address: Some(resolved),
+            bytes: write.replacement_bytes,
+        },
+        write.expected_bytes,
+    );
+    let patch = match patch {
+        Ok(patch) => patch,
+        Err(error) => {
+            instance.state = ScriptInstanceState::FailedRolledBack;
+            instance.updated_at_unix_ms = unix_millis();
+            instance.last_error = Some(format!("{error:#}"));
+            let _ = update_instance(&instance);
+            return Err(error).context(format!("Script {} enable failed", instance.id));
+        }
+    };
+    instance.patch_id = Some(patch.id.clone());
+    instance.state = ScriptInstanceState::Enabled;
+    instance.updated_at_unix_ms = unix_millis();
+    if let Err(journal_error) = update_instance(&instance) {
+        let rollback = crate::engine::patch::restore(engine, &patch.id, false);
+        instance.state = if rollback.is_ok() {
+            ScriptInstanceState::FailedRolledBack
+        } else {
+            ScriptInstanceState::Unknown
+        };
+        instance.last_error = Some(format!(
+            "enabled patch journaled as {} but instance commit failed: {journal_error:#}; rollback: {}",
+            patch.id,
+            rollback
+                .as_ref()
+                .map(|_| "succeeded".to_string())
+                .unwrap_or_else(|error| format!("failed: {error:#}"))
+        ));
+        instance.updated_at_unix_ms = unix_millis();
+        let _ = update_instance(&instance);
+        bail!(
+            "Script {} instance commit failed: {journal_error:#}; patch rollback: {}",
+            instance.id,
+            if rollback.is_ok() {
+                "succeeded"
+            } else {
+                "failed"
+            }
+        );
+    }
+    Ok(instance)
+}
+
+pub fn disable(engine: &Engine, id: &str) -> Result<ScriptInstance> {
+    let mut instance = load_instance(id)?;
+    validate_instance(&instance)?;
+    if instance.state == ScriptInstanceState::Disabled {
+        return Ok(instance);
+    }
+    let patch_id = instance.patch_id.as_deref().with_context(|| {
+        format!("Script {id} has no committed patch ID and requires manual patch recovery")
+    })?;
+    crate::engine::patch::restore(engine, patch_id, false)
+        .with_context(|| format!("Script {id} disable failed"))?;
+    instance.state = ScriptInstanceState::Disabled;
+    instance.updated_at_unix_ms = unix_millis();
+    instance.last_error = None;
+    update_instance(&instance)?;
+    Ok(instance)
+}
+
+pub fn list_instances(engine: &Engine) -> Result<Vec<ScriptInstance>> {
+    let root = instance_root();
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut instances = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        let mut instance: ScriptInstance = serde_json::from_reader(File::open(&path)?)
+            .with_context(|| format!("Invalid script instance journal {path:?}"))?;
+        validate_instance(&instance)?;
+        recover_prepared_instance(engine, &mut instance)?;
+        instances.push(instance);
+    }
+    instances.sort_by_key(|instance| std::cmp::Reverse(instance.created_at_unix_ms));
+    Ok(instances)
 }
 
 pub fn check_file(path: &Path, bitness: u32) -> Result<ScriptPlan> {
@@ -188,9 +364,17 @@ fn parse_statement(line: &str, line_number: usize, bitness: u32) -> Result<Plann
         bail!("Line {line_number}: Lua and preprocessor directives are not allowed");
     }
     if let Some(label) = line.strip_suffix(':') {
-        validate_identifier(label.trim(), line_number)?;
-        return Ok(PlannedOperation::Label {
-            name: label.trim().to_string(),
+        let label = label.trim();
+        if validate_identifier(label, line_number).is_ok() {
+            return Ok(PlannedOperation::Label {
+                name: label.to_string(),
+            });
+        }
+        label
+            .parse::<crate::engine::address::AddressExpression>()
+            .with_context(|| format!("Line {line_number}: invalid address position"))?;
+        return Ok(PlannedOperation::Position {
+            expression: label.to_string(),
         });
     }
     if let Some((name, arguments)) = parse_call(line) {
@@ -217,6 +401,73 @@ fn parse_statement(line: &str, line_number: usize, bitness: u32) -> Result<Plann
         source: line.to_string(),
         bytes: result.bytes,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SingleWritePlan {
+    pub address_expression: String,
+    pub expected_bytes: Vec<u8>,
+    pub replacement_bytes: Vec<u8>,
+}
+
+pub(crate) fn single_write_plan(plan: &ScriptPlan) -> Result<SingleWritePlan> {
+    let (enable_position, expected_bytes, replacement_bytes) =
+        parse_enable_single_write(&plan.enable.statements)?;
+    let (disable_position, restore_bytes) = parse_disable_single_write(&plan.disable.statements)?;
+    if enable_position != disable_position {
+        bail!("[ENABLE] and [DISABLE] must target the same address expression");
+    }
+    if expected_bytes != restore_bytes {
+        bail!("[DISABLE] bytes must exactly restore the [ENABLE] assert bytes");
+    }
+    if expected_bytes.len() != replacement_bytes.len() {
+        bail!("Auto Assembler replacement length must match assert length");
+    }
+    if expected_bytes == replacement_bytes {
+        bail!("Auto Assembler replacement must differ from the asserted original bytes");
+    }
+    Ok(SingleWritePlan {
+        address_expression: enable_position,
+        expected_bytes,
+        replacement_bytes,
+    })
+}
+
+fn parse_enable_single_write(
+    statements: &[PlannedStatement],
+) -> Result<(String, Vec<u8>, Vec<u8>)> {
+    if statements.len() != 3 {
+        bail!("Executable Auto Assembler foundation requires exactly assert, address position, and one data write in [ENABLE]");
+    }
+    let PlannedOperation::Assert { address, bytes } = &statements[0].operation else {
+        bail!("[ENABLE] must begin with assert(ADDRESS,BYTES)");
+    };
+    let PlannedOperation::Position { expression } = &statements[1].operation else {
+        bail!("[ENABLE] assert must be followed by ADDRESS:");
+    };
+    if address != expression {
+        bail!("[ENABLE] assert and write position must use the same address expression");
+    }
+    let PlannedOperation::Data {
+        bytes: replacement, ..
+    } = &statements[2].operation
+    else {
+        bail!("[ENABLE] address position must be followed by one db/dw/dd/dq write");
+    };
+    Ok((expression.clone(), bytes.clone(), replacement.clone()))
+}
+
+fn parse_disable_single_write(statements: &[PlannedStatement]) -> Result<(String, Vec<u8>)> {
+    if statements.len() != 2 {
+        bail!("Executable Auto Assembler foundation requires exactly address position and one data restore in [DISABLE]");
+    }
+    let PlannedOperation::Position { expression } = &statements[0].operation else {
+        bail!("[DISABLE] must begin with ADDRESS:");
+    };
+    let PlannedOperation::Data { bytes, .. } = &statements[1].operation else {
+        bail!("[DISABLE] address position must be followed by one db/dw/dd/dq restore");
+    };
+    Ok((expression.clone(), bytes.clone()))
 }
 
 fn parse_directive(name: &str, arguments: &str, line: usize) -> Result<PlannedOperation> {
@@ -507,6 +758,154 @@ fn strip_comments(source: &str) -> Result<Vec<String>> {
     Ok(lines)
 }
 
+fn instance_root() -> PathBuf {
+    crate::state::root().join("scripts")
+}
+
+fn instance_path(id: &str) -> Result<PathBuf> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+    {
+        bail!("Invalid script instance ID");
+    }
+    Ok(instance_root().join(format!("{id}.json")))
+}
+
+fn create_instance(instance: &ScriptInstance) -> Result<()> {
+    fs::create_dir_all(instance_root())?;
+    let path = instance_path(&instance.id)?;
+    let temporary = instance_root().join(format!(
+        ".prepared-{}-{}.tmp",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| -> Result<()> {
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)
+            .with_context(|| format!("Failed to create script instance {}", instance.id))?;
+        write_json(file, instance)?;
+        fs::rename(&temporary, &path).context("Failed to publish prepared script instance")
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+fn recover_prepared_instance(engine: &Engine, instance: &mut ScriptInstance) -> Result<()> {
+    if instance.state != ScriptInstanceState::Prepared {
+        return Ok(());
+    }
+    let Some(target) = engine.active_target()? else {
+        return Ok(());
+    };
+    if target.identity() != instance.target {
+        return Ok(());
+    }
+    let address = usize::from_str_radix(instance.resolved_address.trim_start_matches("0x"), 16)
+        .context("Invalid script instance resolved address")?;
+    let current = crate::engine::memory::read_raw(engine, address, instance.expected_bytes.len())?;
+    instance.updated_at_unix_ms = unix_millis();
+    if current == instance.expected_bytes {
+        instance.state = ScriptInstanceState::FailedRolledBack;
+        instance.last_error = Some(
+            "Interrupted enable left the asserted original bytes; no disable is required".into(),
+        );
+    } else if current == instance.replacement_bytes {
+        instance.state = ScriptInstanceState::Unknown;
+        instance.last_error = Some(
+            "Interrupted enable left replacement bytes; inspect the patch journal before recovery"
+                .into(),
+        );
+    } else {
+        instance.state = ScriptInstanceState::Unknown;
+        instance.last_error =
+            Some("Interrupted enable conflicts with both asserted and replacement bytes".into());
+    }
+    update_instance(instance)
+}
+
+fn update_instance(instance: &ScriptInstance) -> Result<()> {
+    let path = instance_path(&instance.id)?;
+    let temporary = instance_root().join(format!(
+        ".script-{}-{}.tmp",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| -> Result<()> {
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)?;
+        write_json(file, instance)?;
+        crate::platform::windows::atomic_replace(&temporary, &path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn load_instance(id: &str) -> Result<ScriptInstance> {
+    let path = instance_path(id)?;
+    serde_json::from_reader(
+        File::open(&path).with_context(|| format!("Script instance {id} was not found"))?,
+    )
+    .context("Invalid script instance journal")
+}
+
+fn validate_instance(instance: &ScriptInstance) -> Result<()> {
+    if instance.schema_version != INSTANCE_SCHEMA_VERSION {
+        bail!(
+            "Unsupported script instance schema version {}",
+            instance.schema_version
+        );
+    }
+    let _ = instance_path(&instance.id)?;
+    if instance.expected_bytes.is_empty()
+        || instance.expected_bytes.len() != instance.replacement_bytes.len()
+    {
+        bail!("Script instance byte lengths are invalid");
+    }
+    if matches!(
+        instance.state,
+        ScriptInstanceState::Enabled | ScriptInstanceState::Disabled
+    ) && instance.patch_id.is_none()
+    {
+        bail!("Committed script instance is missing its patch ID");
+    }
+    Ok(())
+}
+
+fn write_json(file: File, value: &impl Serialize) -> Result<()> {
+    let mut writer = BufWriter::new(file);
+    serde_json::to_writer_pretty(&mut writer, value)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    Ok(())
+}
+
+fn next_instance_id(pid: u32) -> String {
+    format!(
+        "script-{pid}-{}-{}",
+        unix_millis(),
+        NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,6 +920,18 @@ mod tests {
         .unwrap();
         assert_eq!(plan.enable.statement_count, 6);
         assert_eq!(plan.disable.statement_count, 2);
+        assert!(single_write_plan(&plan).is_err());
+
+        let executable = check_source(
+            "[ENABLE]\nassert(0x1000,01 02 03 04)\n0x1000:\ndd 9\n[DISABLE]\n0x1000:\ndb 1,2,3,4",
+            "memory".into(),
+            64,
+        )
+        .unwrap();
+        let write = single_write_plan(&executable).unwrap();
+        assert_eq!(write.address_expression, "0x1000");
+        assert_eq!(write.expected_bytes, [1, 2, 3, 4]);
+        assert_eq!(write.replacement_bytes, [9, 0, 0, 0]);
     }
 
     #[test]

@@ -197,7 +197,29 @@ fn decode_nop_length(
 }
 
 pub fn apply(engine: &Engine, request: PatchRequest) -> Result<PatchRecord> {
+    apply_inner(engine, request, None)
+}
+
+pub(crate) fn apply_asserted(
+    engine: &Engine,
+    request: PatchRequest,
+    expected_original: Vec<u8>,
+) -> Result<PatchRecord> {
+    apply_inner(engine, request, Some(expected_original))
+}
+
+fn apply_inner(
+    engine: &Engine,
+    request: PatchRequest,
+    expected_original: Option<Vec<u8>>,
+) -> Result<PatchRecord> {
     validate_patch_bytes(&request.bytes)?;
+    if let Some(expected) = &expected_original {
+        validate_patch_bytes(expected)?;
+        if expected.len() != request.bytes.len() {
+            bail!("Patch assert byte length must match replacement byte length");
+        }
+    }
     let session = engine
         .active_session()?
         .context("No process attached. Use --process TARGET or attach in the REPL")?;
@@ -215,6 +237,12 @@ pub fn apply(engine: &Engine, request: PatchRequest) -> Result<PatchRecord> {
     }
     let address_usize = usize::try_from(address).context("Patch address exceeds host range")?;
     let original = read_complete(&target, address, request.bytes.len())?;
+    if expected_original
+        .as_ref()
+        .is_some_and(|expected| expected != &original)
+    {
+        bail!("Patch assert failed at 0x{address:X}: current bytes do not match expected bytes");
+    }
     let protections = target
         .backend()
         .protection_regions(address, request.bytes.len())?;
@@ -249,6 +277,22 @@ pub fn apply(engine: &Engine, request: PatchRequest) -> Result<PatchRecord> {
                 .context("Patch did not start because the target could not be stopped");
         }
     };
+
+    if let Some(expected) = &expected_original {
+        let current = read_complete(&target, address, expected.len());
+        if current.is_err() || current.as_ref().is_ok_and(|current| current != expected) {
+            let resume = resume_target_threads(suspensions);
+            record.state = PatchState::FailedRolledBack;
+            record.updated_at_unix_ms = unix_millis();
+            record.last_error = Some(match current {
+                Ok(_) => "patch assert changed before the suspended write".to_string(),
+                Err(error) => format!("patch assert re-read failed: {error:#}"),
+            });
+            update_record(&record)?;
+            resume.context("Patch assert failed and target resume also failed")?;
+            bail!("Patch assert failed at 0x{address:X} after target suspension");
+        }
+    }
 
     let application =
         write_transactional(&target, address_usize, &request.bytes, &record.protections);

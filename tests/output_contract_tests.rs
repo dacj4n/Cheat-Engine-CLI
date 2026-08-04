@@ -367,6 +367,153 @@ fn auto_assembler_check_is_read_only_strict_and_machine_stable() {
 }
 
 #[test]
+fn auto_assembler_enable_disable_is_asserted_recoverable_and_idempotent() {
+    let (_target, pid, address) = start_memory_target();
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(pid).unwrap();
+    let address_value = u64::from_str_radix(address.trim_start_matches("0x"), 16).unwrap();
+    let original = ce::engine::memory::read_raw(&engine, address_value as usize, 4).unwrap();
+    let expected = original
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let restore = original
+        .iter()
+        .map(|byte| format!("0x{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("single-write.aa");
+    std::fs::write(
+        &script,
+        format!(
+            "[ENABLE]\nassert({address},{expected})\n{address}:\ndd 777\n[DISABLE]\n{address}:\ndb {restore}\n"
+        ),
+    )
+    .unwrap();
+
+    let enabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "enable",
+        ])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        enabled.status.success(),
+        "script enable failed: {}",
+        String::from_utf8_lossy(&enabled.stderr)
+    );
+    let enabled: serde_json::Value = serde_json::from_slice(&enabled.stdout).unwrap();
+    assert_eq!(enabled["command"], "script.enable");
+    assert_eq!(enabled["data"][0]["state"], "enabled");
+    let instance_id = enabled["data"][0]["id"].as_str().unwrap();
+    assert!(enabled["data"][0]["patch_id"].as_str().is_some());
+    assert_eq!(read_target_i32(&engine, address_value), 777);
+
+    for _ in 0..2 {
+        let disabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+            .args([
+                "--process",
+                &pid.to_string(),
+                "--output",
+                "json",
+                "script",
+                "disable",
+                instance_id,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            disabled.status.success(),
+            "script disable failed: {}",
+            String::from_utf8_lossy(&disabled.stderr)
+        );
+        let disabled: serde_json::Value = serde_json::from_slice(&disabled.stdout).unwrap();
+        assert_eq!(disabled["data"][0]["state"], "disabled");
+        assert_eq!(
+            ce::engine::memory::read_raw(&engine, address_value as usize, 4).unwrap(),
+            original
+        );
+    }
+
+    let listed = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "script", "list"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed["command"], "script.list");
+    assert!(listed["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|instance| { instance["id"] == instance_id && instance["state"] == "disabled" }));
+
+    let journal = ce::state::root()
+        .join("scripts")
+        .join(format!("{instance_id}.json"));
+    let mut interrupted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+    interrupted["state"] = serde_json::json!("prepared");
+    interrupted["patch_id"] = serde_json::Value::Null;
+    std::fs::write(&journal, serde_json::to_vec_pretty(&interrupted).unwrap()).unwrap();
+    let recovered = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "list",
+        ])
+        .output()
+        .unwrap();
+    assert!(recovered.status.success());
+    let recovered: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert!(recovered["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|instance| {
+            instance["id"] == instance_id && instance["state"] == "failed_rolled_back"
+        }));
+
+    ce::engine::memory::write_memory(
+        &engine,
+        address_value as usize,
+        "01 02 03 04",
+        &ce::engine::scan::types::ValueType::Bytes,
+    )
+    .unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--process", &pid.to_string(), "script", "enable"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("assert failed"));
+    assert_eq!(
+        ce::engine::memory::read_raw(&engine, address_value as usize, 4).unwrap(),
+        vec![1, 2, 3, 4]
+    );
+    ce::engine::memory::write_memory(
+        &engine,
+        address_value as usize,
+        &expected,
+        &ce::engine::scan::types::ValueType::Bytes,
+    )
+    .unwrap();
+    engine.detach().unwrap();
+}
+
+#[test]
 fn execute_trace_is_finite_json_and_leaves_the_target_running() {
     let (mut target, pid, address, _) = start_trace_target();
     let mut trace = Command::new(env!("CARGO_BIN_EXE_ce"))

@@ -258,7 +258,7 @@ fn handle_cmd(
         Cmd::Scan(scan) => handle_scan(engine, scan, output)?,
         Cmd::Freeze(freeze) => handle_freeze(engine, freeze, output, mode)?,
         Cmd::Patch(patch) => handle_patch(engine, patch, output)?,
-        Cmd::Script(script) => handle_script(script, output)?,
+        Cmd::Script(script) => handle_script(engine, script, output)?,
         Cmd::Watch {
             addresses,
             value_type,
@@ -325,7 +325,11 @@ fn require_one_shot(mode: ExecutionMode, command: &str) -> Result<()> {
     Ok(())
 }
 
-fn handle_script(command: ScriptCmd, output: OutputFormat) -> Result<()> {
+fn handle_script(
+    engine: &crate::engine::Engine,
+    command: ScriptCmd,
+    output: OutputFormat,
+) -> Result<()> {
     match command {
         ScriptCmd::Check { file, bitness } => {
             let plan = crate::engine::auto_assembler::check_file(&file, bitness)?;
@@ -359,7 +363,44 @@ fn handle_script(command: ScriptCmd, output: OutputFormat) -> Result<()> {
                 }
             }
         }
+        ScriptCmd::Enable { file } => {
+            let instance = crate::engine::auto_assembler::enable(engine, &file)?;
+            render_script_instances(output, "script.enable", &[instance])
+        }
+        ScriptCmd::Disable { id } => {
+            let instance = crate::engine::auto_assembler::disable(engine, &id)?;
+            render_script_instances(output, "script.disable", &[instance])
+        }
+        ScriptCmd::List => {
+            let instances = crate::engine::auto_assembler::list_instances(engine)?;
+            render_script_instances(output, "script.list", &instances)
+        }
     }
+}
+
+fn render_script_instances(
+    output: OutputFormat,
+    command: &'static str,
+    instances: &[crate::engine::auto_assembler::ScriptInstance],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result(command, instances);
+    }
+    crate::output::print_results(
+        output,
+        instances,
+        &["ID", "State", "Address", "Patch", "Source"],
+        |instance| {
+            vec![
+                instance.id.clone(),
+                instance.state.as_str().to_string(),
+                instance.resolved_address.clone(),
+                instance.patch_id.clone().unwrap_or_else(|| "-".into()),
+                instance.source.clone(),
+            ]
+        },
+    );
+    Ok(())
 }
 
 fn handle_patch(

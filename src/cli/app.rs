@@ -278,6 +278,12 @@ pub enum ScriptCmd {
         #[arg(long, default_value = "64", value_parser = parse_bitness)]
         bitness: u32,
     },
+    /// Atomically enable the supported single-write script subset
+    Enable { file: PathBuf },
+    /// Disable one script instance and restore its patch journal
+    Disable { id: String },
+    /// List persistent script instances
+    List,
 }
 
 #[derive(Subcommand, Debug)]

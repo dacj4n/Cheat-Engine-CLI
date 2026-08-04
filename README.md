@@ -320,7 +320,9 @@ The entry bytes and cave allocation share one persistent journal. Restore stops 
 
 The automated Step 7 gate runs this transaction against both x64 and real i686 targets. From the x64 CLI, the WOW64 path captures 32-bit contexts, handles the Windows-specific WX86 breakpoint/single-step exception codes, completes software execute and hardware write traces, injects a 32-bit cave, restores the entry, and verifies that the RX allocation was released.
 
-`script check FILE --bitness 32|64` is the first safe Auto Assembler layer. It reads at most 1 MiB of UTF-8, requires exactly one ordered `[ENABLE]`/`[DISABLE]` pair, builds a complete JSON-capable AST plan, checks allocation and registered-symbol cleanup ownership, and assembles every accepted instruction. The current foundation recognizes `alloc`/`globalalloc`/`dealloc`, label/define, assert, AOB scan declarations, register/unregister symbol, `db`/`dw`/`dd`/`dq`, and the documented `asm` instruction subset. Unknown syntax, Lua/preprocessor directives, malformed comments, partial plans, and unbalanced ownership reject the entire file. This command is read-only: it does not require a target and cannot enable a script.
+`script check FILE --bitness 32|64` reads at most 1 MiB of UTF-8, requires exactly one ordered `[ENABLE]`/`[DISABLE]` pair, builds a complete JSON-capable AST plan, checks allocation and registered-symbol cleanup ownership, and assembles every accepted instruction. The parser recognizes `alloc`/`globalalloc`/`dealloc`, label/define, assert, AOB scan declarations, register/unregister symbol, `db`/`dw`/`dd`/`dq`, and the documented `asm` instruction subset. Unknown syntax, Lua/preprocessor directives, malformed comments, partial plans, and unbalanced ownership reject the entire file.
+
+`script enable FILE` currently executes only the first deliberately narrow transaction: `[ENABLE]` must contain exactly `assert(ADDRESS,BYTES)`, the matching `ADDRESS:`, and one equal-width data write; `[DISABLE]` must write the asserted bytes back to the same address. It uses the stop-the-world patch transaction, persists a script instance linked to its patch ID, and `script disable ID` is recoverable and idempotent. `script list` inventories those instances. Allocation, symbols, AOB resolution, instruction/code-cave writes, and multi-address scripts remain check-only and are rejected before any target mutation.
 
 ## Address tables and Cheat Engine CT files
 
@@ -484,7 +486,7 @@ Run the long REPL soak separately:
 The following capabilities are not available in the current public CLI yet:
 
 - automatic pointer scanner;
-- Auto Assembler or Lua execution;
+- general Auto Assembler allocation/code-cave scripts or Lua execution;
 - DLL injection or remote-thread injection;
 - speedhack;
 - structure dissect;

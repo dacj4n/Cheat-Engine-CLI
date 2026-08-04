@@ -27,11 +27,12 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Transactional execution of one canonical AA code-cave template: a 4096-byte near allocation, suspended-target assert recheck, one raw-byte payload and entry jump, automatic return jump, typed backward-compatible script journals, exact restore, and allocation release.
 - Optional unique `aobscanmodule` resolution for the canonical AA cave, with bounded module-only scanning, zero/multiple-match rejection before journaling, incomplete-read rejection, and an absolute patch target guarded by the suspended-target assert.
 - Cross-process patch-range ownership for active entry bytes and code-cave allocations, with overlap rejection under the repository lock and an AA preflight that avoids publishing a script instance on ordinary conflicts.
+- Persistent single-symbol `registersymbol`/`unregistersymbol` lifecycle for the unique-AOB cave: target-identity scoping, cross-process script ownership, enabled-only case-insensitive resolution, namespace conflict checks, and backward-compatible instance journals.
 
 ### Changed
 
 - Package version advanced to `0.2.0` for the first increment of the complete Cheat Engine CLI roadmap.
-- Auto Assembler, pointer scanning, and related capabilities are planned product work rather than permanent exclusions. Auto Assembler execution is currently limited to the gated single-write and canonical raw-byte code-cave transactions, optionally located by one unique module AOB; general allocation, symbol, process-wide AOB, instruction-payload, and multi-write plans remain check-only.
+- Auto Assembler, pointer scanning, and related capabilities are planned product work rather than permanent exclusions. Auto Assembler execution is currently limited to the gated single-write and canonical raw-byte code-cave transactions, optionally located and registered by one unique module AOB; general allocation, multi-symbol, process-wide AOB, instruction-payload, and multi-write plans remain check-only.
 
 ### Validation
 
@@ -39,6 +40,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Real x64 and i686/WOW64 Step 7 targets enable the canonical AA cave, change the writer from subtract-one to add-two, disable it back to subtract-one, remain alive, and prove the RX allocation was released.
 - Real x64 and i686/WOW64 targets repeat the AA cave lifecycle through `aobscanmodule`; x64 failure gates prove zero and multiple matches create no script journal and leave entry bytes untouched.
 - Real and fake-backend gates prove duplicate scripts, partially overlapping raw patches, and writes into an owned cave are rejected without new journals or changes to the active owner.
+- Real x64/WOW64 gates resolve an enabled registered symbol from a separate CLI process, accept case variants, reject a prepared duplicate owner, and stop resolving it after disable.
 - Real Windows worker-thread test proves enumeration, suspension, register/context capture, explicit resume, and continued execution.
 - Unit tests cover valid/invalid debugger state transitions and suspension cleanup with pre-existing suspend counts.
 - Real child-process tests prove process/thread/module/initial-breakpoint delivery, exactly-once continue, detach without killing or stalling the target, and clean process-exit handling.

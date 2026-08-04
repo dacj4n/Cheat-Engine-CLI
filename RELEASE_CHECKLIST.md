@@ -23,6 +23,7 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Canonical raw-byte Auto Assembler code-cave enable/disable rechecks assert under suspension and passes x64/WOW64 behavior, restore, target-liveness, and allocation-release gates
 - [x] Canonical AA caves support unique module-scoped AOB resolution; zero/multiple/incomplete matches reject before journaling or mutation
 - [x] Active patch entries and code-cave allocations have cross-process range ownership; scripts preflight ordinary overlaps before journaling and patch transactions atomically recheck before allocation or mutation
+- [x] Unique-AOB caves may persist one registered entry symbol with target-identity scoping, cross-process ownership, enabled-only resolution, and disable/recovery release semantics
 - [ ] Packaged official Cheat Engine Tutorial Step 5 is completed manually with the public CLI
 - [ ] Packaged official Cheat Engine Tutorial Step 6 is completed manually with the public CLI
 - [ ] Packaged official Cheat Engine Tutorial Step 7 is completed manually with the public CLI

@@ -67,10 +67,12 @@ impl AddressExpression {
             .collect::<Result<Vec<_>>>()?;
         let pointer_width = if target.info().is_64bit { 8 } else { 4 };
         let symbols = session.ct_table_snapshot()?.symbols;
+        let script_symbols = crate::engine::auto_assembler::registered_symbols(&target.identity())?;
         let mut context = ResolutionContext {
             target: &target,
             modules: &modules,
             symbols: &symbols,
+            script_symbols: &script_symbols,
             pointer_width,
             dereference_index: 0,
             symbol_stack: Vec::new(),
@@ -85,6 +87,7 @@ struct ResolutionContext<'a> {
     target: &'a process::TargetProcess,
     modules: &'a [(String, usize, usize)],
     symbols: &'a BTreeMap<String, String>,
+    script_symbols: &'a BTreeMap<String, String>,
     pointer_width: usize,
     dereference_index: usize,
     symbol_stack: Vec<String>,
@@ -142,7 +145,21 @@ impl ResolutionContext<'_> {
                     .is_some_and(|file_name| file_name.eq_ignore_ascii_case(name))
             })
             .collect();
-        let symbol = self.symbols.get(name);
+        let table_symbol = self.symbols.get(name);
+        let script_matches = self
+            .script_symbols
+            .iter()
+            .filter(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
+            .collect::<Vec<_>>();
+        let script_symbol = match script_matches.as_slice() {
+            [] => None,
+            [(_, value)] => Some(*value),
+            _ => bail!("Auto Assembler symbol name '{name}' is ambiguous"),
+        };
+        if table_symbol.is_some() && script_symbol.is_some() {
+            bail!("'{name}' is ambiguous because it names both an address-table and Auto Assembler symbol");
+        }
+        let symbol = table_symbol.or(script_symbol);
 
         if symbol.is_some() && !module_matches.is_empty() {
             bail!("'{name}' is ambiguous because it names both a symbol and a module");

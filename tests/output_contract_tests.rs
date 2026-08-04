@@ -1035,10 +1035,46 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
     std::fs::write(
         &aob_script,
         format!(
-            "[ENABLE]\naobscanmodule(INJECT,ce-scene22.exe,{expected})\nalloc(newmem,4096,INJECT)\nassert(INJECT,{expected})\nnewmem:\ndb 0x83,0x01,0x02\nINJECT:\njmp newmem\n[DISABLE]\nINJECT:\ndb {restore}\ndealloc(newmem)\n"
+            "[ENABLE]\naobscanmodule(INJECT,ce-scene22.exe,{expected})\nalloc(newmem,4096,INJECT)\nassert(INJECT,{expected})\nnewmem:\ndb 0x83,0x01,0x02\nINJECT:\njmp newmem\nregistersymbol(INJECT)\n[DISABLE]\nunregistersymbol(INJECT)\nINJECT:\ndb {restore}\ndealloc(newmem)\n"
         ),
     )
     .unwrap();
+    let owner_fixture_path = ce::state::root()
+        .join("scripts")
+        .join("symbol-owner-fixture.json");
+    let mut owner_fixture: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            ce::state::root()
+                .join("scripts")
+                .join(format!("{instance_id}.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    owner_fixture["id"] = serde_json::json!("symbol-owner-fixture");
+    owner_fixture["state"] = serde_json::json!("prepared");
+    owner_fixture["patch_id"] = serde_json::Value::Null;
+    owner_fixture["resolved_address"] = serde_json::json!(health);
+    owner_fixture["registered_symbols"] = serde_json::json!({ "INJECT": health });
+    std::fs::write(
+        &owner_fixture_path,
+        serde_json::to_vec_pretty(&owner_fixture).unwrap(),
+    )
+    .unwrap();
+    let journals_with_owner = journal_count("scripts");
+    let symbol_conflict = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--process", &pid.to_string(), "script", "enable"])
+        .arg(&aob_script)
+        .output()
+        .unwrap();
+    assert!(!symbol_conflict.status.success());
+    assert!(String::from_utf8_lossy(&symbol_conflict.stderr).contains("owned by script"));
+    assert_eq!(journal_count("scripts"), journals_with_owner);
+    assert_eq!(
+        ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap(),
+        original_entry
+    );
+    std::fs::remove_file(owner_fixture_path).unwrap();
     let aob_enabled = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([
             "--process",
@@ -1058,7 +1094,33 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
     );
     let aob_enabled: serde_json::Value = serde_json::from_slice(&aob_enabled.stdout).unwrap();
     assert_eq!(aob_enabled["data"][0]["resolved_address"], writer);
+    assert_eq!(
+        aob_enabled["data"][0]["registered_symbols"]["INJECT"],
+        writer
+    );
     let aob_instance_id = aob_enabled["data"][0]["id"].as_str().unwrap();
+    let symbol_read = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "read",
+            "inject",
+            "--type",
+            "bytes",
+            "--count",
+            "5",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        symbol_read.status.success(),
+        "registered symbol read failed: {}",
+        String::from_utf8_lossy(&symbol_read.stderr)
+    );
+    let symbol_read: serde_json::Value = serde_json::from_slice(&symbol_read.stdout).unwrap();
+    assert_eq!(symbol_read["data"]["address"], writer);
     send_trace_command(&mut target, "c");
     wait_for_target_i32(&engine, health_address, 104);
 
@@ -1083,6 +1145,21 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
         ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap(),
         original_entry
     );
+    let released_symbol = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "read",
+            "INJECT",
+            "--type",
+            "bytes",
+            "--count",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!released_symbol.status.success());
+    assert!(String::from_utf8_lossy(&released_symbol.stderr).contains("Unknown symbol"));
     send_trace_command(&mut target, "c");
     wait_for_target_i32(&engine, health_address, 103);
     assert!(target.try_wait().unwrap().is_none());

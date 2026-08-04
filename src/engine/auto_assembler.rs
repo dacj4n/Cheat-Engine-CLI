@@ -4,9 +4,10 @@
 //! Execution accepts only separately gated plan shapes and delegates mutation
 //! to the shared patch transaction engine.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +15,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE, OPEN_ALWAYS,
+};
 
 use crate::engine::address::AddressExpression;
 use crate::engine::backend::TargetIdentity;
@@ -144,6 +150,8 @@ pub struct ScriptInstance {
     pub resolved_address: String,
     pub expected_bytes: Vec<u8>,
     pub replacement_bytes: Vec<u8>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub registered_symbols: BTreeMap<String, String>,
     pub patch_id: Option<String>,
     pub state: ScriptInstanceState,
     pub created_at_unix_ms: u64,
@@ -189,6 +197,15 @@ pub fn enable(engine: &Engine, path: &Path) -> Result<ScriptInstance> {
         .as_ref()
         .map_or_else(|| address_expression.clone(), |_| format!("0x{resolved:X}"));
     crate::engine::patch::ensure_range_available(engine, resolved, expected_bytes.len())?;
+    let registered_symbols = match &executable {
+        ExecutablePlan::CodeCave(cave) => cave
+            .registered_symbol
+            .as_ref()
+            .map(|name| BTreeMap::from([(name.clone(), format!("0x{resolved:X}"))]))
+            .unwrap_or_default(),
+        ExecutablePlan::SingleWrite(_) => BTreeMap::new(),
+    };
+    validate_symbol_namespace(&session, registered_symbols.keys())?;
     let now = unix_millis();
     let mut instance = ScriptInstance {
         schema_version: INSTANCE_SCHEMA_VERSION,
@@ -200,6 +217,7 @@ pub fn enable(engine: &Engine, path: &Path) -> Result<ScriptInstance> {
         resolved_address: format!("0x{resolved:X}"),
         expected_bytes: expected_bytes.clone(),
         replacement_bytes: replacement_bytes.clone(),
+        registered_symbols,
         patch_id: None,
         state: ScriptInstanceState::Prepared,
         created_at_unix_ms: now,
@@ -309,6 +327,34 @@ fn resolve_module_aob(
                 locator.name, locator.module, locator.pattern
             )
         })
+}
+
+fn validate_symbol_namespace<'a>(
+    session: &crate::engine::context::Session,
+    names: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    let names = names
+        .map(|name| name.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    if names.is_empty() {
+        return Ok(());
+    }
+    for name in session.ct_table_snapshot()?.symbols.keys() {
+        if names.contains(&name.to_ascii_lowercase()) {
+            bail!("Auto Assembler symbol '{name}' conflicts with an address-table symbol");
+        }
+    }
+    for module in session.target().backend().modules()? {
+        if let Some(name) = Path::new(&module.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+        {
+            if names.contains(&name.to_ascii_lowercase()) {
+                bail!("Auto Assembler symbol '{name}' conflicts with a loaded module name");
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn disable(engine: &Engine, id: &str) -> Result<ScriptInstance> {
@@ -514,6 +560,7 @@ struct CodeCavePlan {
     expected_bytes: Vec<u8>,
     payload: Vec<u8>,
     aob_locator: Option<AobLocator>,
+    registered_symbol: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -604,8 +651,30 @@ fn parse_disable_single_write(statements: &[PlannedStatement]) -> Result<(String
 
 fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
     let all_enable = &plan.enable.statements;
-    let disable = &plan.disable.statements;
-    let (aob_locator, enable) = match all_enable.first().map(|statement| &statement.operation) {
+    let all_disable = &plan.disable.statements;
+    let (registered_symbol, enable_without_symbol) =
+        match all_enable.last().map(|statement| &statement.operation) {
+            Some(PlannedOperation::Symbol {
+                name,
+                register: true,
+            }) => (Some(name.clone()), &all_enable[..all_enable.len() - 1]),
+            _ => (None, all_enable.as_slice()),
+        };
+    let (unregistered_symbol, disable) =
+        match all_disable.first().map(|statement| &statement.operation) {
+            Some(PlannedOperation::Symbol {
+                name,
+                register: false,
+            }) => (Some(name.clone()), &all_disable[1..]),
+            _ => (None, all_disable.as_slice()),
+        };
+    if registered_symbol != unregistered_symbol {
+        bail!("Executable code-cave symbol must be registered last in [ENABLE] and unregistered first in [DISABLE]");
+    }
+    let (aob_locator, enable) = match enable_without_symbol
+        .first()
+        .map(|statement| &statement.operation)
+    {
         Some(PlannedOperation::AobScan {
             name,
             module: Some(module),
@@ -616,13 +685,21 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
                 module: module.clone(),
                 pattern: pattern.clone(),
             }),
-            &all_enable[1..],
+            &enable_without_symbol[1..],
         ),
         Some(PlannedOperation::AobScan { module: None, .. }) => {
             bail!("Executable AOB code-cave AA requires aobscanmodule, not process-wide aobscan");
         }
-        _ => (None, all_enable.as_slice()),
+        _ => (None, enable_without_symbol),
     };
+    if let Some(symbol) = &registered_symbol {
+        let locator = aob_locator
+            .as_ref()
+            .context("Executable registersymbol currently requires a unique aobscanmodule entry")?;
+        if !symbol.eq_ignore_ascii_case(&locator.name) {
+            bail!("Executable registersymbol must name the aobscanmodule entry symbol");
+        }
+    }
     if enable.len() != 6 || disable.len() != 3 {
         bail!("Executable code-cave AA requires alloc, assert, payload label/data, entry position/jump, then matching restore/dealloc");
     }
@@ -694,6 +771,7 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
         expected_bytes: bytes.clone(),
         payload: payload.clone(),
         aob_locator,
+        registered_symbol,
     })
 }
 
@@ -1026,7 +1104,12 @@ fn instance_path(id: &str) -> Result<PathBuf> {
 
 fn create_instance(instance: &ScriptInstance) -> Result<()> {
     fs::create_dir_all(instance_root())?;
+    let _lock = ScriptRepositoryLock::acquire()?;
+    ensure_symbols_available(instance)?;
     let path = instance_path(&instance.id)?;
+    if path.exists() {
+        bail!("Script instance {} already exists", instance.id);
+    }
     let temporary = instance_root().join(format!(
         ".prepared-{}-{}.tmp",
         std::process::id(),
@@ -1090,6 +1173,7 @@ fn recover_prepared_instance(engine: &Engine, instance: &mut ScriptInstance) -> 
 }
 
 fn update_instance(instance: &ScriptInstance) -> Result<()> {
+    let _lock = ScriptRepositoryLock::acquire()?;
     let path = instance_path(&instance.id)?;
     let temporary = instance_root().join(format!(
         ".script-{}-{}.tmp",
@@ -1118,6 +1202,77 @@ fn load_instance(id: &str) -> Result<ScriptInstance> {
     .context("Invalid script instance journal")
 }
 
+pub(crate) fn registered_symbols(target: &TargetIdentity) -> Result<BTreeMap<String, String>> {
+    let _lock = ScriptRepositoryLock::acquire()?;
+    let mut symbols = BTreeMap::new();
+    for instance in load_all_instances()? {
+        validate_instance(&instance)?;
+        if &instance.target != target || instance.state != ScriptInstanceState::Enabled {
+            continue;
+        }
+        for (name, value) in instance.registered_symbols {
+            if symbols
+                .keys()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&name))
+            {
+                bail!("Active Auto Assembler symbol '{name}' has multiple owners");
+            }
+            symbols.insert(name, value);
+        }
+    }
+    Ok(symbols)
+}
+
+fn ensure_symbols_available(candidate: &ScriptInstance) -> Result<()> {
+    if candidate.registered_symbols.is_empty() {
+        return Ok(());
+    }
+    for instance in load_all_instances()? {
+        validate_instance(&instance)?;
+        if instance.target != candidate.target
+            || matches!(
+                instance.state,
+                ScriptInstanceState::Disabled | ScriptInstanceState::FailedRolledBack
+            )
+        {
+            continue;
+        }
+        for name in candidate.registered_symbols.keys() {
+            if instance
+                .registered_symbols
+                .keys()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                bail!(
+                    "Auto Assembler symbol '{name}' is owned by script {} ({})",
+                    instance.id,
+                    instance.state.as_str()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn load_all_instances() -> Result<Vec<ScriptInstance>> {
+    let root = instance_root();
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut instances = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        instances.push(
+            serde_json::from_reader(File::open(&path)?)
+                .with_context(|| format!("Invalid script instance journal {path:?}"))?,
+        );
+    }
+    Ok(instances)
+}
+
 fn validate_instance(instance: &ScriptInstance) -> Result<()> {
     if instance.schema_version != INSTANCE_SCHEMA_VERSION {
         bail!(
@@ -1139,6 +1294,25 @@ fn validate_instance(instance: &ScriptInstance) -> Result<()> {
             bail!("Code-cave script instance byte lengths are invalid");
         }
         _ => {}
+    }
+    if instance.kind != ScriptInstanceKind::CodeCave && !instance.registered_symbols.is_empty() {
+        bail!("Only code-cave script instances may own registered symbols");
+    }
+    let mut symbol_names = BTreeSet::new();
+    for (name, value) in &instance.registered_symbols {
+        validate_identifier(name, 0).context("Script instance has an invalid registered symbol")?;
+        if !symbol_names.insert(name.to_ascii_lowercase()) {
+            bail!("Script instance has duplicate case-insensitive registered symbols");
+        }
+        let parsed = value
+            .strip_prefix("0x")
+            .or_else(|| value.strip_prefix("0X"))
+            .context("Script instance symbol address is not hexadecimal")?;
+        let address =
+            u64::from_str_radix(parsed, 16).context("Script instance symbol address is invalid")?;
+        if instance.target.pointer_width == 4 && address > u64::from(u32::MAX) {
+            bail!("Script instance symbol exceeds the 32-bit target address space");
+        }
     }
     if matches!(
         instance.state,
@@ -1173,6 +1347,58 @@ fn unix_millis() -> u64 {
         .unwrap_or_default()
         .as_millis()
         .min(u128::from(u64::MAX)) as u64
+}
+
+struct ScriptRepositoryLock(HANDLE);
+
+impl ScriptRepositoryLock {
+    fn acquire() -> Result<Self> {
+        let root = instance_root();
+        fs::create_dir_all(&root)?;
+        let path = root.join("repository.lock");
+        let wide = path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        let handle = unsafe {
+            // SAFETY: path is NUL-terminated; share mode zero provides the
+            // cross-process exclusive lock owned by the returned guard.
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_MODE(0),
+                None,
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }
+        .context("Another script repository operation is already running")?;
+        let guard = Self(handle);
+        for entry in fs::read_dir(&root)? {
+            let path = entry?.path();
+            let temporary = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with('.') && name.ends_with(".tmp"));
+            if temporary {
+                fs::remove_file(&path).with_context(|| {
+                    format!("Failed to remove orphan script temporary {path:?}")
+                })?;
+            }
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for ScriptRepositoryLock {
+    fn drop(&mut self) {
+        unsafe {
+            // SAFETY: the handle is uniquely owned and closed exactly once.
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1215,9 +1441,10 @@ mod tests {
         assert_eq!(cave.expected_bytes, [0x83, 0x29, 0x01, 0x90, 0x90]);
         assert_eq!(cave.payload, [0x83, 0x01, 0x02]);
         assert!(cave.aob_locator.is_none());
+        assert!(cave.registered_symbol.is_none());
 
         let aob_cave = check_source(
-            "[ENABLE]\naobscanmodule(INJECT,game.exe,83 29 01 90 90)\nalloc(newmem,4096,INJECT)\nassert(INJECT,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\nINJECT:\njmp newmem\n[DISABLE]\nINJECT:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
+            "[ENABLE]\naobscanmodule(INJECT,game.exe,83 29 01 90 90)\nalloc(newmem,4096,INJECT)\nassert(INJECT,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\nINJECT:\njmp newmem\nregistersymbol(INJECT)\n[DISABLE]\nunregistersymbol(INJECT)\nINJECT:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
             "memory".into(),
             64,
         )
@@ -1226,6 +1453,7 @@ mod tests {
             panic!("module AOB script was not planned as a code cave");
         };
         assert_eq!(aob_cave.address_expression, "INJECT");
+        assert_eq!(aob_cave.registered_symbol.as_deref(), Some("INJECT"));
         assert_eq!(
             aob_cave.aob_locator,
             Some(AobLocator {

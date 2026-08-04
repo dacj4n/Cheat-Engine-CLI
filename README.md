@@ -346,6 +346,8 @@ The same canonical cave may use one leading `aobscanmodule(INJECT,MODULE,PATTERN
 
 Before publishing a prepared script instance, `script enable` also preflights its resolved range against the same ownership repository. The patch transaction repeats that check atomically, so concurrent CLI processes cannot bypass it. A normal conflict therefore leaves both script and patch journal counts unchanged and does not disturb the already-enabled owner.
 
+That AOB form may additionally place `registersymbol(INJECT)` last in `[ENABLE]` and the matching `unregistersymbol(INJECT)` first in `[DISABLE]`. The symbol is persisted in the typed script instance, scoped to the exact target identity, resolved case-insensitively by later one-shot CLI processes only while the instance is enabled, and removed from resolution when disable commits. Prepared and unknown instances reserve the name without exposing it; disabled and fully rolled-back instances release it. Names conflicting with another script owner, a currently loaded address-table symbol, or a loaded module reject before target mutation. Multiple symbols and allocation-address symbols remain check-only.
+
 ## Address tables and Cheat Engine CT files
 
 Internal tables use the stable `.cecli.json` format:
@@ -508,7 +510,7 @@ Run the long REPL soak separately:
 The following capabilities are not available in the current public CLI yet:
 
 - automatic pointer scanner;
-- general Auto Assembler allocation/symbol/process-wide-AOB/multi-write scripts or Lua execution;
+- general Auto Assembler allocation/multi-symbol/process-wide-AOB/multi-write scripts or Lua execution;
 - DLL injection or remote-thread injection;
 - speedhack;
 - structure dissect;

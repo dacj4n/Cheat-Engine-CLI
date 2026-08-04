@@ -324,7 +324,7 @@ fn wow64_context_trace_and_code_injection_restore_gate() {
     std::fs::write(
         &aob_script,
         format!(
-            "[ENABLE]\naobscanmodule(INJECT,ce-scene22.exe,{expected})\nalloc(newmem,4096,INJECT)\nassert(INJECT,{expected})\nnewmem:\ndb 0x83,0x01,0x02\nINJECT:\njmp newmem\n[DISABLE]\nINJECT:\ndb {restore}\ndealloc(newmem)\n"
+            "[ENABLE]\naobscanmodule(INJECT,ce-scene22.exe,{expected})\nalloc(newmem,4096,INJECT)\nassert(INJECT,{expected})\nnewmem:\ndb 0x83,0x01,0x02\nINJECT:\njmp newmem\nregistersymbol(INJECT)\n[DISABLE]\nunregistersymbol(INJECT)\nINJECT:\ndb {restore}\ndealloc(newmem)\n"
         ),
     )
     .unwrap();
@@ -347,7 +347,29 @@ fn wow64_context_trace_and_code_injection_restore_gate() {
     );
     let aob_enabled: serde_json::Value = serde_json::from_slice(&aob_enabled.stdout).unwrap();
     assert_eq!(aob_enabled["data"][0]["resolved_address"], writer);
+    assert_eq!(
+        aob_enabled["data"][0]["registered_symbols"]["INJECT"],
+        writer
+    );
     let aob_instance_id = aob_enabled["data"][0]["id"].as_str().unwrap();
+    let symbol_read = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "read",
+            "inject",
+            "--type",
+            "bytes",
+            "--count",
+            "5",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        symbol_read.status.success(),
+        "WOW64 registered symbol read failed: {}",
+        String::from_utf8_lossy(&symbol_read.stderr)
+    );
     send_command(&mut target, "c");
     wait_for_i32(&engine, health, 102);
 

@@ -346,6 +346,8 @@ code-cave 形式只允许一次 4096-byte near allocation、一个 payload、一
 
 `script enable` 在发布 prepared script instance 前还会用同一个 ownership repository 预检解析范围；patch transaction 会在原子执行时再次检查，因此并发 CLI 进程无法绕过。普通冲突不会增加 script 或 patch journal 数量，也不会扰动已经启用的 owner。
 
+这个 AOB 形式还可以在 `[ENABLE]` 最后加入 `registersymbol(INJECT)`，并在 `[DISABLE]` 最前面加入匹配的 `unregistersymbol(INJECT)`。symbol 持久化在类型化 script instance 中，绑定精确 target identity；只有实例处于 enabled 时，后续独立 CLI 进程才能以不区分大小写的方式解析它，disable 提交后立即停止解析。Prepared 和 unknown 实例会保留名称所有权但不公开解析；disabled 和完整回滚实例会释放名称。与其他 script owner、当前已加载的 address-table symbol 或已加载模块重名时，会在目标修改前拒绝。多 symbol 和 allocation-address symbol 仍然只可 check。
+
 ## 地址表和 Cheat Engine CT
 
 内部地址表使用稳定的 `.cecli.json` 格式：
@@ -508,7 +510,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 当前公开 CLI 尚未提供：
 
 - 自动 Pointer Scanner；
-- 通用 Auto Assembler allocation/symbol/全进程 AOB/多写入脚本或 Lua 执行；
+- 通用 Auto Assembler allocation/多 symbol/全进程 AOB/多写入脚本或 Lua 执行；
 - DLL 注入和远程线程注入；
 - speedhack；
 - structure dissect；

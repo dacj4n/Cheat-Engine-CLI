@@ -7,7 +7,8 @@ use std::io::{self, Write};
 use std::str::FromStr;
 
 use crate::cli::app::{
-    Cli, Cmd, FreezeCmd, PatchCmd, ScanCmd, ScriptCmd, StateCmd, TableCmd, TableSymbolCmd, TraceCmd,
+    Cli, Cmd, FreezeCmd, PatchCmd, RecoverCmd, RecoverDomain, ScanCmd, ScriptCmd, StateCmd,
+    TableCmd, TableSymbolCmd, TraceCmd,
 };
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
@@ -95,6 +96,7 @@ fn command_name(command: &Cmd) -> &'static str {
         Cmd::Patch(_) => "patch",
         Cmd::Script(_) => "script",
         Cmd::State(_) => "state",
+        Cmd::Recover(_) => "recover",
         Cmd::Watch { .. } => "watch",
         Cmd::Trace(_) => "trace",
         Cmd::Dump { .. } => "memory.dump",
@@ -261,6 +263,7 @@ fn handle_cmd(
         Cmd::Patch(patch) => handle_patch(engine, patch, output)?,
         Cmd::Script(script) => handle_script(engine, script, output)?,
         Cmd::State(state) => handle_state(engine, state, output)?,
+        Cmd::Recover(recover) => handle_recover(engine, recover, output)?,
         Cmd::Watch {
             addresses,
             value_type,
@@ -424,6 +427,94 @@ fn handle_state(
             Ok(())
         }
     }
+}
+
+fn handle_recover(
+    engine: &crate::engine::Engine,
+    command: RecoverCmd,
+    output: OutputFormat,
+) -> Result<()> {
+    match command {
+        RecoverCmd::List => {
+            let plans = crate::engine::recovery::list(engine)?;
+            render_recovery_plans(output, "recover.list", &plans)
+        }
+        RecoverCmd::Show { domain, id } => {
+            let plan = crate::engine::recovery::show(engine, recovery_domain(domain), &id)?;
+            if output == OutputFormat::Json {
+                return crate::output::print_command_result("recover.show", &plan);
+            }
+            render_recovery_plans(output, "recover.show", &[plan])
+        }
+        RecoverCmd::Apply { domain, id } => {
+            let result = crate::engine::recovery::apply(engine, recovery_domain(domain), &id)?;
+            if output == OutputFormat::Json {
+                return crate::output::print_command_result("recover.apply", &result);
+            }
+            crate::output::print_results(
+                output,
+                &[result],
+                &["Domain", "ID", "Previous", "State", "Patch", "Message"],
+                |result| {
+                    vec![
+                        result.domain.as_str().into(),
+                        result.id.clone(),
+                        result.previous_state.clone(),
+                        result.state.clone(),
+                        result.patch_id.clone().unwrap_or_else(|| "-".into()),
+                        result.message.clone(),
+                    ]
+                },
+            );
+            Ok(())
+        }
+    }
+}
+
+fn recovery_domain(domain: RecoverDomain) -> crate::engine::recovery::RecoveryDomain {
+    match domain {
+        RecoverDomain::Patch => crate::engine::recovery::RecoveryDomain::Patch,
+        RecoverDomain::Script => crate::engine::recovery::RecoveryDomain::Script,
+    }
+}
+
+fn render_recovery_plans(
+    output: OutputFormat,
+    command: &'static str,
+    plans: &[crate::engine::recovery::RecoveryPlanEntry],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result(command, plans);
+    }
+    crate::output::print_results(
+        output,
+        plans,
+        &[
+            "Domain",
+            "ID",
+            "State",
+            "Target",
+            "Status",
+            "Action",
+            "Applicable",
+            "Patch",
+            "Summary",
+        ],
+        |plan| {
+            vec![
+                plan.domain.as_str().into(),
+                plan.id.clone(),
+                plan.state.clone(),
+                plan.target.pid.to_string(),
+                plan.target_status.as_str().into(),
+                plan.action.as_str().into(),
+                plan.applicable.to_string(),
+                plan.patch_id.clone().unwrap_or_else(|| "-".into()),
+                plan.summary.clone(),
+            ]
+        },
+    );
+    Ok(())
 }
 
 fn render_script_instances(

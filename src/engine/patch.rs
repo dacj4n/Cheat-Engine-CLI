@@ -623,6 +623,21 @@ fn result_status(result: &Result<()>) -> String {
 }
 
 pub fn restore(engine: &Engine, id: &str, force: bool) -> Result<PatchRecord> {
+    restore_impl(engine, id, force, false)
+}
+
+/// Explicitly recover an interrupted patch transaction. Normal applied
+/// patches must continue to use `restore`, which keeps recovery intent narrow.
+pub fn recover(engine: &Engine, id: &str) -> Result<PatchRecord> {
+    restore_impl(engine, id, false, true)
+}
+
+fn restore_impl(
+    engine: &Engine,
+    id: &str,
+    force: bool,
+    recovery_only: bool,
+) -> Result<PatchRecord> {
     let session = engine
         .active_session()?
         .context("No process attached. Use --process TARGET or attach in the REPL")?;
@@ -631,6 +646,12 @@ pub fn restore(engine: &Engine, id: &str, force: bool) -> Result<PatchRecord> {
     let _lock = RepositoryLock::acquire()?;
     let mut record = load_record(id)?;
     validate_record(&record)?;
+    if recovery_only && !matches!(record.state, PatchState::Prepared | PatchState::Unknown) {
+        bail!(
+            "Patch {id} is {} and is not an interrupted recovery candidate",
+            record.state.as_str()
+        );
+    }
     if record.target != identity {
         bail!("Patch {id} belongs to a different target identity and is stale");
     }
@@ -763,16 +784,7 @@ fn resume_target_threads(suspensions: Option<SuspendedThreadSet>) -> Result<()> 
 
 pub fn list(engine: &Engine) -> Result<Vec<PatchView>> {
     let active_identity = engine.active_target()?.map(|target| target.identity());
-    let _lock = RepositoryLock::acquire()?;
-    let mut records = load_all_records()?;
-    for record in &mut records {
-        validate_record(record)?;
-        if record.state == PatchState::Prepared {
-            recover_prepared_record(record, engine)?;
-            record.updated_at_unix_ms = unix_millis();
-            update_record(record)?;
-        }
-    }
+    let mut records = load_records_read_only()?;
     records.sort_by_key(|record| std::cmp::Reverse(record.created_at_unix_ms));
     Ok(records
         .into_iter()
@@ -788,62 +800,6 @@ pub fn list(engine: &Engine) -> Result<Vec<PatchView>> {
             }
         })
         .collect())
-}
-
-fn recover_prepared_record(record: &mut PatchRecord, engine: &Engine) -> Result<()> {
-    let Some(target) = engine.active_target()? else {
-        record.state = PatchState::Unknown;
-        record.last_error = Some("Prepared journal found while no target is attached".into());
-        return Ok(());
-    };
-    if target.identity() != record.target {
-        record.state = PatchState::Unknown;
-        record.last_error = Some("Prepared journal belongs to a stale target identity".into());
-        return Ok(());
-    }
-    let address = parse_resolved_address(&record.resolved_address)?;
-    let original = parse_hex(&record.original_bytes)?;
-    let patched = parse_hex(&record.patched_bytes)?;
-    let current = read_complete(&target, address as u64, original.len())?;
-    if current == original {
-        let suspensions = suspend_target_threads(&target);
-        let release = suspensions
-            .as_ref()
-            .map_err(|error| anyhow::anyhow!("{error:#}"))
-            .and_then(|suspensions| ensure_allocation_is_idle(suspensions, record))
-            .and_then(|()| release_record_allocation(&target, record));
-        let resume = suspensions.and_then(resume_target_threads);
-        if let Err(error) = release {
-            record.state = PatchState::Unknown;
-            record.last_error = Some(format!(
-                "Interrupted apply left original bytes but code cave cleanup failed: {error:#}; target resume: {}",
-                result_status(&resume)
-            ));
-            return Ok(());
-        }
-        if let Err(error) = resume {
-            record.state = PatchState::Unknown;
-            record.last_error = Some(format!(
-                "Interrupted apply cleanup succeeded but target resume failed: {error:#}"
-            ));
-            return Ok(());
-        }
-        record.state = PatchState::FailedRolledBack;
-        record.last_error = Some(
-            "Interrupted apply left the original bytes unchanged; no restore is required".into(),
-        );
-    } else if current == patched {
-        record.state = PatchState::Unknown;
-        record.last_error = Some(
-            "Interrupted apply wrote the patched bytes but did not commit the applied journal"
-                .into(),
-        );
-    } else {
-        record.state = PatchState::Unknown;
-        record.last_error =
-            Some("Interrupted apply conflicts with both original and patched journal bytes".into());
-    }
-    Ok(())
 }
 
 fn release_record_allocation(target: &TargetProcess, record: &PatchRecord) -> Result<()> {

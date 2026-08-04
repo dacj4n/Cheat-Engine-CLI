@@ -379,23 +379,8 @@ pub fn disable(engine: &Engine, id: &str) -> Result<ScriptInstance> {
     Ok(instance)
 }
 
-pub fn list_instances(engine: &Engine) -> Result<Vec<ScriptInstance>> {
-    let root = instance_root();
-    if !root.exists() {
-        return Ok(Vec::new());
-    }
-    let mut instances = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let path = entry?.path();
-        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
-            continue;
-        }
-        let mut instance: ScriptInstance = serde_json::from_reader(File::open(&path)?)
-            .with_context(|| format!("Invalid script instance journal {path:?}"))?;
-        validate_instance(&instance)?;
-        recover_prepared_instance(engine, &mut instance)?;
-        instances.push(instance);
-    }
+pub fn list_instances(_engine: &Engine) -> Result<Vec<ScriptInstance>> {
+    let mut instances = load_instances_read_only()?;
     instances.sort_by_key(|instance| std::cmp::Reverse(instance.created_at_unix_ms));
     Ok(instances)
 }
@@ -1157,16 +1142,46 @@ fn create_instance(instance: &ScriptInstance) -> Result<()> {
     result
 }
 
-fn recover_prepared_instance(engine: &Engine, instance: &mut ScriptInstance) -> Result<()> {
-    if instance.state != ScriptInstanceState::Prepared {
-        return Ok(());
+pub(crate) fn recover_instance(
+    engine: &Engine,
+    id: &str,
+    recovery_patch_id: Option<&str>,
+) -> Result<ScriptInstance> {
+    let mut instance = load_instance(id)?;
+    validate_instance(&instance)?;
+    if !matches!(
+        instance.state,
+        ScriptInstanceState::Prepared | ScriptInstanceState::Unknown
+    ) {
+        bail!(
+            "Script {id} is {} and is not an interrupted recovery candidate",
+            instance.state.as_str()
+        );
     }
-    let Some(target) = engine.active_target()? else {
-        return Ok(());
-    };
+    let target = engine
+        .active_target()?
+        .context("No process attached. Use --process TARGET or attach in the REPL")?;
     if target.identity() != instance.target {
-        return Ok(());
+        bail!("Script {id} belongs to a different target identity and is stale");
     }
+
+    let patch_id = instance
+        .patch_id
+        .clone()
+        .or_else(|| recovery_patch_id.map(str::to_owned));
+    if let Some(patch_id) = patch_id {
+        crate::engine::patch::restore(engine, &patch_id, false)
+            .with_context(|| format!("Script {id} recovery could not restore patch {patch_id}"))?;
+        instance.patch_id = Some(patch_id.clone());
+        instance.state = ScriptInstanceState::FailedRolledBack;
+        instance.updated_at_unix_ms = unix_millis();
+        instance.last_error = Some(format!(
+            "Explicit recovery restored interrupted patch {patch_id}"
+        ));
+        update_instance(&instance)?;
+        return Ok(instance);
+    }
+
     let address = usize::from_str_radix(instance.resolved_address.trim_start_matches("0x"), 16)
         .context("Invalid script instance resolved address")?;
     let current = crate::engine::memory::read_raw(engine, address, instance.expected_bytes.len())?;
@@ -1174,29 +1189,21 @@ fn recover_prepared_instance(engine: &Engine, instance: &mut ScriptInstance) -> 
     if current == instance.expected_bytes {
         instance.state = ScriptInstanceState::FailedRolledBack;
         instance.last_error = Some(
-            "Interrupted enable left the asserted original bytes; no disable is required".into(),
+            "Explicit recovery confirmed that the interrupted enable left original bytes".into(),
         );
-    } else if instance.kind == ScriptInstanceKind::SingleWrite
-        && current == instance.replacement_bytes
-    {
-        instance.state = ScriptInstanceState::Unknown;
-        instance.last_error = Some(
-            "Interrupted enable left replacement bytes; inspect the patch journal before recovery"
-                .into(),
-        );
+        update_instance(&instance)?;
+        Ok(instance)
     } else {
         instance.state = ScriptInstanceState::Unknown;
-        instance.last_error = Some(match instance.kind {
-            ScriptInstanceKind::SingleWrite => {
-                "Interrupted enable conflicts with both asserted and replacement bytes".into()
-            }
-            ScriptInstanceKind::CodeCave => {
-                "Interrupted code-cave enable changed the entry bytes; inspect the patch journal before recovery"
-                    .into()
-            }
-        });
+        instance.last_error = Some(
+            "Explicit recovery found changed entry bytes without a unique patch owner; manual review is required"
+                .into(),
+        );
+        update_instance(&instance)?;
+        bail!(
+            "Script {id} entry bytes changed without a unique patch owner; journal remains unknown"
+        )
     }
-    update_instance(instance)
 }
 
 fn update_instance(instance: &ScriptInstance) -> Result<()> {

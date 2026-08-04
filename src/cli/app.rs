@@ -95,6 +95,10 @@ pub enum Cmd {
     #[command(subcommand)]
     State(StateCmd),
 
+    /// Inspect and explicitly apply interrupted-operation recovery plans
+    #[command(subcommand)]
+    Recover(RecoverCmd),
+
     /// Print repeated typed snapshots for one or more addresses
     Watch {
         #[arg(required = true)]
@@ -294,6 +298,30 @@ pub enum ScriptCmd {
 pub enum StateCmd {
     /// List validated patch and script journals without recovery or cleanup
     List,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RecoverCmd {
+    /// List interrupted patch and script operations without modifying them
+    List,
+    /// Show one recovery plan without modifying it
+    Show {
+        #[arg(value_enum)]
+        domain: RecoverDomain,
+        id: String,
+    },
+    /// Apply one non-forcing recovery plan to the exact attached target
+    Apply {
+        #[arg(value_enum)]
+        domain: RecoverDomain,
+        id: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum RecoverDomain {
+    Patch,
+    Script,
 }
 
 #[derive(Subcommand, Debug)]

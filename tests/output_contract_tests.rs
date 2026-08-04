@@ -464,7 +464,7 @@ fn auto_assembler_enable_disable_is_asserted_recoverable_and_idempotent() {
     interrupted["state"] = serde_json::json!("prepared");
     interrupted["patch_id"] = serde_json::Value::Null;
     std::fs::write(&journal, serde_json::to_vec_pretty(&interrupted).unwrap()).unwrap();
-    let recovered = Command::new(env!("CARGO_BIN_EXE_ce"))
+    let listed_prepared = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([
             "--process",
             &pid.to_string(),
@@ -475,15 +475,123 @@ fn auto_assembler_enable_disable_is_asserted_recoverable_and_idempotent() {
         ])
         .output()
         .unwrap();
-    assert!(recovered.status.success());
-    let recovered: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
-    assert!(recovered["data"]
+    assert!(listed_prepared.status.success());
+    let listed_prepared: serde_json::Value =
+        serde_json::from_slice(&listed_prepared.stdout).unwrap();
+    assert!(listed_prepared["data"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|instance| {
-            instance["id"] == instance_id && instance["state"] == "failed_rolled_back"
-        }));
+        .any(|instance| instance["id"] == instance_id && instance["state"] == "prepared"));
+
+    let plan = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "recover",
+            "show",
+            "script",
+            instance_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(plan.status.success());
+    let plan: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(plan["command"], "recover.show");
+    assert_eq!(plan["data"]["action"], "inspect_original_bytes");
+    assert_eq!(plan["data"]["applicable"], true);
+
+    let recovered = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "recover",
+            "apply",
+            "script",
+            instance_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        recovered.status.success(),
+        "explicit recovery failed: {}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    let recovered: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert_eq!(recovered["command"], "recover.apply");
+    assert_eq!(recovered["data"]["state"], "failed_rolled_back");
+
+    let interrupted_enable = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "enable",
+        ])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(interrupted_enable.status.success());
+    let interrupted_enable: serde_json::Value =
+        serde_json::from_slice(&interrupted_enable.stdout).unwrap();
+    let orphan_instance_id = interrupted_enable["data"][0]["id"].as_str().unwrap();
+    let orphan_patch_id = interrupted_enable["data"][0]["patch_id"].as_str().unwrap();
+    assert_eq!(read_target_i32(&engine, address_value), 777);
+    let orphan_journal = ce::state::root()
+        .join("scripts")
+        .join(format!("{orphan_instance_id}.json"));
+    let mut orphan: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&orphan_journal).unwrap()).unwrap();
+    orphan["state"] = serde_json::json!("prepared");
+    orphan["patch_id"] = serde_json::Value::Null;
+    std::fs::write(&orphan_journal, serde_json::to_vec_pretty(&orphan).unwrap()).unwrap();
+
+    let inferred = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "recover",
+            "show",
+            "script",
+            orphan_instance_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(inferred.status.success());
+    let inferred: serde_json::Value = serde_json::from_slice(&inferred.stdout).unwrap();
+    assert_eq!(inferred["data"]["action"], "restore_inferred_patch");
+    assert_eq!(inferred["data"]["patch_id"], orphan_patch_id);
+
+    let recovered_orphan = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "recover",
+            "apply",
+            "script",
+            orphan_instance_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        recovered_orphan.status.success(),
+        "orphan recovery failed: {}",
+        String::from_utf8_lossy(&recovered_orphan.stderr)
+    );
+    assert_eq!(
+        ce::engine::memory::read_raw(&engine, address_value as usize, 4).unwrap(),
+        original
+    );
 
     ce::engine::memory::write_memory(
         &engine,
@@ -2225,6 +2333,31 @@ fn state_list_is_targetless_read_only_and_has_stable_formats() {
     assert_eq!(json["data"]["entries"][0]["ownership"], "uncertain");
     assert_eq!(json["data"]["entries"][1]["domain"], "script");
     assert_eq!(json["data"]["entries"][1]["ownership"], "active");
+
+    let recovery = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["recover", "list"])
+        .output()
+        .unwrap();
+    assert!(recovery.status.success());
+    let recovery: serde_json::Value = serde_json::from_slice(&recovery.stdout).unwrap();
+    assert_eq!(recovery["command"], "recover.list");
+    assert_eq!(recovery["data"].as_array().unwrap().len(), 1);
+    assert_eq!(recovery["data"][0]["action"], "restore_patch");
+    assert_eq!(recovery["data"][0]["target_status"], "detached");
+    assert_eq!(recovery["data"][0]["applicable"], false);
+
+    let shown = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(&state_root)
+        .args(["recover", "show", "patch", "patch-fixture"])
+        .output()
+        .unwrap();
+    assert!(shown.status.success());
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(shown["command"], "recover.show");
+    assert_eq!(shown["data"]["id"], "patch-fixture");
     assert_eq!(std::fs::read(&patch_path).unwrap(), patch_before);
     assert_eq!(std::fs::read(&script_path).unwrap(), script_before);
     assert_eq!(

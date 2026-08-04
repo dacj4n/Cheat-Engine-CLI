@@ -449,11 +449,16 @@ JSON 成功 envelope：
 
 状态目录保存 scan generation、active pointer、checksum、patch journal 和 REPL history。自动化和隔离测试应使用专用 `--state-dir`。不要手工编辑 manifest 或 journal。
 
-`ce state list` 无需目标进程即可校验并汇总 patch 与 script journal。它以保守规则报告 `active`、`released` 或 `uncertain` 所有权；只有存在完全匹配的 active target identity 时才标记 `current`，存在不匹配目标时标记 `stale`，否则标记 `detached`。查看过程不会恢复 prepared 记录、删除临时文件、创建状态根目录或重写 journal；任何损坏 journal 都会使 inventory 明确失败，而不是被静默跳过。prune 与显式 recover 仍属于后续 v0.3 工作。
+`ce state list` 无需目标进程即可校验并汇总 patch 与 script journal。它以保守规则报告 `active`、`released` 或 `uncertain` 所有权；只有存在完全匹配的 active target identity 时才标记 `current`，存在不匹配目标时标记 `stale`，否则标记 `detached`。查看过程不会恢复 prepared 记录、删除临时文件、创建状态根目录或重写 journal；任何损坏 journal 都会使 inventory 明确失败，而不是被静默跳过。
+
+`recover list` 与 `recover show DOMAIN ID` 同样只读。`recover apply DOMAIN ID` 要求完全匹配的在线 target identity，并且绝不会强制覆盖冲突字节。中断的 patch 通过事务 journal 恢复；中断的 script 会恢复已关联 patch、保守推断 script 提交窗口中唯一且无人引用的 patch，或确认原始字节仍存在。所有权不唯一时计划标记为 `manual_review` 并拒绝自动执行。`patch list` 与 `script list` 不再隐式恢复。安全 prune 仍属于后续 v0.3 工作。
 
 ```powershell
 ce --state-dir .\state state list
 ce --output json --state-dir .\state state list
+ce --state-dir .\state recover list
+ce --state-dir .\state recover show patch PATCH_ID
+ce --process 1234 --state-dir .\state recover apply patch PATCH_ID
 ```
 
 ## 命令速查
@@ -477,6 +482,7 @@ ce --output json --state-dir .\state state list
 | `patch list`、`patch restore` | 查看和恢复 patch journal |
 | `script check`、`script enable`、`script disable`、`script list` | 校验并执行受支持的安全 Auto Assembler 子集 |
 | `state list` | 只读汇总已校验的 patch 与 script journal |
+| `recover list`、`recover show`、`recover apply` | 查看或显式执行不强制覆盖的中断操作恢复 |
 | `table` | 管理内部地址表和安全 CT 导入导出 |
 | `completion` | 生成 PowerShell 补全 |
 | `repl` | 启动交互会话 |

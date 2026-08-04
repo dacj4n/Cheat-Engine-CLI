@@ -9,14 +9,16 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 ### Added
 
 - Read-only `state list` inventory schema for validated patch and Auto Assembler journals, including conservative ownership, exact target-identity status, recovery availability, stable ordering, and table/JSON/raw output.
+- Explicit `recover list/show/apply` plans for interrupted patch and script operations, with exact target-identity gates, non-forcing patch restoration, original-byte confirmation, and conservative orphan-patch inference for the script commit gap.
 
 ### Changed
 
 - Package version advanced to `0.3.0` for development of the user-mode investigation workflow; the released `v0.2` tag remains unchanged.
+- `patch list` and `script list` are now strictly read-only. Prepared journal inspection no longer changes state or target memory; recovery requires an explicit `recover apply` command.
 
 ### Validation
 
-- 217 Rust tests pass with 0 failed and 0 ignored, including targetless empty-state output, mixed journal aggregation, corrupt-journal failure, and no-mutation sentinels.
+- 217 Rust tests pass with 0 failed and 0 ignored, including targetless empty-state output, mixed journal aggregation, corrupt-journal failure, list/show no-mutation sentinels, exact-identity apply rejection, prepared patch restoration, unchanged-script finalization, and orphan-patch script recovery.
 
 ## [0.2.0] - 2026-08-04
 

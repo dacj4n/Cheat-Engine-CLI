@@ -449,11 +449,16 @@ State root precedence:
 
 The state root contains scan generations, active pointers, checksums, patch journals, and REPL history. Use a dedicated `--state-dir` for automation and isolated tests. Do not edit manifests or journals manually.
 
-`ce state list` validates and combines patch and script journals without requiring a target process. It reports conservative `active`, `released`, or `uncertain` ownership and marks an identity `current` or `stale` only when an exact active target identity is available; otherwise it reports `detached`. Listing never performs prepared-record recovery, removes temporary files, creates the state root, or rewrites journals. Corrupt journals fail the entire inventory instead of being silently skipped. Pruning and explicit recovery remain future v0.3 work.
+`ce state list` validates and combines patch and script journals without requiring a target process. It reports conservative `active`, `released`, or `uncertain` ownership and marks an identity `current` or `stale` only when an exact active target identity is available; otherwise it reports `detached`. Listing never performs prepared-record recovery, removes temporary files, creates the state root, or rewrites journals. Corrupt journals fail the entire inventory instead of being silently skipped.
+
+`recover list` and `recover show DOMAIN ID` are also read-only. `recover apply DOMAIN ID` requires the exact live target identity and never forces conflicting bytes. Interrupted patches restore through their transaction journal. Interrupted scripts restore a linked patch, conservatively infer one unique unclaimed patch from the script commit gap, or confirm that original bytes remain. Ambiguous ownership is reported as `manual_review` and automatic application is refused. `patch list` and `script list` no longer perform implicit recovery. Safe pruning remains future v0.3 work.
 
 ```powershell
 ce --state-dir .\state state list
 ce --output json --state-dir .\state state list
+ce --state-dir .\state recover list
+ce --state-dir .\state recover show patch PATCH_ID
+ce --process 1234 --state-dir .\state recover apply patch PATCH_ID
 ```
 
 ## Command reference
@@ -477,6 +482,7 @@ ce --output json --state-dir .\state state list
 | `patch list`, `patch restore` | Inspect and restore patch journals |
 | `script check`, `script enable`, `script disable`, `script list` | Validate and execute the supported safe Auto Assembler subset |
 | `state list` | Read-only inventory of validated patch and script journals |
+| `recover list`, `recover show`, `recover apply` | Inspect or explicitly apply non-forcing interrupted-operation recovery |
 | `table` | Manage internal address tables and safe CT import/export |
 | `completion` | Generate PowerShell completion |
 | `repl` | Start an interactive session |

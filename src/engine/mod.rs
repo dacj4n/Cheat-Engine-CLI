@@ -10,6 +10,7 @@ pub mod dump;
 pub mod memory;
 pub mod patch;
 pub mod process;
+pub mod recovery;
 pub mod scan;
 pub mod state_inventory;
 pub mod task;

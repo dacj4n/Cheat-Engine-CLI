@@ -922,7 +922,7 @@ fn patch_apply_restore_conflict_and_rollback_are_transactional() {
 }
 
 #[test]
-fn prepared_patch_recovers_as_unknown_and_stale_identity_cannot_restore() {
+fn prepared_patch_listing_is_read_only_and_explicit_recovery_checks_identity() {
     let state = tempfile::tempdir().unwrap();
     ce::state::configure(state.path());
     let first = Arc::new(FakeBackend::new(70, 3010, vec![1, 2, 3, 4]));
@@ -950,18 +950,35 @@ fn prepared_patch_recovers_as_unknown_and_stale_identity_cannot_restore() {
     let listed = ce::engine::patch::list(&engine).unwrap();
     assert_eq!(
         listed[0].record.state,
-        ce::engine::patch::PatchState::Unknown
+        ce::engine::patch::PatchState::Prepared
     );
     assert_eq!(listed[0].target_status, "current");
+    let plans = ce::engine::recovery::list(&engine).unwrap();
+    assert_eq!(plans.len(), 1);
+    assert_eq!(
+        plans[0].action,
+        ce::engine::recovery::RecoveryAction::RestorePatch
+    );
+    assert!(plans[0].applicable);
 
     process::attach_by_pid(&engine, 71).unwrap();
     let listed = ce::engine::patch::list(&engine).unwrap();
     assert_eq!(listed[0].target_status, "stale");
-    assert!(ce::engine::patch::restore(&engine, &applied.id, false).is_err());
+    assert!(ce::engine::recovery::apply(
+        &engine,
+        ce::engine::recovery::RecoveryDomain::Patch,
+        &applied.id
+    )
+    .is_err());
 
     process::attach_by_pid(&engine, 70).unwrap();
-    let restored = ce::engine::patch::restore(&engine, &applied.id, false).unwrap();
-    assert_eq!(restored.state, ce::engine::patch::PatchState::Restored);
+    let recovered = ce::engine::recovery::apply(
+        &engine,
+        ce::engine::recovery::RecoveryDomain::Patch,
+        &applied.id,
+    )
+    .unwrap();
+    assert_eq!(recovered.state, "restored");
     assert_eq!(first.bytes(), vec![1, 2, 3, 4]);
 }
 
@@ -991,10 +1008,15 @@ fn failed_patch_journal_commit_recovers_from_prepared_state() {
     assert_eq!(listed.len(), 1);
     assert_eq!(
         listed[0].record.state,
-        ce::engine::patch::PatchState::Unknown
+        ce::engine::patch::PatchState::Prepared
     );
-    let restored = ce::engine::patch::restore(&engine, &listed[0].record.id, false).unwrap();
-    assert_eq!(restored.state, ce::engine::patch::PatchState::Restored);
+    let recovered = ce::engine::recovery::apply(
+        &engine,
+        ce::engine::recovery::RecoveryDomain::Patch,
+        &listed[0].record.id,
+    )
+    .unwrap();
+    assert_eq!(recovered.state, "restored");
     assert_eq!(backend.bytes(), vec![1, 2, 3, 4]);
 }
 

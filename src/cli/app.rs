@@ -494,6 +494,29 @@ pub enum PointerCmd {
     },
     /// Fully verify and show one persisted traversal
     Status { id: String },
+    /// Validate a traversal against the attached target and publish survivors
+    Rescan {
+        id: String,
+        target_address: String,
+        /// Hard input-path budget; exceeding it publishes no generation
+        #[arg(long, default_value = "1000000", value_parser = parse_pointer_budget)]
+        max_paths: u64,
+    },
+    /// Compare verified result sets by module root and offset chain
+    Compare {
+        #[arg(required = true, num_args = 2..)]
+        ids: Vec<String>,
+        /// Minimum number of input sets containing a path; defaults to all
+        #[arg(long)]
+        minimum: Option<usize>,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "100", value_parser = parse_result_limit)]
+        limit: usize,
+        /// Hard total input/union path budget
+        #[arg(long, default_value = "1000000", value_parser = parse_pointer_budget)]
+        max_paths: u64,
+    },
 }
 
 #[derive(Subcommand, Debug)]

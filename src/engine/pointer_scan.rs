@@ -100,6 +100,8 @@ pub fn scan(
                         module_offset,
                         offsets,
                         offset_cost,
+                        survival_count: 1,
+                        validation_count: 1,
                     });
                     if paths.len() as u64 > parameters.max_results {
                         bail!(

@@ -260,7 +260,12 @@ fn pointer_scan_entry(
     StateInventoryEntry {
         domain: StateDomain::PointerScan,
         id: scan.id,
-        kind: "module_root_traversal".into(),
+        kind: if scan.rescan_generation == 0 {
+            "module_root_traversal"
+        } else {
+            "pointer_rescan"
+        }
+        .into(),
         state: "complete".into(),
         ownership: StateOwnership::Released,
         target_status: target_status(&scan.source_target, active_identity),

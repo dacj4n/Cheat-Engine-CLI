@@ -394,10 +394,10 @@ fn tutorial_unit9_pointer_map_traversal_finds_module_root_chain() {
     let scan: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
     assert!(scan["data"]["entries"].as_u64().unwrap() > 0);
     assert_eq!(scan["data"]["checksum_verified"], true);
-    let scan_id = scan["data"]["id"].as_str().unwrap();
+    let scan_id = scan["data"]["id"].as_str().unwrap().to_string();
     let results = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([
-            "--output", "json", "pointer", "results", scan_id, "--limit", "10000",
+            "--output", "json", "pointer", "results", &scan_id, "--limit", "10000",
         ])
         .output()
         .unwrap();
@@ -419,7 +419,7 @@ fn tutorial_unit9_pointer_map_traversal_finds_module_root_chain() {
         }));
     let second_page = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([
-            "--output", "json", "pointer", "results", scan_id, "--offset", "0", "--limit", "1",
+            "--output", "json", "pointer", "results", &scan_id, "--offset", "0", "--limit", "1",
         ])
         .output()
         .unwrap();
@@ -428,24 +428,154 @@ fn tutorial_unit9_pointer_map_traversal_finds_module_root_chain() {
     assert_eq!(second_page["data"]["returned"], 1);
     assert_eq!(second_page["data"]["limit"], 1);
     let status = Command::new(env!("CARGO_BIN_EXE_ce"))
-        .args(["--output", "json", "pointer", "status", scan_id])
+        .args(["--output", "json", "pointer", "status", &scan_id])
         .output()
         .unwrap();
     assert!(status.status.success());
     let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(status["data"]["checksum_verified"], true);
-    let data_path = scans_root.join(scan_id).join("results.bin");
+    let scan_count = std::fs::read_dir(&scans_root).unwrap().count();
+    let wrong_image = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &std::process::id().to_string(),
+            "--output",
+            "json",
+            "pointer",
+            "rescan",
+            &scan_id,
+            "0x1000",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(wrong_image.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&wrong_image.stderr).contains("image differs"));
+    assert_eq!(std::fs::read_dir(&scans_root).unwrap().count(), scan_count);
+    let data_path = scans_root.join(&scan_id).join("results.bin");
     let original = std::fs::read(&data_path).unwrap();
     let mut corrupt = original.clone();
     corrupt[0] ^= 0x80;
     std::fs::write(&data_path, &corrupt).unwrap();
     let corrupt_status = Command::new(env!("CARGO_BIN_EXE_ce"))
-        .args(["--output", "json", "pointer", "status", scan_id])
+        .args(["--output", "json", "pointer", "status", &scan_id])
         .output()
         .unwrap();
     assert_eq!(corrupt_status.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&corrupt_status.stderr).contains("checksum"));
     std::fs::write(&data_path, &original).unwrap();
+    send(&mut target, "q");
+    target.wait().unwrap();
+
+    let (mut target, second_pid, second_fields) = start_level(9);
+    assert_ne!(second_pid, pid);
+    let rescanned = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &second_pid.to_string(),
+            "--output",
+            "json",
+            "pointer",
+            "rescan",
+            &scan_id,
+            second_fields.get("health").unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rescanned.status.success(),
+        "cross-lifetime pointer rescan failed: {}",
+        String::from_utf8_lossy(&rescanned.stderr)
+    );
+    let rescanned: serde_json::Value = serde_json::from_slice(&rescanned.stdout).unwrap();
+    assert_eq!(rescanned["data"]["parent_scan_id"], scan_id);
+    assert_eq!(rescanned["data"]["origin_target"]["pid"], pid);
+    assert_eq!(rescanned["data"]["source_target"]["pid"], second_pid);
+    assert_eq!(rescanned["data"]["rescan_generation"], 1);
+    assert!(rescanned["data"]["entries"].as_u64().unwrap() > 0);
+    let second_scan_id = rescanned["data"]["id"].as_str().unwrap().to_string();
+    let second_results = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output",
+            "json",
+            "pointer",
+            "results",
+            &second_scan_id,
+            "--limit",
+            "10000",
+        ])
+        .output()
+        .unwrap();
+    assert!(second_results.status.success());
+    let second_results: serde_json::Value = serde_json::from_slice(&second_results.stdout).unwrap();
+    assert!(second_results["data"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|path| path["survival_count"] == 2 && path["validation_count"] == 2));
+
+    let expression = format!(
+        "[[[[{}]+{}]+{}]+{}]+{}",
+        second_fields.get("root").unwrap(),
+        second_fields.get("offset1").unwrap(),
+        second_fields.get("offset2").unwrap(),
+        second_fields.get("offset3").unwrap(),
+        second_fields.get("health_offset").unwrap()
+    );
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(second_pid).unwrap();
+    let expression: AddressExpression = expression.parse().unwrap();
+    let before_relocation = expression.resolve(&engine).unwrap();
+    send(&mut target, "r");
+    thread::sleep(Duration::from_millis(100));
+    let after_relocation = expression.resolve(&engine).unwrap();
+    assert_ne!(after_relocation, before_relocation);
+    engine.detach().unwrap();
+    let rescanned_again = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &second_pid.to_string(),
+            "--output",
+            "json",
+            "pointer",
+            "rescan",
+            &second_scan_id,
+            &format!("0x{after_relocation:X}"),
+        ])
+        .output()
+        .unwrap();
+    assert!(rescanned_again.status.success());
+    let rescanned_again: serde_json::Value =
+        serde_json::from_slice(&rescanned_again.stdout).unwrap();
+    assert_eq!(rescanned_again["data"]["rescan_generation"], 2);
+    assert_eq!(rescanned_again["data"]["source_target"]["pid"], second_pid);
+    let latest_scan_id = rescanned_again["data"]["id"].as_str().unwrap().to_string();
+    let compared = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--output",
+            "json",
+            "pointer",
+            "compare",
+            &scan_id,
+            &second_scan_id,
+            &latest_scan_id,
+            "--limit",
+            "10000",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        compared.status.success(),
+        "pointer comparison failed: {}",
+        String::from_utf8_lossy(&compared.stderr)
+    );
+    let compared: serde_json::Value = serde_json::from_slice(&compared.stdout).unwrap();
+    assert!(compared["data"]["total"].as_u64().unwrap() > 0);
+    assert_eq!(compared["data"]["minimum_presence"], 3);
+    assert!(compared["data"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|path| path["presence_count"] == 3 && path["stability_basis_points"] == 10000));
     let inventory = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args(["--output", "json", "state", "list"])
         .output()
@@ -456,7 +586,7 @@ fn tutorial_unit9_pointer_map_traversal_finds_module_root_chain() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|entry| entry["domain"] == "pointer_scan" && entry["id"] == scan_id));
+        .any(|entry| entry["domain"] == "pointer_scan" && entry["id"] == latest_scan_id));
     let pruned = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args([
             "--output",
@@ -472,7 +602,7 @@ fn tutorial_unit9_pointer_map_traversal_finds_module_root_chain() {
     assert!(pruned.status.success());
     assert!(state_root
         .join("pruned/pointer-scans")
-        .join(scan_id)
+        .join(&latest_scan_id)
         .join("manifest.json")
         .is_file());
     send(&mut target, "q");

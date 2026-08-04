@@ -52,6 +52,47 @@ fn start_wow64_target() -> (ManagedChild, u32, u64, String) {
     panic!("WOW64 target did not publish state before timeout")
 }
 
+fn start_wow64_tutorial9() -> (ManagedChild, u32, HashMap<String, String>) {
+    configure_test_state();
+    let executable = i686_test_target_exe("ce-tutorial-cli");
+    assert!(
+        executable.is_file(),
+        "i686 Tutorial target is missing at {}",
+        executable.display()
+    );
+    let info_path = unique_output_path("wow64-tutorial9", "txt");
+    let mut command = Command::new(executable);
+    command
+        .arg(&info_path)
+        .arg("9")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = ManagedChild::spawn_with_cleanup(&mut command, [info_path.clone()])
+        .expect("failed to start the WOW64 Tutorial target");
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(text) = std::fs::read_to_string(&info_path) {
+            let mut lines = text.lines();
+            if lines.next().and_then(|line| line.parse::<u32>().ok()) == Some(pid) {
+                let fields = lines
+                    .filter_map(|line| line.split_once(':'))
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect::<HashMap<_, _>>();
+                if fields.contains_key("health") && fields.contains_key("root") {
+                    return (child, pid, fields);
+                }
+            }
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("WOW64 Tutorial target exited before publishing state: {status}");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("WOW64 Tutorial target did not publish state before timeout")
+}
+
 fn send_command(target: &mut ManagedChild, command: &str) {
     let stdin = target.stdin.as_mut().expect("WOW64 target stdin is piped");
     writeln!(stdin, "{command}").unwrap();
@@ -75,6 +116,120 @@ fn wait_for_i32(engine: &ce::engine::Engine, address: u64, expected: i32) {
         "WOW64 value at 0x{address:X} did not become {expected}; current={}",
         read_i32(engine, address)
     );
+}
+
+#[test]
+fn wow64_pointer_scan_survives_restart_and_relocation() {
+    let state = tempfile::tempdir().unwrap();
+    let (mut first, first_pid, first_fields) = start_wow64_tutorial9();
+    let map = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &first_pid.to_string(),
+            "--output",
+            "json",
+            "--state-dir",
+        ])
+        .arg(state.path())
+        .args(["pointer", "map", "create"])
+        .output()
+        .unwrap();
+    assert!(map.status.success());
+    let map: serde_json::Value = serde_json::from_slice(&map.stdout).unwrap();
+    assert_eq!(map["data"]["pointer_width"], 4);
+    let map_id = map["data"]["id"].as_str().unwrap();
+    let scan = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "--state-dir"])
+        .arg(state.path())
+        .args([
+            "pointer",
+            "scan",
+            map_id,
+            first_fields.get("health").unwrap(),
+            "--depth",
+            "4",
+            "--max-offset",
+            "64",
+            "--module",
+            "ce-tutorial-cli.exe",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        scan.status.success(),
+        "WOW64 pointer traversal failed: {}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    let scan: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert!(scan["data"]["entries"].as_u64().unwrap() > 0);
+    let scan_id = scan["data"]["id"].as_str().unwrap().to_string();
+    send_command(&mut first, "q");
+    first.wait().unwrap();
+
+    let (mut second, second_pid, second_fields) = start_wow64_tutorial9();
+    assert_ne!(first_pid, second_pid);
+    let rescan = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &second_pid.to_string(),
+            "--output",
+            "json",
+            "--state-dir",
+        ])
+        .arg(state.path())
+        .args([
+            "pointer",
+            "rescan",
+            &scan_id,
+            second_fields.get("health").unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rescan.status.success(),
+        "WOW64 pointer rescan failed: {}",
+        String::from_utf8_lossy(&rescan.stderr)
+    );
+    let rescan: serde_json::Value = serde_json::from_slice(&rescan.stdout).unwrap();
+    assert_eq!(rescan["data"]["rescan_generation"], 1);
+    assert!(rescan["data"]["entries"].as_u64().unwrap() > 0);
+    let rescan_id = rescan["data"]["id"].as_str().unwrap().to_string();
+
+    let expression = format!(
+        "[[[[{}]+{}]+{}]+{}]+{}",
+        second_fields.get("root").unwrap(),
+        second_fields.get("offset1").unwrap(),
+        second_fields.get("offset2").unwrap(),
+        second_fields.get("offset3").unwrap(),
+        second_fields.get("health_offset").unwrap()
+    );
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(second_pid).unwrap();
+    let expression: ce::engine::address::AddressExpression = expression.parse().unwrap();
+    let before = expression.resolve(&engine).unwrap();
+    send_command(&mut second, "r");
+    thread::sleep(Duration::from_millis(100));
+    let after = expression.resolve(&engine).unwrap();
+    assert_ne!(before, after);
+    assert!(after <= u64::from(u32::MAX));
+    engine.detach().unwrap();
+    let rescan_again = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &second_pid.to_string(),
+            "--output",
+            "json",
+            "--state-dir",
+        ])
+        .arg(state.path())
+        .args(["pointer", "rescan", &rescan_id, &format!("0x{after:X}")])
+        .output()
+        .unwrap();
+    assert!(rescan_again.status.success());
+    let rescan_again: serde_json::Value = serde_json::from_slice(&rescan_again.stdout).unwrap();
+    assert_eq!(rescan_again["data"]["rescan_generation"], 2);
+    assert!(rescan_again["data"]["entries"].as_u64().unwrap() > 0);
+    send_command(&mut second, "q");
 }
 
 #[test]

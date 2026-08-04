@@ -233,6 +233,8 @@ ce pointer map show PMAP_ID
 ce pointer scan PMAP_ID 0x7FF600001234 --depth 5 --max-offset 0x1000
 ce pointer results PSCAN_ID --offset 0 --limit 100
 ce pointer status PSCAN_ID
+ce --process 5678 pointer rescan PSCAN_ID 0x7FF700004321
+ce pointer compare PSCAN_ID RESCAN_ID --minimum 2 --limit 100
 ```
 
 `pointer map create` 对目标可读 region 做一次枚举；x86/WOW64 解码 4 字节 pointer，x64 解码 8 字节 pointer，并只保留指向目标可读 region 的值。候选位置默认按目标 pointer width 对齐，也可显式指定 1 到 4096 之间的二次幂 alignment。
@@ -241,7 +243,11 @@ ce pointer status PSCAN_ID
 
 `pointer scan` 从数字目标地址开始，在完整校验过的 map 上离线反向遍历。它支持 1–8 层深度、有界正 offset 或显式开启的负 offset、额外的 location alignment 过滤、大小写不敏感的精确 module allow/deny，以及明确的 node/result 预算。根必须是采集时由 module 拥有的存储位置。链按深度、offset 绝对值总成本、module、root offset 和各层 offset 稳定排序，再原子发布到 `pointer-scans`；预算超限或 Ctrl+C 都不会发布结果。
 
-`pointer results` 会先完整校验结果集，再返回有界稳定分页；`pointer status` 执行相同的完整 checksum 和排序校验，但不返回路径。结果集作为 released 项进入 `state list`，`state prune` 会把整个结果目录隔离到 `pruned/pointer-scans`。真实 x64 Tutorial Step 8 靶场已经证明能找到四层 module-root 链。跨进程生命周期 rescan、多 map 比较、稳定性评分和 WOW64 relocation 门槛仍属后续批次，因此当前尚未宣称完整关闭 Tutorial Step 8。
+`pointer results` 会先完整校验结果集，再返回有界稳定分页；`pointer status` 执行相同的完整 checksum 和排序校验，但不返回路径。`pointer rescan` 在已 attach 的新进程中重新定位每个 module root，按目标 pointer width 逐层解析，只把精确命中新目标地址的链原子发布为新 generation。新结果保留 parent ID 和 origin identity，同时记录当前 PID/creation time、淘汰数、generation 以及累计 survival/validation 次数；架构或可执行映像变化会被拒绝。
+
+`pointer compare` 会完整校验 2–64 份结果 generation，按 module identity、module offset 和各层 offset 归一化，再按出现次数、累计存活、深度和 offset 成本排序并返回有界分页。总 path 预算限制内存，`--minimum` 指定最低样本出现次数。结果 generation 作为 released 项进入 `state list`，`state prune` 会把整个目录隔离到 `pruned/pointer-scans`。
+
+真实 x64 与 i686/WOW64 自动化 Tutorial Step 8 门槛现已关闭：四层 module-root 链可跨新 PID/creation time 存活，并继续通过同一新进程中的第二次 relocation。本能力不包含分布式 pointer scanning 或 CE `.ptr`/`.scandata` 文件互操作。
 
 ## Watch 和 Freeze
 

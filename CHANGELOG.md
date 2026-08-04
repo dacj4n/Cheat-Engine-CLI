@@ -17,6 +17,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Explicit page-guard backend for write/access traces over unaligned 1-byte to 1-MiB ranges, with exact page-protection and Trap Flag restoration, best-effort peer isolation, backend-aware persistence, and x64/WOW64 completion/timeout/Ctrl+C/target-exit gates.
 - Versioned pointer-map writer with target-width decoding, readable-target filtering, bounded external run sorting and merge fan-in, checksum verification, atomic directory publication, targetless list/show, cancellation cleanup, x64/WOW64 gates, and state inventory/quarantine integration.
 - Bounded offline pointer-map traversal to module-owned roots with depth, signed-offset, alignment, module allow/deny and node/result controls; atomically persisted, checksummed and paged result sets now integrate with state inventory and quarantine.
+- Immutable pointer rescan generations validate saved module-root chains against a new target identity and address, preserve lineage, record rejected paths and cumulative survival, and reject image/architecture mismatches. Verified multi-generation comparison adds presence-based stability ranking and bounded paging.
 
 ### Changed
 
@@ -25,7 +26,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 227 Rust tests pass with 0 failed and 0 ignored, including real x64 Tutorial Step 8 four-level root discovery, traversal budget/Ctrl+C non-publication, stable result paging, same-length result corruption rejection, and whole-directory result quarantine in addition to prior pointer-map and trace gates.
+- 229 Rust tests pass with 0 failed and 0 ignored, including real x64 and i686/WOW64 Tutorial Step 8 four-level chains across process restart and repeated relocation, immutable rescan lineage, schema-v1 traversal compatibility, multi-generation stability comparison, traversal budget/Ctrl+C non-publication, corruption rejection, and result quarantine.
 
 ## [0.2.0] - 2026-08-04
 

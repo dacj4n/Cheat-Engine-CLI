@@ -1568,7 +1568,82 @@ fn handle_pointer(
             let summary = crate::storage::pointer_scan::show(&id)?;
             render_pointer_scan_summary(output, "pointer.status", &summary)
         }
+        PointerCmd::Rescan {
+            id,
+            target_address,
+            max_paths,
+        } => {
+            let session = engine
+                .active_session()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?;
+            let target_address = u64::try_from(resolve_address(engine, &target_address)?)
+                .context("Pointer rescan address exceeds the target range")?;
+            let summary =
+                crate::engine::pointer_rescan::rescan(&session, &id, target_address, max_paths)?;
+            render_pointer_scan_summary(output, "pointer.rescan", &summary)
+        }
+        PointerCmd::Compare {
+            ids,
+            minimum,
+            offset,
+            limit,
+            max_paths,
+        } => {
+            let comparison =
+                crate::engine::pointer_compare::compare(&ids, minimum, offset, limit, max_paths)?;
+            render_pointer_comparison(output, &comparison)
+        }
     }
+}
+
+fn render_pointer_comparison(
+    output: OutputFormat,
+    comparison: &crate::engine::pointer_compare::PointerComparisonPage,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("pointer.compare", comparison);
+    }
+    crate::output::print_results(
+        output,
+        &comparison.results,
+        &[
+            "Module",
+            "Root",
+            "Depth",
+            "Presence",
+            "Stability",
+            "Survival",
+            "Validation",
+            "Offsets",
+        ],
+        |path| {
+            vec![
+                path.module_path.clone(),
+                format!("0x{:X}", path.module_offset),
+                path.offsets.len().to_string(),
+                format!("{}/{}", path.presence_count, path.sample_count),
+                format!(
+                    "{}.{:02}%",
+                    path.stability_basis_points / 100,
+                    path.stability_basis_points % 100
+                ),
+                path.accumulated_survival_count.to_string(),
+                path.accumulated_validation_count.to_string(),
+                path.offsets
+                    .iter()
+                    .map(|offset| {
+                        if *offset < 0 {
+                            format!("-0x{:X}", offset.unsigned_abs())
+                        } else {
+                            format!("0x{:X}", offset.unsigned_abs())
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ]
+        },
+    );
+    Ok(())
 }
 
 fn render_pointer_scan_summary(
@@ -1583,16 +1658,29 @@ fn render_pointer_scan_summary(
         output,
         &[summary],
         &[
-            "ID", "Map", "Target", "Depth", "Offset", "Nodes", "Results", "Verified",
+            "ID",
+            "Parent",
+            "Generation",
+            "Map",
+            "Target",
+            "Depth",
+            "Offset",
+            "Input",
+            "Rejected",
+            "Results",
+            "Verified",
         ],
         |summary| {
             vec![
                 summary.id.clone(),
+                summary.parent_scan_id.clone().unwrap_or_else(|| "-".into()),
+                summary.rescan_generation.to_string(),
                 summary.map_id.clone(),
                 format!("0x{:X}", summary.target_address),
                 summary.parameters.max_depth.to_string(),
                 format!("0x{:X}", summary.parameters.max_offset),
-                summary.visited_nodes.to_string(),
+                summary.input_entries.to_string(),
+                summary.rejected_entries.to_string(),
                 summary.entries.to_string(),
                 summary.checksum_verified.to_string(),
             ]
@@ -1611,12 +1699,22 @@ fn render_pointer_results(
     crate::output::print_results(
         output,
         &page.results,
-        &["Module", "Root", "Depth", "Cost", "Offsets"],
+        &[
+            "Module",
+            "Root",
+            "Depth",
+            "Survived",
+            "Validated",
+            "Cost",
+            "Offsets",
+        ],
         |path| {
             vec![
                 path.module_path.clone(),
                 format!("0x{:X}", path.module_offset),
                 path.offsets.len().to_string(),
+                path.survival_count.to_string(),
+                path.validation_count.to_string(),
                 format!("0x{:X}", path.offset_cost),
                 path.offsets
                     .iter()

@@ -233,6 +233,8 @@ ce pointer map show PMAP_ID
 ce pointer scan PMAP_ID 0x7FF600001234 --depth 5 --max-offset 0x1000
 ce pointer results PSCAN_ID --offset 0 --limit 100
 ce pointer status PSCAN_ID
+ce --process 5678 pointer rescan PSCAN_ID 0x7FF700004321
+ce pointer compare PSCAN_ID RESCAN_ID --minimum 2 --limit 100
 ```
 
 `pointer map create` enumerates the target's readable regions once, decodes 4-byte pointers for x86/WOW64 or 8-byte pointers for x64, and retains values that point into a readable target region. Candidate locations use the target pointer width as their default alignment; an explicit power-of-two alignment from 1 through 4096 is allowed.
@@ -241,7 +243,11 @@ Records are externally sorted by `(pointer value, storage location)` in bounded 
 
 `pointer scan` traverses a fully verified map backwards from a numeric target address. It supports depths 1–8, bounded positive or opt-in negative offsets, an additional location-alignment filter, exact case-insensitive module allow/deny filters, and explicit node/result budgets. Roots must be storage locations owned by a captured module. Paths are ranked deterministically by depth, total absolute offset cost, module, root offset, and offsets, then atomically published under `pointer-scans`. Exceeding a budget or pressing Ctrl+C publishes nothing.
 
-`pointer results` verifies the complete result set before returning a bounded stable page; `pointer status` performs the same full checksum and ordering verification without returning paths. Result sets are released entries in `state list`, and `state prune` quarantines whole result directories under `pruned/pointer-scans`. The real x64 Tutorial Step 8 target now proves discovery of its four-level module-root chain. Cross-lifetime rescan, multi-map comparison, stability scoring, and the WOW64 relocation gate remain later batches, so Tutorial Step 8 is not yet closed as a whole.
+`pointer results` verifies the complete result set before returning a bounded stable page; `pointer status` performs the same full checksum and ordering verification without returning paths. `pointer rescan` resolves every saved module root against the attached process, walks the chain using the target pointer width, and atomically publishes only paths that resolve exactly to the new target address. It preserves the parent ID and origin identity while recording the current PID/creation time, rejected count, generation, and cumulative survival/validation count. Architecture or executable-image changes are rejected.
+
+`pointer compare` fully verifies 2–64 result generations, normalizes paths by module identity, module offset and offsets, and returns a bounded page ranked by presence, accumulated survival, depth and offset cost. A total path budget bounds memory; `--minimum` selects the required sample presence. Result generations are released entries in `state list`, and `state prune` quarantines whole directories under `pruned/pointer-scans`.
+
+The automated Tutorial Step 8 gate is now closed for real x64 and i686/WOW64 targets: a four-level module-root chain survives a new PID/creation time and a second in-process relocation. This does not include distributed pointer scanning or CE `.ptr`/`.scandata` interoperability.
 
 ## Watch and freeze
 

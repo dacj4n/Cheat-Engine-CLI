@@ -17,10 +17,11 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Add explicit page-guard trace backend with unaligned/large-range support, backend-aware persistence, risk warnings, x64/WOW64 TF handling, and cleanup gates
 - [x] Add a versioned, externally sorted pointer-map writer with checksum, atomic publication, cancellation cleanup, x64/WOW64 capture, inventory, and quarantine
 - [x] Add bounded pointer-map traversal to module roots with deterministic ranking, atomic result persistence, paging, verification, inventory, and quarantine
-- [ ] Add cross-lifetime pointer rescan, multi-map comparison, stability scoring, and the WOW64 relocation gate
+- [x] Add immutable cross-lifetime pointer rescan, verified multi-generation comparison, stability scoring, and x64/WOW64 repeated-relocation gates
 - [ ] Add structure definition, snapshots, and comparison
 - [ ] Add multi-instruction AA and Shared Code conditional injection
-- [ ] Close Tutorial Step 8 and Step 9 x64/WOW64 gates
+- [x] Close the automated Tutorial Step 8 x64/WOW64 pointer-scan and rescan gates
+- [ ] Close Tutorial Step 9 x64/WOW64 Shared Code gates
 
 ## v0.2 development gate
 

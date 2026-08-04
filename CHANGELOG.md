@@ -28,11 +28,12 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Optional unique `aobscanmodule` resolution for the canonical AA cave, with bounded module-only scanning, zero/multiple-match rejection before journaling, incomplete-read rejection, and an absolute patch target guarded by the suspended-target assert.
 - Cross-process patch-range ownership for active entry bytes and code-cave allocations, with overlap rejection under the repository lock and an AA preflight that avoids publishing a script instance on ordinary conflicts.
 - Persistent single-symbol `registersymbol`/`unregistersymbol` lifecycle for the unique-AOB cave: target-identity scoping, cross-process script ownership, enabled-only case-insensitive resolution, namespace conflict checks, and backward-compatible instance journals.
+- One pre-encoded, position-independent `add dword ptr [BASE_REGISTER],IMMEDIATE` payload in a canonical AA cave, with x64/WOW64 behavior and restore gates; control flow, symbol operands, addressing expressions, and multiple instructions remain rejected.
 
 ### Changed
 
 - Package version advanced to `0.2.0` for the first increment of the complete Cheat Engine CLI roadmap.
-- Auto Assembler, pointer scanning, and related capabilities are planned product work rather than permanent exclusions. Auto Assembler execution is currently limited to the gated single-write and canonical raw-byte code-cave transactions, optionally located and registered by one unique module AOB; general allocation, multi-symbol, process-wide AOB, instruction-payload, and multi-write plans remain check-only.
+- Auto Assembler, pointer scanning, and related capabilities are planned product work rather than permanent exclusions. Auto Assembler execution is currently limited to the gated single-write and canonical raw-byte or single restricted-instruction code-cave transactions, optionally located and registered by one unique module AOB; general allocation, multi-symbol, process-wide AOB, general instruction blocks, and multi-write plans remain check-only.
 
 ### Validation
 

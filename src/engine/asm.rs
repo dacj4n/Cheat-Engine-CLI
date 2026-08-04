@@ -168,7 +168,22 @@ fn encode_arithmetic(
     operation: Arithmetic,
 ) -> Result<()> {
     let (destination, source) = two_operands(operands)?;
-    let destination = parse_register(destination)?;
+    let destination = match parse_register(destination) {
+        Ok(destination) => destination,
+        Err(register_error) => {
+            let base = parse_dword_memory_base(destination).map_err(|_| register_error)?;
+            if !matches!(operation, Arithmetic::Add) {
+                bail!("Only add supports a dword ptr memory destination");
+            }
+            let immediate = i32::try_from(parse_integer(source)?)
+                .context("Arithmetic immediate must fit in a signed 32-bit value")?;
+            match base {
+                GeneralRegister::R32(register) => assembler.add(dword_ptr(register), immediate)?,
+                GeneralRegister::R64(register) => assembler.add(dword_ptr(register), immediate)?,
+            }
+            return Ok(());
+        }
+    };
     if let Ok(source_register) = parse_register(source) {
         return match (destination, source_register) {
             (GeneralRegister::R32(dst), GeneralRegister::R32(src)) => match operation {
@@ -200,6 +215,41 @@ fn encode_arithmetic(
         },
     }
     Ok(())
+}
+
+/// Validate the deliberately narrow instruction payload accepted by executable
+/// canonical code-cave scripts. General Auto Assembler instruction blocks remain
+/// check-only.
+pub fn validate_code_cave_payload(source: &str) -> Result<()> {
+    let source = source.trim();
+    let (mnemonic, operands) = source
+        .split_once(char::is_whitespace)
+        .map_or((source, ""), |(mnemonic, operands)| {
+            (mnemonic, operands.trim())
+        });
+    if !mnemonic.eq_ignore_ascii_case("add") {
+        bail!("Executable code-cave instruction payload must use add");
+    }
+    let (destination, source) = two_operands(operands)?;
+    parse_dword_memory_base(destination)
+        .context("Executable code-cave add destination must be dword ptr [BASE_REGISTER]")?;
+    i32::try_from(parse_integer(source)?)
+        .context("Executable code-cave add immediate must fit in a signed 32-bit value")?;
+    Ok(())
+}
+
+fn parse_dword_memory_base(value: &str) -> Result<GeneralRegister> {
+    let compact = value
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let register = compact
+        .strip_prefix("dwordptr[")
+        .and_then(|value| value.strip_suffix(']'))
+        .filter(|value| !value.is_empty())
+        .context("Expected dword ptr [BASE_REGISTER]")?;
+    parse_register(register)
 }
 
 fn single_operand(operands: &str) -> Result<&str> {
@@ -308,6 +358,15 @@ mod tests {
         assert_eq!(assemble("nop", 64, 0), vec![0x90]);
         assert_eq!(assemble("ret", 64, 0), vec![0xC3]);
         assert_eq!(assemble("int3", 64, 0), vec![0xCC]);
+        assert_eq!(
+            assemble("add dword ptr [rcx],2", 64, 0),
+            vec![0x83, 0x01, 0x02]
+        );
+        assert_eq!(
+            assemble("add dword ptr [ecx],2", 32, 0),
+            vec![0x83, 0x01, 0x02]
+        );
+        assert!(assemble_instructions(&["sub dword ptr [rcx],2".into()], 64, 0).is_err());
     }
 
     #[test]

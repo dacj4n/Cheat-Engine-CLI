@@ -11,12 +11,14 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, HANDLE,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE, OPEN_ALWAYS,
 };
@@ -736,8 +738,15 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
     if payload_label != name {
         bail!("Code-cave payload label must match the allocation name");
     }
-    let PlannedOperation::Data { bytes: payload, .. } = &enable[3].operation else {
-        bail!("Code-cave allocation label must contain one raw data payload");
+    let payload = match &enable[3].operation {
+        PlannedOperation::Data { bytes, .. } => bytes,
+        PlannedOperation::Instruction { source, bytes } => {
+            super::asm::validate_code_cave_payload(source)?;
+            bytes
+        }
+        _ => bail!(
+            "Code-cave allocation label must contain one data or restricted instruction payload"
+        ),
     };
     let Some(expression) = position_expression(&enable[4].operation) else {
         bail!("Code-cave payload must be followed by the asserted entry ADDRESS:");
@@ -1361,20 +1370,35 @@ impl ScriptRepositoryLock {
             .encode_wide()
             .chain(Some(0))
             .collect::<Vec<_>>();
-        let handle = unsafe {
-            // SAFETY: path is NUL-terminated; share mode zero provides the
-            // cross-process exclusive lock owned by the returned guard.
-            CreateFileW(
-                PCWSTR(wide.as_ptr()),
-                GENERIC_READ.0 | GENERIC_WRITE.0,
-                FILE_SHARE_MODE(0),
-                None,
-                OPEN_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
-                None,
-            )
-        }
-        .context("Another script repository operation is already running")?;
+        let mut attempts = 0;
+        let handle = loop {
+            let result = unsafe {
+                // SAFETY: path is NUL-terminated; share mode zero provides the
+                // cross-process exclusive lock owned by the returned guard.
+                CreateFileW(
+                    PCWSTR(wide.as_ptr()),
+                    GENERIC_READ.0 | GENERIC_WRITE.0,
+                    FILE_SHARE_MODE(0),
+                    None,
+                    OPEN_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL,
+                    None,
+                )
+            };
+            match result {
+                Ok(handle) => break handle,
+                Err(error)
+                    if error.code() == ERROR_SHARING_VIOLATION.to_hresult() && attempts < 200 =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => {
+                    return Err(error)
+                        .context("Another script repository operation is already running")
+                }
+            }
+        };
         let guard = Self(handle);
         for entry in fs::read_dir(&root)? {
             let path = entry?.path();
@@ -1429,7 +1453,7 @@ mod tests {
         assert_eq!(write.replacement_bytes, [9, 0, 0, 0]);
 
         let code_cave = check_source(
-            "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
+            "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\nadd dword ptr [rcx],2\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
             "memory".into(),
             64,
         )
@@ -1467,6 +1491,7 @@ mod tests {
             "[ENABLE]\nalloc(newmem,256,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
             "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\n0x2000:\njmp other\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
             "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x90,0x90,0x90,0x90,0x90\ndealloc(newmem)",
+            "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\nret\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
         ] {
             if let Ok(plan) = check_source(invalid, "memory".into(), 64) {
                 assert!(executable_plan(&plan).is_err());

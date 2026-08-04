@@ -324,14 +324,14 @@ The automated Step 7 gate runs this transaction against both x64 and real i686 t
 
 `script check FILE --bitness 32|64` reads at most 1 MiB of UTF-8, requires exactly one ordered `[ENABLE]`/`[DISABLE]` pair, builds a complete JSON-capable AST plan, checks allocation and registered-symbol cleanup ownership, and assembles every accepted instruction. The parser recognizes `alloc`/`globalalloc`/`dealloc`, label/define, assert, AOB scan declarations, register/unregister symbol, `db`/`dw`/`dd`/`dq`, and the documented `asm` instruction subset. Unknown syntax, Lua/preprocessor directives, malformed comments, partial plans, and unbalanced ownership reject the entire file.
 
-`script enable FILE` executes two deliberately narrow transactions. The first is one asserted, equal-width data replacement. The second is this exact raw-byte code-cave shape (names and addresses may vary):
+`script enable FILE` executes two deliberately narrow transactions. The first is one asserted, equal-width data replacement. The second is this canonical code-cave shape (names and addresses may vary):
 
 ```text
 [ENABLE]
 alloc(newmem,4096,0x140001000)
 assert(0x140001000,83 29 01 90 90)
 newmem:
-db 0x83,0x01,0x02
+add dword ptr [rcx],2
 0x140001000:
 jmp newmem
 [DISABLE]
@@ -340,7 +340,7 @@ db 0x83,0x29,0x01,0x90,0x90
 dealloc(newmem)
 ```
 
-The code-cave form requires one 4096-byte near allocation, one payload, one entry, matching restore bytes, and an assert covering at least five complete instruction bytes. The shared injection engine appends the return jump automatically. Both forms recheck the assert while the target is stopped, persist a typed script instance linked to the patch journal, and make `script disable ID` recoverable and idempotent. General allocations, symbols, assembled instruction payloads, multiple entries, and multi-address scripts remain check-only and are rejected before any target mutation.
+The code-cave form requires one 4096-byte near allocation, one payload, one entry, matching restore bytes, and an assert covering at least five complete instruction bytes. Its payload may be raw `db`/`dw`/`dd`/`dq` data or exactly one pre-encoded, position-independent `add dword ptr [BASE_REGISTER],IMMEDIATE` instruction (`ecx` for the equivalent x86 example). The shared injection engine appends the return jump automatically. Labels or symbols inside the operand, branches, returns, displacements/indexes, and multi-instruction payloads remain rejected. Both forms recheck the assert while the target is stopped, persist a typed script instance linked to the patch journal, and make `script disable ID` recoverable and idempotent. General allocations, multiple entries, and multi-address scripts remain check-only and are rejected before any target mutation.
 
 The same canonical cave may use one leading `aobscanmodule(INJECT,MODULE,PATTERN)` and replace its entry address with `INJECT`. Execution accepts this only when the named loaded module is unambiguous, every readable scan range completes, and the pattern has exactly one match. Zero or multiple matches fail before a script journal, allocation, or write exists; the suspended-target assert still verifies the resolved bytes immediately before allocation. Process-wide `aobscan`, AOB arithmetic, and AOB-driven multi-write plans remain check-only.
 
@@ -525,7 +525,7 @@ These are no longer permanent product exclusions. v0.2 now has the debugger life
 
 1. Run the packaged official Cheat Engine Tutorial Steps 5-7 manually; equivalent optimized automated trace/NOP, pointer-relocation, and code-injection gates now pass.
 2. Completed: add the real i686/WOW64 context, trace, injection, and recovery gate.
-3. Completed foundation: transactional single-write and canonical raw-byte code-cave Auto Assembler enable/disable pass real x64 and WOW64 gates.
+3. Completed foundation: transactional single-write and canonical raw-byte or single restricted-instruction code-cave Auto Assembler enable/disable pass real x64 and WOW64 gates.
 4. Add automatic pointer scanning and pointer-map persistence before structure/runtime integrations.
 
 ## Documentation

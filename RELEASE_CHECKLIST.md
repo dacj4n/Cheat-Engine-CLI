@@ -14,7 +14,8 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Software breakpoint and single-step reinsertion leave no INT3 or suspended thread behind
 - [x] Public `trace execute` has bounded capture, timeout, JSON, Ctrl+C, and debugger cleanup contracts
 - [x] Hardware watchpoints support stable finite `trace writes/accesses`, decoded instruction attribution, new-thread synchronization, and DR cleanup on completion, timeout, and Ctrl+C
-- [ ] Instruction-aware NOP/restore passes the official Tutorial Step 5 gate
+- [x] Instruction-aware NOP/restore passes an automated optimized real-process equivalent of Tutorial Step 5
+- [ ] Packaged official Cheat Engine Tutorial Step 5 is completed manually with the public CLI
 
 ## v0.1 milestone closeout
 
@@ -32,7 +33,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
-- [x] 196 Rust tests pass with 0 failed and 0 ignored
+- [x] 199 Rust tests pass with 0 failed and 0 ignored
 - [x] Independent Windows x64 target E2E passes 22/22 scenarios
 - [x] Clean target-directory release reproduction
 - [x] No public command uses `todo!()`, `unimplemented!()`, or an experimental placeholder
@@ -55,7 +56,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [ ] Run the current CI workflow successfully from a clean Windows GitHub runner
 - [ ] Run the current tag release workflow successfully without publishing a production tag
 - [ ] Add and pass a real i686/WOW64 target E2E matrix
-- [ ] Define and implement a safe target-thread policy for executable-page patching
+- [x] Define and implement a stable-snapshot stop-the-world target-thread policy for executable-page patching
 - [ ] Add consistent region/module and memory-property filters to Unknown and String first scans
 - [ ] Add compact TTY-only progress for long scans without contaminating JSON/raw stdout
 - [ ] Add user-facing state inventory and pruning for old target identities

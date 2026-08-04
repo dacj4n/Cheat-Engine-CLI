@@ -88,6 +88,24 @@ fn send_trace_command(target: &mut ManagedChild, command: &str) {
     stdin.flush().unwrap();
 }
 
+fn read_target_i32(engine: &ce::engine::Engine, address: u64) -> i32 {
+    let bytes = ce::engine::memory::read_raw(engine, address as usize, 4).unwrap();
+    i32::from_le_bytes(bytes.try_into().unwrap())
+}
+
+fn wait_for_target_i32(engine: &ce::engine::Engine, address: u64, expected: i32) {
+    for _ in 0..50 {
+        if read_target_i32(engine, address) == expected {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!(
+        "target value at 0x{address:X} did not become {expected}; current={}",
+        read_target_i32(engine, address)
+    );
+}
+
 fn start_cancellable_ce(arguments: &str) -> PROCESS_INFORMATION {
     let executable = std::path::PathBuf::from(env!("CARGO_BIN_EXE_ce"));
     let application = executable
@@ -377,6 +395,123 @@ fn data_trace_writes_and_accesses_resolve_real_instructions() {
     let stdin = target.stdin.as_mut().expect("trace target stdin is piped");
     writeln!(stdin, "q").unwrap();
     stdin.flush().unwrap();
+}
+
+#[test]
+fn tutorial_step5_trace_nop_and_restore_workflow() {
+    let (mut target, pid, _, health) = start_trace_target();
+    let health_address = u64::from_str_radix(health.trim_start_matches("0x"), 16).unwrap();
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(pid).unwrap();
+
+    let trace = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "trace",
+            "writes",
+            &health,
+            "--size",
+            "4",
+            "--count",
+            "1",
+            "--timeout",
+            "10000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(300));
+    send_trace_command(&mut target, "a");
+    let output = trace.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "write trace failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let trace: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let instruction = trace["data"]["hits"][0]["instruction_address"]
+        .as_str()
+        .expect("write hit must resolve an instruction")
+        .to_string();
+    wait_for_target_i32(&engine, health_address, 95);
+
+    let split = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "patch",
+            "nop",
+            &instruction,
+            "--count",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!split.status.success());
+    assert!(String::from_utf8_lossy(&split.stderr).contains("instruction"));
+
+    let applied = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "patch",
+            "nop",
+            &instruction,
+            "--instructions",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        applied.status.success(),
+        "instruction NOP failed: {}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let applied: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(applied["command"], "patch.nop");
+    assert_eq!(applied["data"][0]["state"], "applied");
+    let patch_id = applied["data"][0]["id"].as_str().unwrap();
+    let original = applied["data"][0]["original_bytes"].as_str().unwrap();
+    let patched = applied["data"][0]["patched_bytes"].as_str().unwrap();
+    assert_eq!(
+        original.split_whitespace().count(),
+        patched.split_whitespace().count()
+    );
+    assert!(patched.split_whitespace().all(|byte| byte == "90"));
+
+    send_trace_command(&mut target, "a");
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(read_target_i32(&engine, health_address), 95);
+    assert!(target.try_wait().unwrap().is_none());
+
+    let restored = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "patch",
+            "restore",
+            patch_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "instruction restore failed: {}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    send_trace_command(&mut target, "a");
+    wait_for_target_i32(&engine, health_address, 90);
+    assert!(target.try_wait().unwrap().is_none());
+    engine.detach().unwrap();
+    send_trace_command(&mut target, "q");
 }
 
 #[test]

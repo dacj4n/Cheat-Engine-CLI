@@ -225,11 +225,15 @@ pub enum PatchCmd {
         #[arg(required = true)]
         bytes: Vec<String>,
     },
-    /// Replace a range with NOP instructions
+    /// Replace complete instructions with NOPs (defaults to one instruction)
     Nop {
         address: String,
+        /// Exact byte length; must end on an instruction boundary
         #[arg(short = 'n', long = "count", value_parser = parse_patch_size)]
-        count: usize,
+        count: Option<usize>,
+        /// Number of complete instructions to replace
+        #[arg(long, conflicts_with = "count", value_parser = parse_patch_instruction_count)]
+        instructions: Option<usize>,
     },
     /// Encode a relative jump and fill unused overwrite bytes with NOPs
     Jump {
@@ -397,6 +401,15 @@ fn parse_patch_size(value: &str) -> Result<usize, String> {
         Ok(value)
     } else {
         Err("patch size must not exceed 1048576 bytes".to_string())
+    }
+}
+
+fn parse_patch_instruction_count(value: &str) -> Result<usize, String> {
+    let value = parse_positive_usize(value)?;
+    if value <= 1_048_576 {
+        Ok(value)
+    } else {
+        Err("instruction count must not exceed 1048576".to_string())
     }
 }
 

@@ -19,6 +19,7 @@ use windows::Win32::Storage::FileSystem::{
 use crate::engine::address::AddressExpression;
 use crate::engine::backend::{MemoryProtection, ProtectionRegion, TargetIdentity};
 use crate::engine::context::Engine;
+use crate::engine::debug::SuspendedThreadSet;
 use crate::engine::process::TargetProcess;
 
 const PATCH_SCHEMA_VERSION: u32 = 1;
@@ -77,6 +78,103 @@ pub struct PatchRequest {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NopLength {
+    Bytes(usize),
+    Instructions(usize),
+}
+
+pub fn plan_nop(
+    engine: &Engine,
+    address_expression: String,
+    length: NopLength,
+) -> Result<PatchRequest> {
+    let session = engine
+        .active_session()?
+        .context("No process attached. Use --process TARGET or attach in the REPL")?;
+    let expression = AddressExpression::from_str(&address_expression)
+        .context("Invalid NOP address expression")?;
+    let address = expression.resolve_for_session(&session)?;
+    let target = session.target();
+    let requested_read = match length {
+        NopLength::Bytes(count) => count,
+        NopLength::Instructions(count) => count
+            .checked_mul(15)
+            .context("NOP instruction read size overflow")?
+            .min(MAX_PATCH_BYTES),
+    };
+    if requested_read == 0 {
+        bail!("NOP length must be greater than zero");
+    }
+    if matches!(length, NopLength::Instructions(count) if count > MAX_PATCH_BYTES)
+        || matches!(length, NopLength::Bytes(count) if count > MAX_PATCH_BYTES)
+    {
+        bail!("NOP patch exceeds the 1 MiB safety limit");
+    }
+    let address_usize = usize::try_from(address).context("NOP address exceeds host range")?;
+    let buffer =
+        crate::engine::memory::read_raw_with_target(&target, address_usize, requested_read)?;
+    let bitness = if target.info().is_64bit { 64 } else { 32 };
+    let byte_count = decode_nop_length(bitness, address, &buffer, length)?;
+    Ok(PatchRequest {
+        address_expression,
+        expected_address: Some(address),
+        bytes: vec![0x90; byte_count],
+    })
+}
+
+fn decode_nop_length(
+    bitness: u32,
+    address: u64,
+    buffer: &[u8],
+    length: NopLength,
+) -> Result<usize> {
+    let mut decoder =
+        iced_x86::Decoder::with_ip(bitness, buffer, address, iced_x86::DecoderOptions::NONE);
+    let target_instructions = match length {
+        NopLength::Instructions(count) => Some(count),
+        NopLength::Bytes(_) => None,
+    };
+    let target_bytes = match length {
+        NopLength::Bytes(count) => Some(count),
+        NopLength::Instructions(_) => None,
+    };
+    let mut instructions = 0usize;
+    let mut bytes = 0usize;
+    loop {
+        if target_instructions.is_some_and(|target| instructions == target)
+            || target_bytes.is_some_and(|target| bytes == target)
+        {
+            return Ok(bytes);
+        }
+        if !decoder.can_decode() {
+            bail!("Could not read enough complete instructions at 0x{address:X}");
+        }
+        let instruction = decoder.decode();
+        if instruction.is_invalid() {
+            bail!(
+                "Invalid or truncated instruction at 0x{:X}",
+                instruction.ip()
+            );
+        }
+        instructions += 1;
+        bytes = bytes
+            .checked_add(instruction.len())
+            .context("NOP instruction range overflow")?;
+        if bytes > MAX_PATCH_BYTES {
+            bail!("NOP patch exceeds the 1 MiB safety limit");
+        }
+        if let Some(target) = target_bytes {
+            if bytes > target {
+                bail!(
+                    "Requested {target} NOP bytes split the instruction at 0x{:X}; use --instructions or choose an exact instruction boundary",
+                    instruction.ip()
+                );
+            }
+        }
+    }
+}
+
 pub fn apply(engine: &Engine, request: PatchRequest) -> Result<PatchRecord> {
     validate_patch_bytes(&request.bytes)?;
     let session = engine
@@ -118,10 +216,34 @@ pub fn apply(engine: &Engine, request: PatchRequest) -> Result<PatchRecord> {
     };
     create_record(&record)?;
 
+    let suspensions = match suspend_target_threads(&target) {
+        Ok(suspensions) => suspensions,
+        Err(error) => {
+            record.state = PatchState::FailedRolledBack;
+            record.updated_at_unix_ms = unix_millis();
+            record.last_error = Some(format!("target suspension failed before write: {error:#}"));
+            update_record(&record)?;
+            return Err(error)
+                .context("Patch did not start because the target could not be stopped");
+        }
+    };
+
     let application =
         write_transactional(&target, address_usize, &request.bytes, &record.protections);
     match application {
         Ok(()) => {
+            if let Err(resume_error) = resume_target_threads(suspensions) {
+                record.state = PatchState::Unknown;
+                record.updated_at_unix_ms = unix_millis();
+                record.last_error = Some(format!(
+                    "patched bytes were verified but target resume failed: {resume_error:#}"
+                ));
+                update_record(&record)?;
+                return Err(resume_error).context(format!(
+                    "Patch {} was written but target thread recovery failed",
+                    record.id
+                ));
+            }
             record.state = PatchState::Applied;
             record.updated_at_unix_ms = unix_millis();
             update_record(&record)?;
@@ -130,16 +252,25 @@ pub fn apply(engine: &Engine, request: PatchRequest) -> Result<PatchRecord> {
         Err(application_error) => {
             let rollback =
                 write_transactional(&target, address_usize, &original, &record.protections);
+            let resumption = resume_target_threads(suspensions);
             record.updated_at_unix_ms = unix_millis();
-            match rollback {
-                Ok(()) => {
+            match (rollback, resumption) {
+                (Ok(()), Ok(())) => {
                     record.state = PatchState::FailedRolledBack;
                     record.last_error = Some(format!("{application_error:#}"));
                 }
-                Err(rollback_error) => {
+                (rollback, resumption) => {
                     record.state = PatchState::Unknown;
                     record.last_error = Some(format!(
-                        "apply failed: {application_error:#}; rollback failed: {rollback_error:#}"
+                        "apply failed: {application_error:#}; rollback: {}; target resume: {}",
+                        rollback
+                            .err()
+                            .map(|error| format!("failed: {error:#}"))
+                            .unwrap_or_else(|| "succeeded".to_string()),
+                        resumption
+                            .err()
+                            .map(|error| format!("failed: {error:#}"))
+                            .unwrap_or_else(|| "succeeded".to_string())
                     ));
                 }
             }
@@ -186,28 +317,76 @@ pub fn restore(engine: &Engine, id: &str, force: bool) -> Result<PatchRecord> {
         .backend()
         .protection_regions(address as u64, original.len())?;
     validate_protection_cover(address as u64, original.len(), &protections)?;
+    let suspensions = match suspend_target_threads(&target) {
+        Ok(suspensions) => suspensions,
+        Err(error) => {
+            record.updated_at_unix_ms = unix_millis();
+            record.last_error = Some(format!("restore target suspension failed: {error:#}"));
+            update_record(&record)?;
+            return Err(error).with_context(|| format!("Patch {id} restore did not start"));
+        }
+    };
     if let Err(error) = write_transactional(&target, address, &original, &protections) {
         let rollback = write_transactional(&target, address, &current, &protections);
-        record.state = if rollback.is_ok() && current == patched {
+        let resumption = resume_target_threads(suspensions);
+        record.state = if rollback.is_ok() && resumption.is_ok() && current == patched {
             PatchState::Applied
         } else {
             PatchState::Unknown
         };
         record.updated_at_unix_ms = unix_millis();
         record.last_error = Some(match rollback {
-            Ok(()) => format!("restore failed and prior bytes were recovered: {error:#}"),
+            Ok(()) if resumption.is_ok() => {
+                format!("restore failed and prior bytes were recovered: {error:#}")
+            }
+            Ok(()) => format!(
+                "restore failed and prior bytes were recovered, but target resume failed: {error:#}; {:#}",
+                resumption.unwrap_err()
+            ),
             Err(rollback_error) => {
-                format!("restore failed: {error:#}; restore rollback failed: {rollback_error:#}")
+                format!(
+                    "restore failed: {error:#}; restore rollback failed: {rollback_error:#}; target resume: {}",
+                    resumption
+                        .err()
+                        .map(|resume_error| format!("failed: {resume_error:#}"))
+                        .unwrap_or_else(|| "succeeded".to_string())
+                )
             }
         });
         update_record(&record)?;
         return Err(error).with_context(|| format!("Patch {id} restore failed"));
+    }
+    if let Err(error) = resume_target_threads(suspensions) {
+        record.state = PatchState::Unknown;
+        record.updated_at_unix_ms = unix_millis();
+        record.last_error = Some(format!(
+            "original bytes were restored but target resume failed: {error:#}"
+        ));
+        update_record(&record)?;
+        return Err(error).with_context(|| format!("Patch {id} target recovery failed"));
     }
     record.state = PatchState::Restored;
     record.updated_at_unix_ms = unix_millis();
     record.last_error = None;
     update_record(&record)?;
     Ok(record)
+}
+
+fn suspend_target_threads(target: &TargetProcess) -> Result<Option<SuspendedThreadSet>> {
+    let Some(debug_backend) = target.backend().debug_backend() else {
+        return Ok(None);
+    };
+    let suspensions = SuspendedThreadSet::acquire(debug_backend)?;
+    if suspensions.is_empty() {
+        bail!("Target has no live threads to suspend for a safe patch");
+    }
+    Ok(Some(suspensions))
+}
+
+fn resume_target_threads(suspensions: Option<SuspendedThreadSet>) -> Result<()> {
+    suspensions
+        .map(SuspendedThreadSet::resume)
+        .unwrap_or(Ok(()))
 }
 
 pub fn list(engine: &Engine) -> Result<Vec<PatchView>> {
@@ -681,5 +860,24 @@ mod tests {
             }]
         )
         .is_err());
+    }
+
+    #[test]
+    fn nop_planning_uses_complete_instruction_boundaries() {
+        let code = [0x48, 0x83, 0xC0, 0x01, 0x89, 0x18];
+        assert_eq!(
+            decode_nop_length(64, 0x1000, &code, NopLength::Instructions(1)).unwrap(),
+            4
+        );
+        assert_eq!(
+            decode_nop_length(64, 0x1000, &code, NopLength::Instructions(2)).unwrap(),
+            6
+        );
+        assert_eq!(
+            decode_nop_length(64, 0x1000, &code[..4], NopLength::Bytes(4)).unwrap(),
+            4
+        );
+        assert!(decode_nop_length(64, 0x1000, &code[..5], NopLength::Bytes(5)).is_err());
+        assert!(decode_nop_length(64, 0x1000, &[0x0F], NopLength::Bytes(1)).is_err());
     }
 }

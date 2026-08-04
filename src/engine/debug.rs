@@ -4,6 +4,7 @@
 //! the ownership and state rules that the event loop, watchpoints, and trace
 //! commands build on.
 
+use std::collections::HashSet;
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -96,6 +97,9 @@ pub trait ThreadBackend: Debug + Send + Sync {
     fn suspend(&self) -> Result<u32>;
     fn resume(&self) -> Result<u32>;
     fn context(&self) -> Result<ThreadContext>;
+    fn is_alive(&self) -> Result<bool> {
+        Ok(true)
+    }
     fn install_hardware_watchpoint(
         &self,
         _address: u64,
@@ -240,6 +244,10 @@ impl SuspendedThread {
         self.thread.context()
     }
 
+    pub fn is_alive(&self) -> Result<bool> {
+        self.thread.is_alive()
+    }
+
     pub fn install_hardware_watchpoint(
         &self,
         address: u64,
@@ -262,9 +270,103 @@ impl SuspendedThread {
     }
 
     pub fn resume(mut self) -> Result<u32> {
-        let previous = self.thread.resume()?;
-        self.active = false;
-        Ok(previous)
+        match self.thread.resume() {
+            Ok(previous) => {
+                self.active = false;
+                Ok(previous)
+            }
+            Err(_) if !self.thread.is_alive().unwrap_or(true) => {
+                self.active = false;
+                Ok(0)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Owns one suspension increment for every live thread in a stable snapshot.
+///
+/// Enumeration repeats after each suspension round. Once every currently
+/// visible live thread is owned, none of those threads can create another one,
+/// so the target remains stopped until `resume` or drop.
+#[derive(Debug)]
+pub struct SuspendedThreadSet {
+    threads: Vec<SuspendedThread>,
+}
+
+impl SuspendedThreadSet {
+    pub fn acquire(backend: &dyn DebugBackend) -> Result<Self> {
+        let mut threads = Vec::new();
+        let mut owned = HashSet::new();
+        let mut rounds = 0u32;
+        loop {
+            rounds += 1;
+            let snapshot = backend.threads()?;
+            let mut added = false;
+            for thread in snapshot {
+                if owned.contains(&thread.id()) {
+                    continue;
+                }
+                let thread_id = thread.id();
+                match SuspendedThread::acquire(Arc::clone(&thread)) {
+                    Ok(suspended) => {
+                        owned.insert(thread_id);
+                        threads.push(suspended);
+                        added = true;
+                    }
+                    Err(_error) if !thread.is_alive().unwrap_or(true) => {}
+                    Err(error) => {
+                        return Err(error).with_context(|| {
+                            format!("Failed to stop live target thread {thread_id}")
+                        });
+                    }
+                }
+            }
+
+            let verification = backend.threads()?;
+            let mut missing = Vec::new();
+            for thread in verification {
+                if !owned.contains(&thread.id()) && thread.is_alive().unwrap_or(true) {
+                    missing.push(thread.id());
+                }
+            }
+            if missing.is_empty() {
+                return Ok(Self { threads });
+            }
+            if !added || rounds >= 64 {
+                bail!(
+                    "Could not stop all live target threads after {rounds} rounds; still running: {}",
+                    missing
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.threads.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.threads.is_empty()
+    }
+
+    pub fn resume(mut self) -> Result<()> {
+        let mut errors = Vec::new();
+        while let Some(thread) = self.threads.pop() {
+            let thread_id = thread.id();
+            if let Err(error) = thread.resume() {
+                errors.push(format!("thread {thread_id}: {error:#}"));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            bail!("Could not resume all target threads: {}", errors.join("; "))
+        }
     }
 }
 
@@ -601,6 +703,21 @@ mod tests {
         session: Arc<FakeSessionBackend>,
     }
 
+    #[derive(Debug)]
+    struct FakeThreadListBackend {
+        thread: Arc<dyn ThreadBackend>,
+    }
+
+    impl DebugBackend for FakeThreadListBackend {
+        fn threads(&self) -> Result<Vec<Arc<dyn ThreadBackend>>> {
+            Ok(vec![Arc::clone(&self.thread)])
+        }
+
+        fn attach_session(&self) -> Result<Arc<dyn DebugSessionBackend>> {
+            unreachable!()
+        }
+    }
+
     impl DebugBackend for FakeDebugBackend {
         fn threads(&self) -> Result<Vec<Arc<dyn ThreadBackend>>> {
             Ok(Vec::new())
@@ -631,6 +748,21 @@ mod tests {
         let backend: Arc<dyn ThreadBackend> = thread.clone();
         SuspendedThread::acquire(backend).unwrap().resume().unwrap();
         assert_eq!(thread.suspend_count.load(Ordering::Acquire), 0);
+        assert_eq!(thread.resume_calls.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn suspended_thread_set_stops_and_restores_every_owned_increment() {
+        let thread = Arc::new(FakeThread::new(2));
+        let backend = FakeThreadListBackend {
+            thread: thread.clone(),
+        };
+        let suspension = SuspendedThreadSet::acquire(&backend).unwrap();
+        assert_eq!(suspension.len(), 1);
+        assert_eq!(thread.suspend_count.load(Ordering::Acquire), 3);
+        suspension.resume().unwrap();
+        assert_eq!(thread.suspend_count.load(Ordering::Acquire), 2);
+        assert_eq!(thread.suspend_calls.load(Ordering::Acquire), 1);
         assert_eq!(thread.resume_calls.load(Ordering::Acquire), 1);
     }
 

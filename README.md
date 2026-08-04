@@ -277,6 +277,8 @@ Assembly and disassembly use `iced-x86`. Assembly intentionally supports a bound
 
 ```powershell
 ce --process 1234 patch write game.exe+0x1000 90 90 90
+ce --process 1234 patch nop game.exe+0x1000
+ce --process 1234 patch nop game.exe+0x1000 --instructions 2
 ce --process 1234 patch nop game.exe+0x1000 --count 5
 ce --process 1234 patch jump game.exe+0x1000 game.exe+0x2000 --overwrite 5
 ce --process 1234 patch list
@@ -287,6 +289,7 @@ Patch operations:
 
 - record original and replacement bytes in a persistent journal;
 - verify the expected range and current bytes;
+- suspend every live target thread through a stable repeated snapshot and restore exactly the suspend increments owned by the command;
 - preserve each affected page's original protection;
 - make pages writable only for the operation;
 - verify writes and flush the instruction cache;
@@ -294,7 +297,9 @@ Patch operations:
 - attempt rollback on failure;
 - reject stale target identities and restore conflicts unless explicitly forced.
 
-Important limitation: patching is transactional at the memory/journal level, but the current implementation does not suspend every other target thread. Patching instructions that are actively executing can still race with instruction fetch. Use executable-page patches only when the target is paused or the affected code is known not to be executing.
+`patch nop ADDRESS` replaces one complete decoded instruction by default; `--instructions N` replaces N complete instructions. The legacy `--count N` byte form remains available but is rejected unless its endpoint is an exact instruction boundary. `patch jump --overwrite N` enforces the same boundary rule. This prevents accidental partial-instruction patches while retaining explicit byte control.
+
+On the Windows backend, apply, failed-apply rollback, restore, and failed-restore rollback all run while every live target thread is stopped. Thread discovery repeats until the snapshot is stable, preserves pre-existing suspend counts, rejects inaccessible live threads instead of patching unsafely, and resumes in reverse order. Backends without thread capabilities retain the memory transaction contract but cannot claim this stop-the-world guarantee.
 
 `patch jump` only emits a directly encodable relative jump and NOP padding. It does not allocate a code cave, inject a DLL, or execute Auto Assembler scripts.
 
@@ -473,8 +478,8 @@ These are no longer permanent product exclusions. v0.2 now has the debugger life
 
 ## v0.2 development order
 
-1. Integrate instruction-boundary-safe NOP/restore with stop-the-world patch transactions.
-2. Pass Cheat Engine Tutorial Steps 5 and 6 on real x64 targets, then add the real i686/WOW64 gate.
+1. Run the packaged official Cheat Engine Tutorial Step 5 manual gate; the equivalent optimized automated trace/NOP/restore gate now passes.
+2. Implement the code-injection workflow required for Tutorial Step 6, then add the real i686/WOW64 gate.
 3. Add code-cave allocation, injection rollback, and the safe Auto Assembler subset needed by later Tutorial steps.
 4. Add pointer scanning and pointer-map persistence before structure/runtime integrations.
 

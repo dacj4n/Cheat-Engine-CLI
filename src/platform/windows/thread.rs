@@ -4,12 +4,13 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use windows::Win32::Foundation::ERROR_INVALID_PARAMETER;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows::Win32::System::Threading::{
-    OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION,
-    THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
+    GetExitCodeThread, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
+    THREAD_QUERY_INFORMATION, THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
 };
 
 use crate::engine::debug::{
@@ -61,6 +62,16 @@ impl ThreadBackend for WindowsThreadBackend {
 
     fn context(&self) -> Result<ThreadContext> {
         read_context(self)
+    }
+
+    fn is_alive(&self) -> Result<bool> {
+        let mut exit_code = 0;
+        unsafe {
+            // SAFETY: exit_code is writable and the handle has query rights.
+            GetExitCodeThread(self.handle.raw(), &mut exit_code)
+        }
+        .with_context(|| format!("GetExitCodeThread failed for thread {}", self.id))?;
+        Ok(exit_code == 259) // STILL_ACTIVE
     }
 
     fn install_hardware_watchpoint(
@@ -141,7 +152,7 @@ impl DebugBackend for WindowsLocalBackend {
         let mut result: Vec<Arc<dyn ThreadBackend>> = Vec::new();
         loop {
             if entry.th32OwnerProcessID == self.identity.pid {
-                let handle = unsafe {
+                let handle = match unsafe {
                     // SAFETY: the thread ID came from the current OS snapshot.
                     OpenThread(
                         THREAD_SUSPEND_RESUME
@@ -151,13 +162,28 @@ impl DebugBackend for WindowsLocalBackend {
                         false,
                         entry.th32ThreadID,
                     )
+                } {
+                    Ok(handle) => Some(handle),
+                    Err(error)
+                        if error.code()
+                            == windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0) =>
+                    {
+                        // The thread exited between the Toolhelp snapshot and OpenThread.
+                        None
+                    }
+                    Err(error) => {
+                        return Err(error).with_context(|| {
+                            format!("Failed to open thread {}", entry.th32ThreadID)
+                        });
+                    }
+                };
+                if let Some(handle) = handle {
+                    result.push(Arc::new(WindowsThreadBackend {
+                        id: entry.th32ThreadID,
+                        architecture,
+                        handle: OwnedHandle::new(handle),
+                    }));
                 }
-                .with_context(|| format!("Failed to open thread {}", entry.th32ThreadID))?;
-                result.push(Arc::new(WindowsThreadBackend {
-                    id: entry.th32ThreadID,
-                    architecture,
-                    handle: OwnedHandle::new(handle),
-                }));
             }
             if unsafe {
                 // SAFETY: snapshot and entry remain valid for the enumeration.

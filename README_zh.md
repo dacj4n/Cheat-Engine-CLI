@@ -277,6 +277,8 @@ ce --output json asm "mov eax, 42" "push r8" --bitness 64 --ip 0x1000
 
 ```powershell
 ce --process 1234 patch write game.exe+0x1000 90 90 90
+ce --process 1234 patch nop game.exe+0x1000
+ce --process 1234 patch nop game.exe+0x1000 --instructions 2
 ce --process 1234 patch nop game.exe+0x1000 --count 5
 ce --process 1234 patch jump game.exe+0x1000 game.exe+0x2000 --overwrite 5
 ce --process 1234 patch list
@@ -287,6 +289,7 @@ Patch 操作会：
 
 - 把原字节和替换字节写入持久化 journal；
 - 验证目标范围和当前字节；
+- 通过重复稳定快照暂停每个实时目标线程，并且只恢复本命令拥有的 suspend count 增量；
 - 分别记录每个受影响页面的原保护属性；
 - 仅在写入期间把页面改为可写；
 - 验证写入并刷新指令缓存；
@@ -294,7 +297,9 @@ Patch 操作会：
 - 失败时尝试回滚；
 - 拒绝陈旧目标身份和 restore conflict，除非显式 force。
 
-重要限制：当前 Patch 在内存和 journal 层面是事务式的，但不会暂停目标进程的所有其他线程。如果目标线程正在执行被修改的指令，仍可能在指令取值与多字节写入之间发生竞争。只有在目标已暂停或能够确定代码没有执行时，才应修改可执行页面。
+`patch nop ADDRESS` 默认替换一条完整解码指令；`--instructions N` 替换 N 条完整指令。兼容保留的 `--count N` 字节形式只有在终点恰好处于指令边界时才会执行，`patch jump --overwrite N` 也遵守同一规则，从而避免意外写出半条指令。
+
+Windows backend 的 apply、apply 失败回滚、restore 和 restore 失败回滚都会在所有实时目标线程停止期间完成。线程发现会重复到快照稳定，保留已有 suspend count，遇到不可访问的实时线程会拒绝不安全写入，并按逆序恢复。本身不提供线程能力的 backend 仍保留内存事务契约，但不宣称具备 stop-the-world 保证。
 
 `patch jump` 只生成可以直接编码的相对跳转并填充 NOP，不会分配 code cave、注入 DLL 或执行 Auto Assembler。
 
@@ -473,8 +478,8 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 
 ## v0.2 开发顺序
 
-1. 将指令边界安全的 NOP/恢复与 stop-the-world patch transaction 集成。
-2. 先在真实 x64 目标通过 Cheat Engine Tutorial Step 5、6，再加入真实 i686/WOW64 门槛。
+1. 对随附的官方 Cheat Engine Tutorial 执行 Step 5 人工门槛；等价的优化目标 trace/NOP/restore 自动门槛已经通过。
+2. 实现 Tutorial Step 6 所需的代码注入工作流，再加入真实 i686/WOW64 门槛。
 3. 加入 code cave 分配、注入回滚，以及后续 Tutorial 所需的安全 Auto Assembler 子集。
 4. 在结构/runtime 集成前完成 Pointer Scanner 和 pointer map 持久化。
 

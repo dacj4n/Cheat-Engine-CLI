@@ -320,6 +320,8 @@ Windows backend 的 apply、apply 失败回滚、restore 和 restore 失败回�
 
 自动化 Step 7 门槛现在同时运行 x64 和真实 i686 目标。x64 CLI 通过 WOW64 路径捕获 32 位 context，处理 Windows 专用的 WX86 breakpoint/single-step 异常码，完成软件执行追踪、硬件写入追踪、32 位 code cave 注入、入口恢复，并验证 RX allocation 已被释放。
 
+`script check FILE --bitness 32|64` 是安全 Auto Assembler 的第一层。它最多读取 1 MiB UTF-8，要求唯一且有序的 `[ENABLE]`/`[DISABLE]`，生成可完整输出为 JSON 的 AST 计划，检查 allocation 和已注册 symbol 的清理所有权，并汇编每条被接受的指令。当前地基识别 `alloc`/`globalalloc`/`dealloc`、label/define、assert、AOB scan 声明、register/unregister symbol、`db`/`dw`/`dd`/`dq` 和已记录的 `asm` 指令子集。未知语法、Lua/预处理 directive、畸形注释、部分计划和不对称所有权会让整份文件失败。该命令纯只读，不需要目标进程，也不能启用脚本。
+
 ## 地址表和 Cheat Engine CT
 
 内部地址表使用稳定的 `.cecli.json` 格式：
@@ -497,7 +499,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 
 1. 对随附的官方 Cheat Engine Tutorial 执行 Step 5-7 人工门槛；等价的优化目标 trace/NOP、指针迁移和代码注入自动门槛已经通过。
 2. 已完成：加入真实 i686/WOW64 context、trace、注入与恢复门槛。
-3. 在可恢复注入事务之上实现安全 Auto Assembler 子集。
+3. 在已经完成的只读 `script check` AST/计划地基上，继续实现事务性 enable/disable。
 4. 在结构/runtime 集成前完成自动 Pointer Scanner 和 pointer map 持久化。
 
 ## 文档索引

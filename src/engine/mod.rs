@@ -1,5 +1,6 @@
 //! Core process-memory engine.
 
+pub mod auto_assembler;
 pub mod backend;
 pub mod context;
 pub mod ct_adapter;

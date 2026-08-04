@@ -22,6 +22,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Instruction-aware `patch nop` planning with a one-instruction default, explicit instruction counts, and boundary validation for legacy byte counts and jump overwrite ranges.
 - Public `patch inject` code-cave workflow with nearby remote allocation, W^X publication, optional iced-x86 relocation of overwritten instructions, persistent allocation metadata, stop-the-world entry mutation, instruction-pointer-aware restore, and cave release.
 - A real i686 target and x64-to-WOW64 gate covering pointer width, thread context capture, software execute tracing, hardware write tracing, recoverable code-cave injection, and RX allocation release.
+- Read-only `script check` for a bounded UTF-8 Auto Assembler foundation: strict `[ENABLE]`/`[DISABLE]` AST planning, allocation/symbol ownership validation, assert/AOB/data declarations, and iced-x86 assembly without attaching to or modifying a target.
 
 ### Changed
 
@@ -30,7 +31,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 203 Rust tests pass with 0 failed and 0 ignored (twenty-five new debugger/trace/patch/pointer/injection/WOW64 workflow tests over v0.1).
+- 208 Rust tests pass with 0 failed and 0 ignored (thirty new debugger/trace/patch/pointer/injection/WOW64/AA workflow tests over v0.1).
 - Real Windows worker-thread test proves enumeration, suspension, register/context capture, explicit resume, and continued execution.
 - Unit tests cover valid/invalid debugger state transitions and suspension cleanup with pre-existing suspend counts.
 - Real child-process tests prove process/thread/module/initial-breakpoint delivery, exactly-once continue, detach without killing or stalling the target, and clean process-exit handling.

@@ -288,6 +288,7 @@ fn default_help_contains_only_the_supported_command_surface() {
         "disasm",
         "freeze",
         "patch",
+        "script",
         "watch",
         "trace",
         "asm",
@@ -310,6 +311,59 @@ fn default_help_contains_only_the_supported_command_surface() {
     ] {
         assert!(!help.contains(removed), "help still contains {removed}");
     }
+}
+
+#[test]
+fn auto_assembler_check_is_read_only_strict_and_machine_stable() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("safe.aa");
+    std::fs::write(
+        &script,
+        "[ENABLE]\nalloc(newmem,64)\nregistersymbol(newmem)\nnewmem:\nnop\ndb 1,0x2\n[DISABLE]\nunregistersymbol(newmem)\ndealloc(newmem)\n",
+    )
+    .unwrap();
+    let checked = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "script", "check"])
+        .arg(&script)
+        .args(["--bitness", "32"])
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "script check failed: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(json["command"], "script.check");
+    assert_eq!(json["data"]["schema_version"], 1);
+    assert_eq!(json["data"]["bitness"], 32);
+    assert_eq!(json["data"]["enable"]["statement_count"], 5);
+    assert_eq!(json["data"]["disable"]["statement_count"], 2);
+
+    let raw = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "raw", "script", "check"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(raw.status.success());
+    let raw = String::from_utf8(raw.stdout).unwrap();
+    assert!(raw.ends_with("\t64\t5\t2\n"));
+
+    std::fs::write(&script, "[ENABLE]\ninclude(evil)\n[DISABLE]\nnop\n").unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json", "script", "check"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+    assert_eq!(error["command"], "script");
+    assert_eq!(error["error"]["code"], 2);
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unsupported"));
 }
 
 #[test]

@@ -87,6 +87,10 @@ pub enum Cmd {
     #[command(subcommand)]
     Patch(PatchCmd),
 
+    /// Check safe Auto Assembler scripts without modifying a target
+    #[command(subcommand)]
+    Script(ScriptCmd),
+
     /// Print repeated typed snapshots for one or more addresses
     Watch {
         #[arg(required = true)]
@@ -263,6 +267,16 @@ pub enum PatchCmd {
         /// Overwrite bytes even when they conflict with the journal's patched bytes
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ScriptCmd {
+    /// Parse, validate, and assemble a script into a read-only execution plan
+    Check {
+        file: PathBuf,
+        #[arg(long, default_value = "64", value_parser = parse_bitness)]
+        bitness: u32,
     },
 }
 

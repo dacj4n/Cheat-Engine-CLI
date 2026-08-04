@@ -6,7 +6,9 @@ use serde::Serialize;
 use std::io::{self, Write};
 use std::str::FromStr;
 
-use crate::cli::app::{Cli, Cmd, FreezeCmd, PatchCmd, ScanCmd, TableCmd, TableSymbolCmd, TraceCmd};
+use crate::cli::app::{
+    Cli, Cmd, FreezeCmd, PatchCmd, ScanCmd, ScriptCmd, TableCmd, TableSymbolCmd, TraceCmd,
+};
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
 use crate::output::OutputFormat;
@@ -91,6 +93,7 @@ fn command_name(command: &Cmd) -> &'static str {
         Cmd::Scan(_) => "scan",
         Cmd::Freeze(_) => "freeze",
         Cmd::Patch(_) => "patch",
+        Cmd::Script(_) => "script",
         Cmd::Watch { .. } => "watch",
         Cmd::Trace(_) => "trace",
         Cmd::Dump { .. } => "memory.dump",
@@ -255,6 +258,7 @@ fn handle_cmd(
         Cmd::Scan(scan) => handle_scan(engine, scan, output)?,
         Cmd::Freeze(freeze) => handle_freeze(engine, freeze, output, mode)?,
         Cmd::Patch(patch) => handle_patch(engine, patch, output)?,
+        Cmd::Script(script) => handle_script(script, output)?,
         Cmd::Watch {
             addresses,
             value_type,
@@ -319,6 +323,43 @@ fn require_one_shot(mode: ExecutionMode, command: &str) -> Result<()> {
         bail!("{command} is available only as a one-shot command");
     }
     Ok(())
+}
+
+fn handle_script(command: ScriptCmd, output: OutputFormat) -> Result<()> {
+    match command {
+        ScriptCmd::Check { file, bitness } => {
+            let plan = crate::engine::auto_assembler::check_file(&file, bitness)?;
+            match output {
+                OutputFormat::Json => crate::output::print_command_result("script.check", &plan),
+                OutputFormat::Raw => {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        plan.source,
+                        plan.bitness,
+                        plan.enable.statement_count,
+                        plan.disable.statement_count
+                    );
+                    Ok(())
+                }
+                OutputFormat::Table => {
+                    crate::output::print_results(
+                        output,
+                        &[&plan],
+                        &["Source", "Bitness", "Enable", "Disable"],
+                        |plan| {
+                            vec![
+                                plan.source.clone(),
+                                plan.bitness.to_string(),
+                                plan.enable.statement_count.to_string(),
+                                plan.disable.statement_count.to_string(),
+                            ]
+                        },
+                    );
+                    Ok(())
+                }
+            }
+        }
+    }
 }
 
 fn handle_patch(

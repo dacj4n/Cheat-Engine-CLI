@@ -320,6 +320,8 @@ The entry bytes and cave allocation share one persistent journal. Restore stops 
 
 The automated Step 7 gate runs this transaction against both x64 and real i686 targets. From the x64 CLI, the WOW64 path captures 32-bit contexts, handles the Windows-specific WX86 breakpoint/single-step exception codes, completes software execute and hardware write traces, injects a 32-bit cave, restores the entry, and verifies that the RX allocation was released.
 
+`script check FILE --bitness 32|64` is the first safe Auto Assembler layer. It reads at most 1 MiB of UTF-8, requires exactly one ordered `[ENABLE]`/`[DISABLE]` pair, builds a complete JSON-capable AST plan, checks allocation and registered-symbol cleanup ownership, and assembles every accepted instruction. The current foundation recognizes `alloc`/`globalalloc`/`dealloc`, label/define, assert, AOB scan declarations, register/unregister symbol, `db`/`dw`/`dd`/`dq`, and the documented `asm` instruction subset. Unknown syntax, Lua/preprocessor directives, malformed comments, partial plans, and unbalanced ownership reject the entire file. This command is read-only: it does not require a target and cannot enable a script.
+
 ## Address tables and Cheat Engine CT files
 
 Internal tables use the stable `.cecli.json` format:
@@ -497,7 +499,7 @@ These are no longer permanent product exclusions. v0.2 now has the debugger life
 
 1. Run the packaged official Cheat Engine Tutorial Steps 5-7 manually; equivalent optimized automated trace/NOP, pointer-relocation, and code-injection gates now pass.
 2. Completed: add the real i686/WOW64 context, trace, injection, and recovery gate.
-3. Build the safe Auto Assembler subset on the recoverable injection transaction.
+3. Continue the safe Auto Assembler subset from the completed read-only `script check` AST/planning foundation to transactional enable/disable.
 4. Add automatic pointer scanning and pointer-map persistence before structure/runtime integrations.
 
 ## Documentation

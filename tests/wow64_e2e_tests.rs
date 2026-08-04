@@ -319,6 +319,62 @@ fn wow64_context_trace_and_code_injection_restore_gate() {
     send_command(&mut target, "c");
     wait_for_i32(&engine, health, 100);
     assert!(target.try_wait().unwrap().is_none());
+
+    let aob_script = directory.path().join("wow64-aob-code-cave.aa");
+    std::fs::write(
+        &aob_script,
+        format!(
+            "[ENABLE]\naobscanmodule(INJECT,ce-scene22.exe,{expected})\nalloc(newmem,4096,INJECT)\nassert(INJECT,{expected})\nnewmem:\ndb 0x83,0x01,0x02\nINJECT:\njmp newmem\n[DISABLE]\nINJECT:\ndb {restore}\ndealloc(newmem)\n"
+        ),
+    )
+    .unwrap();
+    let aob_enabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "enable",
+        ])
+        .arg(&aob_script)
+        .output()
+        .unwrap();
+    assert!(
+        aob_enabled.status.success(),
+        "WOW64 AOB AA code-cave enable failed: {}",
+        String::from_utf8_lossy(&aob_enabled.stderr)
+    );
+    let aob_enabled: serde_json::Value = serde_json::from_slice(&aob_enabled.stdout).unwrap();
+    assert_eq!(aob_enabled["data"][0]["resolved_address"], writer);
+    let aob_instance_id = aob_enabled["data"][0]["id"].as_str().unwrap();
+    send_command(&mut target, "c");
+    wait_for_i32(&engine, health, 102);
+
+    let aob_disabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "disable",
+            aob_instance_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        aob_disabled.status.success(),
+        "WOW64 AOB AA code-cave disable failed: {}",
+        String::from_utf8_lossy(&aob_disabled.stderr)
+    );
+    assert_eq!(
+        ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap(),
+        original_entry
+    );
+    send_command(&mut target, "c");
+    wait_for_i32(&engine, health, 101);
+    assert!(target.try_wait().unwrap().is_none());
     engine.detach().unwrap();
     send_command(&mut target, "q");
 }

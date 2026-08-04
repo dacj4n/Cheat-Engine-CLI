@@ -161,23 +161,33 @@ pub fn enable(engine: &Engine, path: &Path) -> Result<ScriptInstance> {
         .with_context(|| format!("Failed to resolve Auto Assembler script {}", path.display()))?;
     let plan = check_file(&canonical, bitness)?;
     let executable = executable_plan(&plan)?;
-    let (kind, address_expression, expected_bytes, replacement_bytes) = match &executable {
-        ExecutablePlan::SingleWrite(write) => (
-            ScriptInstanceKind::SingleWrite,
-            write.address_expression.clone(),
-            write.expected_bytes.clone(),
-            write.replacement_bytes.clone(),
-        ),
-        ExecutablePlan::CodeCave(cave) => (
-            ScriptInstanceKind::CodeCave,
-            cave.address_expression.clone(),
-            cave.expected_bytes.clone(),
-            cave.payload.clone(),
-        ),
+    let (kind, address_expression, expected_bytes, replacement_bytes, aob_locator) =
+        match &executable {
+            ExecutablePlan::SingleWrite(write) => (
+                ScriptInstanceKind::SingleWrite,
+                write.address_expression.clone(),
+                write.expected_bytes.clone(),
+                write.replacement_bytes.clone(),
+                None,
+            ),
+            ExecutablePlan::CodeCave(cave) => (
+                ScriptInstanceKind::CodeCave,
+                cave.address_expression.clone(),
+                cave.expected_bytes.clone(),
+                cave.payload.clone(),
+                cave.aob_locator.clone(),
+            ),
+        };
+    let resolved = if let Some(locator) = &aob_locator {
+        resolve_module_aob(&target, locator)?
+    } else {
+        let expression = AddressExpression::from_str(&address_expression)
+            .context("Invalid Auto Assembler write address")?;
+        expression.resolve_for_session(&session)?
     };
-    let expression = AddressExpression::from_str(&address_expression)
-        .context("Invalid Auto Assembler write address")?;
-    let resolved = expression.resolve_for_session(&session)?;
+    let patch_address_expression = aob_locator
+        .as_ref()
+        .map_or_else(|| address_expression.clone(), |_| format!("0x{resolved:X}"));
     let now = unix_millis();
     let mut instance = ScriptInstance {
         schema_version: INSTANCE_SCHEMA_VERSION,
@@ -210,7 +220,7 @@ pub fn enable(engine: &Engine, path: &Path) -> Result<ScriptInstance> {
         ExecutablePlan::CodeCave(cave) => crate::engine::patch::inject_asserted(
             engine,
             crate::engine::patch::InjectionRequest {
-                address_expression: cave.address_expression,
+                address_expression: patch_address_expression,
                 overwrite: cave.expected_bytes.len(),
                 payload: cave.payload,
                 preserve_original: false,
@@ -259,6 +269,45 @@ pub fn enable(engine: &Engine, path: &Path) -> Result<ScriptInstance> {
         );
     }
     Ok(instance)
+}
+
+fn resolve_module_aob(
+    target: &crate::engine::process::TargetProcess,
+    locator: &AobLocator,
+) -> Result<u64> {
+    let requested = locator.module.trim().trim_matches('"');
+    let modules = target.backend().modules()?;
+    let matches = modules
+        .iter()
+        .filter(|module| {
+            module.path.eq_ignore_ascii_case(requested)
+                || Path::new(&module.path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case(requested))
+        })
+        .collect::<Vec<_>>();
+    let module = match matches.as_slice() {
+        [] => bail!(
+            "aobscanmodule could not find loaded module '{}'",
+            locator.module
+        ),
+        [module] => *module,
+        _ => bail!("aobscanmodule module '{}' is ambiguous", locator.module),
+    };
+    let end = module
+        .base
+        .checked_add(module.size)
+        .context("aobscanmodule range overflow")?;
+    let start = usize::try_from(module.base).context("aobscanmodule base exceeds host range")?;
+    let end = usize::try_from(end).context("aobscanmodule end exceeds host range")?;
+    crate::engine::scan::controller::resolve_unique_aob(target, &locator.pattern, (start, end))
+        .with_context(|| {
+            format!(
+                "aobscanmodule({}, {}, {}) failed",
+                locator.name, locator.module, locator.pattern
+            )
+        })
 }
 
 pub fn disable(engine: &Engine, id: &str) -> Result<ScriptInstance> {
@@ -463,6 +512,14 @@ struct CodeCavePlan {
     address_expression: String,
     expected_bytes: Vec<u8>,
     payload: Vec<u8>,
+    aob_locator: Option<AobLocator>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AobLocator {
+    name: String,
+    module: String,
+    pattern: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -477,7 +534,7 @@ fn executable_plan(plan: &ScriptPlan) -> Result<ExecutablePlan> {
             .statements
             .first()
             .map(|statement| &statement.operation),
-        Some(PlannedOperation::Allocation { .. })
+        Some(PlannedOperation::Allocation { .. } | PlannedOperation::AobScan { .. })
     ) {
         return code_cave_plan(plan).map(ExecutablePlan::CodeCave);
     }
@@ -545,8 +602,26 @@ fn parse_disable_single_write(statements: &[PlannedStatement]) -> Result<(String
 }
 
 fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
-    let enable = &plan.enable.statements;
+    let all_enable = &plan.enable.statements;
     let disable = &plan.disable.statements;
+    let (aob_locator, enable) = match all_enable.first().map(|statement| &statement.operation) {
+        Some(PlannedOperation::AobScan {
+            name,
+            module: Some(module),
+            pattern,
+        }) => (
+            Some(AobLocator {
+                name: name.clone(),
+                module: module.clone(),
+                pattern: pattern.clone(),
+            }),
+            &all_enable[1..],
+        ),
+        Some(PlannedOperation::AobScan { module: None, .. }) => {
+            bail!("Executable AOB code-cave AA requires aobscanmodule, not process-wide aobscan");
+        }
+        _ => (None, all_enable.as_slice()),
+    };
     if enable.len() != 6 || disable.len() != 3 {
         bail!("Executable code-cave AA requires alloc, assert, payload label/data, entry position/jump, then matching restore/dealloc");
     }
@@ -565,6 +640,12 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
     let PlannedOperation::Assert { address, bytes } = &enable[1].operation else {
         bail!("Code-cave alloc must be followed by assert(ADDRESS,BYTES)");
     };
+    if let Some(locator) = &aob_locator {
+        if !near.eq_ignore_ascii_case(&locator.name) || !address.eq_ignore_ascii_case(&locator.name)
+        {
+            bail!("AOB code-cave allocation and assert must use the aobscanmodule symbol");
+        }
+    }
     if near != address {
         bail!("Code-cave alloc near address must match the asserted entry address");
     }
@@ -580,7 +661,7 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
     let PlannedOperation::Data { bytes: payload, .. } = &enable[3].operation else {
         bail!("Code-cave allocation label must contain one raw data payload");
     };
-    let PlannedOperation::Position { expression } = &enable[4].operation else {
+    let Some(expression) = position_expression(&enable[4].operation) else {
         bail!("Code-cave payload must be followed by the asserted entry ADDRESS:");
     };
     if expression != address {
@@ -592,10 +673,7 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
     if target != name {
         bail!("Code-cave entry jump must target the allocation name");
     }
-    let PlannedOperation::Position {
-        expression: disable_address,
-    } = &disable[0].operation
-    else {
+    let Some(disable_address) = position_expression(&disable[0].operation) else {
         bail!("Code-cave [DISABLE] must begin with the entry ADDRESS:");
     };
     let PlannedOperation::Data { bytes: restore, .. } = &disable[1].operation else {
@@ -614,7 +692,16 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
         address_expression: address.clone(),
         expected_bytes: bytes.clone(),
         payload: payload.clone(),
+        aob_locator,
     })
+}
+
+fn position_expression(operation: &PlannedOperation) -> Option<&str> {
+    match operation {
+        PlannedOperation::Position { expression } => Some(expression),
+        PlannedOperation::Label { name } => Some(name),
+        _ => None,
+    }
 }
 
 fn parse_directive(name: &str, arguments: &str, line: usize) -> Result<PlannedOperation> {
@@ -1126,6 +1213,26 @@ mod tests {
         assert_eq!(cave.address_expression, "0x2000");
         assert_eq!(cave.expected_bytes, [0x83, 0x29, 0x01, 0x90, 0x90]);
         assert_eq!(cave.payload, [0x83, 0x01, 0x02]);
+        assert!(cave.aob_locator.is_none());
+
+        let aob_cave = check_source(
+            "[ENABLE]\naobscanmodule(INJECT,game.exe,83 29 01 90 90)\nalloc(newmem,4096,INJECT)\nassert(INJECT,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\nINJECT:\njmp newmem\n[DISABLE]\nINJECT:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",
+            "memory".into(),
+            64,
+        )
+        .unwrap();
+        let ExecutablePlan::CodeCave(aob_cave) = executable_plan(&aob_cave).unwrap() else {
+            panic!("module AOB script was not planned as a code cave");
+        };
+        assert_eq!(aob_cave.address_expression, "INJECT");
+        assert_eq!(
+            aob_cave.aob_locator,
+            Some(AobLocator {
+                name: "INJECT".into(),
+                module: "game.exe".into(),
+                pattern: "83 29 01 90 90".into(),
+            })
+        );
 
         for invalid in [
             "[ENABLE]\nalloc(newmem,256,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ndb 0x83,0x01,0x02\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)",

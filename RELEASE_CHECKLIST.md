@@ -21,6 +21,7 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Read-only Auto Assembler `script check` rejects malformed/unsafe/partial input and emits a stable complete plan without target access
 - [x] Asserted single-write Auto Assembler enable/disable uses persistent script and patch journals, rejects conflicts before mutation, restores exactly, and is idempotent
 - [x] Canonical raw-byte Auto Assembler code-cave enable/disable rechecks assert under suspension and passes x64/WOW64 behavior, restore, target-liveness, and allocation-release gates
+- [x] Canonical AA caves support unique module-scoped AOB resolution; zero/multiple/incomplete matches reject before journaling or mutation
 - [ ] Packaged official Cheat Engine Tutorial Step 5 is completed manually with the public CLI
 - [ ] Packaged official Cheat Engine Tutorial Step 6 is completed manually with the public CLI
 - [ ] Packaged official Cheat Engine Tutorial Step 7 is completed manually with the public CLI

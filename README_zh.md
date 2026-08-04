@@ -338,7 +338,9 @@ db 0x83,0x29,0x01,0x90,0x90
 dealloc(newmem)
 ```
 
-code-cave 形式只允许一次 4096-byte near allocation、一个 payload、一个入口、完全匹配的恢复字节，并要求 assert 覆盖至少五个完整指令字节；共享 injection engine 会自动追加 return jump。两种形式都会在目标停止后再次核验 assert，持久化关联 patch journal 的类型化 script instance，且 `script disable ID` 可恢复、幂等。通用 allocation、symbol、AOB resolution、汇编 instruction payload、多入口和多地址脚本仍然只可 check，并会在任何目标修改前被拒绝。
+code-cave 形式只允许一次 4096-byte near allocation、一个 payload、一个入口、完全匹配的恢复字节，并要求 assert 覆盖至少五个完整指令字节；共享 injection engine 会自动追加 return jump。两种形式都会在目标停止后再次核验 assert，持久化关联 patch journal 的类型化 script instance，且 `script disable ID` 可恢复、幂等。通用 allocation、symbol、汇编 instruction payload、多入口和多地址脚本仍然只可 check，并会在任何目标修改前被拒绝。
+
+同一个 canonical cave 还可以在最前面使用一次 `aobscanmodule(INJECT,MODULE,PATTERN)`，并以 `INJECT` 替换入口地址。只有指定的已加载模块唯一、全部可读扫描区间完整、且 pattern 恰好命中一次时才允许执行。零匹配或多匹配会在 script journal、allocation 和写入产生前失败；目标暂停后的 assert 仍会在 allocation 前再次核验解析出的字节。全进程 `aobscan`、AOB 地址运算和 AOB 驱动的多写入计划仍然只可 check。
 
 ## 地址表和 Cheat Engine CT
 
@@ -502,7 +504,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 当前公开 CLI 尚未提供：
 
 - 自动 Pointer Scanner；
-- 通用 Auto Assembler allocation/symbol/AOB/多写入脚本或 Lua 执行；
+- 通用 Auto Assembler allocation/symbol/全进程 AOB/多写入脚本或 Lua 执行；
 - DLL 注入和远程线程注入；
 - speedhack；
 - structure dissect；

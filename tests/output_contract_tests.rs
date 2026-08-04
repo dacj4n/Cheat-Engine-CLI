@@ -947,8 +947,102 @@ fn tutorial_step7_code_injection_and_restore_workflow() {
         ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap(),
         original_entry
     );
+    let script_journal_count = || {
+        std::fs::read_dir(ce::state::root().join("scripts"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| {
+                        entry.path().extension().and_then(|value| value.to_str()) == Some("json")
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let journals_before_rejections = script_journal_count();
+    for (name, pattern, expected_error) in [
+        ("missing", "DE AD BE EF 13 37", "did not match"),
+        ("ambiguous", "90", "ambiguous"),
+    ] {
+        let rejected_script = directory.path().join(format!("step7-aob-{name}.aa"));
+        std::fs::write(
+            &rejected_script,
+            format!(
+                "[ENABLE]\naobscanmodule(INJECT,ce-scene22.exe,{pattern})\nalloc(newmem,4096,INJECT)\nassert(INJECT,{expected})\nnewmem:\ndb 0x83,0x01,0x02\nINJECT:\njmp newmem\n[DISABLE]\nINJECT:\ndb {restore}\ndealloc(newmem)\n"
+            ),
+        )
+        .unwrap();
+        let rejected = Command::new(env!("CARGO_BIN_EXE_ce"))
+            .args(["--process", &pid.to_string(), "script", "enable"])
+            .arg(&rejected_script)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains(expected_error));
+        assert_eq!(script_journal_count(), journals_before_rejections);
+        assert_eq!(
+            ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap(),
+            original_entry
+        );
+    }
     send_trace_command(&mut target, "c");
     wait_for_target_i32(&engine, health_address, 102);
+    assert!(target.try_wait().unwrap().is_none());
+
+    let aob_script = directory.path().join("step7-aob-code-cave.aa");
+    std::fs::write(
+        &aob_script,
+        format!(
+            "[ENABLE]\naobscanmodule(INJECT,ce-scene22.exe,{expected})\nalloc(newmem,4096,INJECT)\nassert(INJECT,{expected})\nnewmem:\ndb 0x83,0x01,0x02\nINJECT:\njmp newmem\n[DISABLE]\nINJECT:\ndb {restore}\ndealloc(newmem)\n"
+        ),
+    )
+    .unwrap();
+    let aob_enabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "enable",
+        ])
+        .arg(&aob_script)
+        .output()
+        .unwrap();
+    assert!(
+        aob_enabled.status.success(),
+        "AOB AA code-cave enable failed: {}",
+        String::from_utf8_lossy(&aob_enabled.stderr)
+    );
+    let aob_enabled: serde_json::Value = serde_json::from_slice(&aob_enabled.stdout).unwrap();
+    assert_eq!(aob_enabled["data"][0]["resolved_address"], writer);
+    let aob_instance_id = aob_enabled["data"][0]["id"].as_str().unwrap();
+    send_trace_command(&mut target, "c");
+    wait_for_target_i32(&engine, health_address, 104);
+
+    let aob_disabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "disable",
+            aob_instance_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        aob_disabled.status.success(),
+        "AOB AA code-cave disable failed: {}",
+        String::from_utf8_lossy(&aob_disabled.stderr)
+    );
+    assert_eq!(
+        ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap(),
+        original_entry
+    );
+    send_trace_command(&mut target, "c");
+    wait_for_target_i32(&engine, health_address, 103);
     assert!(target.try_wait().unwrap().is_none());
     engine.detach().unwrap();
     send_trace_command(&mut target, "q");

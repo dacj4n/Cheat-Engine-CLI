@@ -957,6 +957,63 @@ pub fn aob_scan(
     })
 }
 
+/// Resolve one AOB inside a bounded target range without publishing scan state.
+/// Script execution uses this stricter form so ambiguous or incomplete scans
+/// fail before a transaction journal or target mutation exists.
+pub(crate) fn resolve_unique_aob(
+    target: &process::TargetProcess,
+    pattern: &str,
+    range: (usize, usize),
+) -> Result<u64> {
+    let aob = worker::parse_aob_pattern(pattern).map_err(anyhow::Error::msg)?;
+    if aob.is_empty() {
+        bail!("AOB pattern cannot be empty");
+    }
+    let interrupt_generation = crate::interrupt::generation();
+    let mut regions = enumerate_regions(target, Some(range))?;
+    let mut merged = Vec::<(usize, usize)>::new();
+    for (start, end) in regions.drain(..) {
+        if let Some((_, previous_end)) = merged.last_mut() {
+            if *previous_end == start {
+                *previous_end = end;
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    if merged.is_empty() {
+        bail!("AOB scan range contains no readable target memory");
+    }
+
+    let mut matches = Vec::with_capacity(2);
+    for (start, end) in merged {
+        let outcome = scan_region_windows(
+            target,
+            start,
+            end,
+            1024 * 1024,
+            aob.len().saturating_sub(1),
+            interrupt_generation,
+            |buffer, address, primary_len| {
+                for result in worker::scan_aob_window(buffer, address, &aob, primary_len) {
+                    if matches.len() < 2 {
+                        matches.push(result.address);
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        if outcome.error_count != 0 || outcome.skipped_bytes != 0 {
+            bail!("AOB scan was incomplete because part of the requested module was unreadable");
+        }
+    }
+    match matches.as_slice() {
+        [] => bail!("AOB pattern did not match the requested module"),
+        [address] => Ok(*address as u64),
+        _ => bail!("AOB pattern is ambiguous because it matched more than one address"),
+    }
+}
+
 /// Scan a single region for AOB
 fn aob_scan_region(
     target: &process::TargetProcess,

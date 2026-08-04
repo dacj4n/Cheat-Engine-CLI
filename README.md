@@ -338,7 +338,9 @@ db 0x83,0x29,0x01,0x90,0x90
 dealloc(newmem)
 ```
 
-The code-cave form requires one 4096-byte near allocation, one payload, one entry, matching restore bytes, and an assert covering at least five complete instruction bytes. The shared injection engine appends the return jump automatically. Both forms recheck the assert while the target is stopped, persist a typed script instance linked to the patch journal, and make `script disable ID` recoverable and idempotent. General allocations, symbols, AOB resolution, assembled instruction payloads, multiple entries, and multi-address scripts remain check-only and are rejected before any target mutation.
+The code-cave form requires one 4096-byte near allocation, one payload, one entry, matching restore bytes, and an assert covering at least five complete instruction bytes. The shared injection engine appends the return jump automatically. Both forms recheck the assert while the target is stopped, persist a typed script instance linked to the patch journal, and make `script disable ID` recoverable and idempotent. General allocations, symbols, assembled instruction payloads, multiple entries, and multi-address scripts remain check-only and are rejected before any target mutation.
+
+The same canonical cave may use one leading `aobscanmodule(INJECT,MODULE,PATTERN)` and replace its entry address with `INJECT`. Execution accepts this only when the named loaded module is unambiguous, every readable scan range completes, and the pattern has exactly one match. Zero or multiple matches fail before a script journal, allocation, or write exists; the suspended-target assert still verifies the resolved bytes immediately before allocation. Process-wide `aobscan`, AOB arithmetic, and AOB-driven multi-write plans remain check-only.
 
 ## Address tables and Cheat Engine CT files
 
@@ -502,7 +504,7 @@ Run the long REPL soak separately:
 The following capabilities are not available in the current public CLI yet:
 
 - automatic pointer scanner;
-- general Auto Assembler allocation/symbol/AOB/multi-write scripts or Lua execution;
+- general Auto Assembler allocation/symbol/process-wide-AOB/multi-write scripts or Lua execution;
 - DLL injection or remote-thread injection;
 - speedhack;
 - structure dissect;

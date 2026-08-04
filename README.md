@@ -2,7 +2,7 @@
 
 `ce` is a Windows command-line memory scanner and editor inspired by Cheat Engine's core user-mode workflow. It is designed for local, authorized process inspection and automation with a small, stable command surface and predictable output.
 
-The current development package is `0.2.0`; the latest closed milestone is the `v0.1` tag. v0.2 begins the debugger foundation required for a complete command-line Cheat Engine workflow. The public commands documented below remain the stable v0.1 surface until each new capability passes its real-process and recovery gates.
+The current development package is `0.2.0`; the latest closed milestone is the `v0.1` tag. v0.2 preserves the stable v0.1 commands and adds the first debugger-backed workflow, `trace execute`, after real-process and recovery validation.
 
 ## What it is
 
@@ -22,7 +22,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 190 Rust tests pass with 0 failed and 0 ignored.
+- 192 Rust tests pass with 0 failed and 0 ignored.
 - The independent Windows target suite passes 22/22 real cross-process scenarios.
 - A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
 - 100 attach/detach cycles return HANDLE usage to baseline.
@@ -246,6 +246,19 @@ freeze stop 1
 
 Tasks are owned by their session. Stop, detach, reattach, target exit, Ctrl+C, REPL EOF, and process teardown cancel and join owned tasks. Three consecutive I/O failures move a task to `failed` instead of endlessly printing errors.
 
+## Finite instruction tracing
+
+Capture execution of one instruction address without manually managing debugger state:
+
+```powershell
+ce --process 1234 trace execute game.exe+0x1234 --count 3 --timeout 10000
+ce --process 1234 --output json trace execute 0x7FF612341000 --count 1
+```
+
+`trace execute` automatically attaches the debugger, consumes startup events, owns and restores its INT3 breakpoint, captures the requested finite number of hits, and detaches. Each hit contains its sequence, elapsed milliseconds, thread ID, and instruction address. Table output is compact, JSON is one command-result object, and raw output is one `address<TAB>thread-id` record per hit.
+
+Timeout is a normal finite result: the command succeeds with `timed_out=true` and any partial hits. Ctrl+C is an error with exit code 130, but still runs debugger cleanup. Counts are limited to 10,000 and timeout to one hour. This command traces instruction execution only; data read/write watchpoints are the next debugger increment.
+
 ## Dumps, assembly, and disassembly
 
 ```powershell
@@ -395,6 +408,7 @@ The current CLI cleans abandoned temporary generations and supports `scan reset`
 | `scan next` | Refine the current generation |
 | `scan results`, `scan status`, `scan undo`, `scan reset` | Inspect or manage scan state |
 | `watch` | Emit finite periodic snapshots |
+| `trace execute` | Capture finite instruction-execution breakpoint hits |
 | `freeze start`, `freeze list`, `freeze stop` | Run and manage session-owned value locks |
 | `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
 | `patch write`, `patch nop`, `patch jump` | Apply a verified byte patch |
@@ -440,7 +454,7 @@ Run the long REPL soak separately:
 
 The following capabilities are not available in the current public CLI yet:
 
-- debugger, breakpoints, trace, or “find what accesses/writes this address”;
+- memory-access/write trace and “find what accesses/writes this address” (instruction execution trace is available as `trace execute`);
 - automatic pointer scanner;
 - Auto Assembler or Lua execution;
 - code-cave allocation, DLL injection, or remote-thread injection;
@@ -451,12 +465,12 @@ The following capabilities are not available in the current public CLI yet:
 - background agent or persistent service;
 - PDB/Mono/.NET runtime integration.
 
-These are no longer permanent product exclusions. v0.2 starts with the debugger lifecycle, Windows thread/context ownership, and real-process tests; later increments add debug events, writes/accesses trace, instruction-aware NOP/restore, code injection, Auto Assembler, pointer scanning, structure analysis, and the remaining integrations. No command will be exposed as working before its cleanup, rollback, and E2E requirements pass.
+These are no longer permanent product exclusions. v0.2 now has the debugger lifecycle, Windows thread/context ownership, debug events, software breakpoints, and finite execution trace; later increments add writes/accesses trace, instruction-aware NOP/restore, code injection, Auto Assembler, pointer scanning, structure analysis, and the remaining integrations. No command will be exposed as working before its cleanup, rollback, and E2E requirements pass.
 
 ## v0.2 development order
 
 1. Complete the current DebugSession event-loop hardening and cross-bitness matrix.
-2. Expose the tested software-breakpoint engine through compact debugger orchestration after its public output and cancellation contracts are fixed.
+2. Extend the now-public finite `trace execute` workflow with register snapshots only where they remain compact and scriptable.
 3. Add hardware/guard watchpoints and `trace writes/accesses` with compact table and JSONL output.
 4. Integrate instruction-boundary-safe NOP/restore with stop-the-world patch transactions.
 5. Pass Cheat Engine Tutorial Steps 5 and 6 on real x86/x64 targets before expanding to code injection and pointer scanning.

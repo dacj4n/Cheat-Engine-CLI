@@ -12,6 +12,7 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Debug event loop handles attach, process/thread/module events, exceptions, exactly-once continue, detach, and target exit
 - [x] Ten real debugger attach/detach cycles return HANDLE usage to baseline tolerance without killing the target
 - [x] Software breakpoint and single-step reinsertion leave no INT3 or suspended thread behind
+- [x] Public `trace execute` has bounded capture, timeout, JSON, Ctrl+C, and debugger cleanup contracts
 - [ ] Hardware/guard watchpoints support the first stable `trace writes/accesses` command
 - [ ] Instruction-aware NOP/restore passes the official Tutorial Step 5 gate
 

@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::io::{self, Write};
 use std::str::FromStr;
 
-use crate::cli::app::{Cli, Cmd, FreezeCmd, PatchCmd, ScanCmd, TableCmd, TableSymbolCmd};
+use crate::cli::app::{Cli, Cmd, FreezeCmd, PatchCmd, ScanCmd, TableCmd, TableSymbolCmd, TraceCmd};
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
 use crate::output::OutputFormat;
@@ -92,6 +92,7 @@ fn command_name(command: &Cmd) -> &'static str {
         Cmd::Freeze(_) => "freeze",
         Cmd::Patch(_) => "patch",
         Cmd::Watch { .. } => "watch",
+        Cmd::Trace(_) => "trace",
         Cmd::Dump { .. } => "memory.dump",
         Cmd::Disasm { .. } => "memory.disasm",
         Cmd::Asm { .. } => "asm",
@@ -269,6 +270,7 @@ fn handle_cmd(
             size,
             output,
         )?,
+        Cmd::Trace(trace) => handle_trace(engine, trace, output)?,
         Cmd::Dump { address, count } => {
             let result =
                 crate::engine::dump::hex_dump(engine, resolve_address(engine, &address)?, count)?;
@@ -475,6 +477,76 @@ fn handle_watch(
         );
     }
     Ok(())
+}
+
+fn handle_trace(
+    engine: &crate::engine::Engine,
+    command: TraceCmd,
+    output: OutputFormat,
+) -> Result<()> {
+    let session = engine
+        .active_session()?
+        .context("No process attached. Use --process TARGET or attach in the REPL")?;
+    match command {
+        TraceCmd::Execute {
+            address,
+            count,
+            timeout,
+        } => {
+            let address = resolve_address(engine, &address)? as u64;
+            let result = crate::engine::trace::execute(
+                &session,
+                address,
+                count,
+                std::time::Duration::from_millis(timeout),
+            )?;
+            render_execute_trace(output, &result)
+        }
+    }
+}
+
+fn render_execute_trace(
+    output: OutputFormat,
+    result: &crate::engine::trace::ExecuteTraceResult,
+) -> Result<()> {
+    match output {
+        OutputFormat::Json => crate::output::print_command_result("trace.execute", result),
+        OutputFormat::Raw => {
+            for hit in &result.hits {
+                println!("{}\t{}", hit.instruction_address, hit.thread_id);
+            }
+            Ok(())
+        }
+        OutputFormat::Table => {
+            let status = if result.target_exited {
+                "target exited"
+            } else if result.timed_out {
+                "timeout"
+            } else {
+                "complete"
+            };
+            println!(
+                "Trace {}: {}/{} hits, {} ms ({status})",
+                result.address, result.captured_hits, result.requested_hits, result.duration_ms
+            );
+            if !result.hits.is_empty() {
+                crate::output::print_results(
+                    output,
+                    &result.hits,
+                    &["Seq", "Elapsed (ms)", "Thread", "Instruction"],
+                    |hit| {
+                        vec![
+                            hit.sequence.to_string(),
+                            hit.elapsed_ms.to_string(),
+                            hit.thread_id.to_string(),
+                            hit.instruction_address.clone(),
+                        ]
+                    },
+                );
+            }
+            Ok(())
+        }
+    }
 }
 
 #[derive(Serialize)]

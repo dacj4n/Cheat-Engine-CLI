@@ -14,20 +14,23 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Single-consumer Windows debug event loop with attach, process/thread/module/exception events, explicit continue ownership, safe detach, and target-exit handling.
 - Session-owned debugger lifecycle: replacing or detaching a process session also detaches and joins its debugger worker.
 - Worker-owned software breakpoints with INT3 classification, instruction-pointer rewind, Trap Flag single-step, deterministic re-arm, and peer-thread suspension across the original-byte window.
+- Public finite `trace execute` workflow with automatic debugger startup/cleanup, bounded hit and timeout controls, and compact table/JSON/raw results.
 
 ### Changed
 
 - Package version advanced to `0.2.0` for the first increment of the complete Cheat Engine CLI roadmap.
-- Debugger, trace, instruction-aware patching, Auto Assembler, pointer scanning, and related capabilities are now planned product work rather than permanent exclusions. They remain unavailable as public commands until their safety gates pass.
+- Remaining debugger trace modes, instruction-aware patching, Auto Assembler, pointer scanning, and related capabilities are planned product work rather than permanent exclusions. They remain unavailable as public commands until their safety gates pass.
 
 ### Validation
 
-- 190 Rust tests pass with 0 failed and 0 ignored (twelve new debugger foundation tests over v0.1).
+- 192 Rust tests pass with 0 failed and 0 ignored (fourteen new debugger/trace tests over v0.1).
 - Real Windows worker-thread test proves enumeration, suspension, register/context capture, explicit resume, and continued execution.
 - Unit tests cover valid/invalid debugger state transitions and suspension cleanup with pre-existing suspend counts.
 - Real child-process tests prove process/thread/module/initial-breakpoint delivery, exactly-once continue, detach without killing or stalling the target, and clean process-exit handling.
 - Ten repeated debugger attach/detach cycles return the CLI process HANDLE count to baseline tolerance while the target remains alive.
 - A real optimized target proves repeated software-breakpoint hits, internal single-step consumption, INT3 re-arm, explicit removal, armed detach rollback, and pending-hit detach without losing the interrupted instruction.
+- A real CLI process captures two finite execution hits as one JSON result, reports a no-hit timeout, detaches cleanly in both paths, and leaves the target running.
+- A real CTRL+BREAK cancellation waits until INT3 is armed, returns exit code 130, restores the original byte, detaches, and proves the target can execute the instruction afterward.
 
 ## [0.1.0] - 2026-08-03
 

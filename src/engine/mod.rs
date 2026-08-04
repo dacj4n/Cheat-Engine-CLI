@@ -11,6 +11,7 @@ pub mod patch;
 pub mod process;
 pub mod scan;
 pub mod task;
+pub mod trace;
 pub mod value;
 
 pub use context::{Engine, Session, SessionId, SessionManager};

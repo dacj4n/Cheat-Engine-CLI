@@ -103,6 +103,10 @@ pub enum Cmd {
         size: usize,
     },
 
+    /// Trace target instruction execution
+    #[command(subcommand)]
+    Trace(TraceCmd),
+
     /// Hex and ASCII memory dump
     Dump {
         address: String,
@@ -171,6 +175,20 @@ pub enum FreezeCmd {
     List,
     /// Stop and join one task
     Stop { id: u64 },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TraceCmd {
+    /// Break when an instruction address executes
+    Execute {
+        address: String,
+        /// Number of breakpoint hits to capture
+        #[arg(long, default_value = "1", value_parser = parse_trace_count)]
+        count: u64,
+        /// Overall debugger startup and capture timeout in milliseconds
+        #[arg(long, default_value = "10000", value_parser = parse_trace_timeout)]
+        timeout: u64,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -316,6 +334,24 @@ fn parse_positive_usize(value: &str) -> Result<usize, String> {
         Ok(value)
     } else {
         Err("value must be greater than zero".to_string())
+    }
+}
+
+fn parse_trace_count(value: &str) -> Result<u64, String> {
+    let value = parse_positive_u64(value)?;
+    if value <= 10_000 {
+        Ok(value)
+    } else {
+        Err("trace count must not exceed 10000".to_string())
+    }
+}
+
+fn parse_trace_timeout(value: &str) -> Result<u64, String> {
+    let value = parse_positive_u64(value)?;
+    if value <= 3_600_000 {
+        Ok(value)
+    } else {
+        Err("trace timeout must not exceed 3600000 milliseconds".to_string())
     }
 }
 

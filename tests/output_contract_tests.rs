@@ -116,6 +116,38 @@ fn start_pointer_target() -> (ManagedChild, u32, String, String) {
     panic!("ce-scene21.exe did not publish pointer state");
 }
 
+fn start_injection_target() -> (ManagedChild, u32, String, String) {
+    configure_test_state();
+    let info_path = unique_output_path("output_contract_injection", "txt");
+    let mut command = Command::new(test_target_exe("ce-scene22"));
+    command
+        .arg(&info_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = ManagedChild::spawn_with_cleanup(&mut command, [info_path.clone()])
+        .expect("failed to start ce-scene22.exe");
+    let pid = child.id();
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(100));
+        if let Ok(content) = std::fs::read_to_string(&info_path) {
+            let fields: std::collections::HashMap<_, _> = content
+                .lines()
+                .skip(1)
+                .filter_map(|line| line.split_once(':'))
+                .map(|(name, value)| (name, value.to_owned()))
+                .collect();
+            if let (Some(health), Some(writer)) = (fields.get("health"), fields.get("writer")) {
+                return (child, pid, health.clone(), writer.clone());
+            }
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("ce-scene22.exe exited before publishing injection state: {status}");
+        }
+    }
+    panic!("ce-scene22.exe did not publish injection state");
+}
+
 fn send_trace_command(target: &mut ManagedChild, command: &str) {
     let stdin = target.stdin.as_mut().expect("trace target stdin is piped");
     writeln!(stdin, "{command}").unwrap();
@@ -556,6 +588,74 @@ fn tutorial_step6_access_context_pointer_scan_and_relocation_freeze_workflow() {
     let relocated = resolved.resolve(&engine).unwrap();
     assert_ne!(format!("0x{relocated:X}"), initial_value);
     assert_eq!(read_target_i32(&engine, relocated), 5000);
+    engine.detach().unwrap();
+    send_trace_command(&mut target, "q");
+}
+
+#[test]
+fn tutorial_step7_code_injection_and_restore_workflow() {
+    let (mut target, pid, health, writer) = start_injection_target();
+    let health_address = u64::from_str_radix(health.trim_start_matches("0x"), 16).unwrap();
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(pid).unwrap();
+
+    let applied = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "patch",
+            "inject",
+            &writer,
+            "83",
+            "01",
+            "02",
+            "--overwrite",
+            "5",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        applied.status.success(),
+        "code injection failed: {}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let applied: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(applied["command"], "patch.inject");
+    assert_eq!(applied["data"][0]["state"], "applied");
+    let patch_id = applied["data"][0]["id"].as_str().unwrap();
+    let cave = applied["data"][0]["allocation"]["address"]
+        .as_str()
+        .unwrap();
+    let cave_address = u64::from_str_radix(cave.trim_start_matches("0x"), 16).unwrap();
+
+    send_trace_command(&mut target, "c");
+    wait_for_target_i32(&engine, health_address, 102);
+    assert!(target.try_wait().unwrap().is_none());
+
+    let restored = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "patch",
+            "restore",
+            patch_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "injection restore failed: {}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    assert!(ce::engine::memory::read_raw(&engine, cave_address as usize, 1).is_err());
+
+    send_trace_command(&mut target, "c");
+    wait_for_target_i32(&engine, health_address, 101);
+    assert!(target.try_wait().unwrap().is_none());
     engine.detach().unwrap();
     send_trace_command(&mut target, "q");
 }

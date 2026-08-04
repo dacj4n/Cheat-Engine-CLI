@@ -292,6 +292,8 @@ ce --process 1234 patch nop game.exe+0x1000
 ce --process 1234 patch nop game.exe+0x1000 --instructions 2
 ce --process 1234 patch nop game.exe+0x1000 --count 5
 ce --process 1234 patch jump game.exe+0x1000 game.exe+0x2000 --overwrite 5
+ce --process 1234 patch inject game.exe+0x1000 83 01 02 --overwrite 5
+ce --process 1234 patch inject game.exe+0x1000 50 58 --overwrite 5 --preserve-original
 ce --process 1234 patch list
 ce --process 1234 patch restore PATCH_ID
 ```
@@ -312,7 +314,9 @@ Patch 操作会：
 
 Windows backend 的 apply、apply 失败回滚、restore 和 restore 失败回滚都会在所有实时目标线程停止期间完成。线程发现会重复到快照稳定，保留已有 suspend count，遇到不可访问的实时线程会拒绝不安全写入，并按逆序恢复。本身不提供线程能力的 backend 仍保留内存事务契约，但不宣称具备 stop-the-world 保证。
 
-`patch jump` 只生成可以直接编码的相对跳转并填充 NOP，不会分配 code cave、注入 DLL 或执行 Auto Assembler。
+`patch jump` 只生成可以直接编码的相对跳转并填充 NOP。`patch inject` 接收显式机器码 payload，在相对跳转可达范围内分配私有读写 cave，写入并校验后改成执行/只读，重定向完整源指令并追加回跳。`--preserve-original` 会让 iced-x86 在 payload 后安全重定位被覆盖的原指令；不指定时由 payload 替代原逻辑。
+
+入口字节与 cave 分配共用同一份持久 journal。restore 会停止目标、先恢复入口、确认所有暂停线程的 instruction pointer 均已离开 cave，之后才释放内存。如果线程仍在退出 cave，restore 会保留并继续跟踪该分配，要求稍后重试，不会在线程脚下释放可执行内存。当前 payload 有意采用明确的原始字节；`patch inject` 不解析 Auto Assembler 脚本，也不创建远程线程或注入 DLL。
 
 ## 地址表和 Cheat Engine CT
 
@@ -432,7 +436,7 @@ JSON 成功 envelope：
 | `trace writes`、`trace accesses` | 定位写入或访问指定地址的指令 |
 | `freeze start`、`freeze list`、`freeze stop` | 运行和管理 Session 所有的数值锁定任务 |
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
-| `patch write`、`patch nop`、`patch jump` | 应用经过验证的字节补丁 |
+| `patch write`、`patch nop`、`patch jump`、`patch inject` | 应用或恢复经过验证的事务式补丁与 code cave |
 | `patch list`、`patch restore` | 查看和恢复 patch journal |
 | `table` | 管理内部地址表和安全 CT 导入导出 |
 | `completion` | 生成 PowerShell 补全 |
@@ -477,7 +481,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 
 - 自动 Pointer Scanner；
 - Auto Assembler 或 Lua 执行；
-- code cave 分配、DLL 注入和远程线程注入；
+- DLL 注入和远程线程注入；
 - speedhack；
 - structure dissect；
 - 内核驱动或受保护进程绕过；
@@ -485,13 +489,13 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 - 后台 agent 或常驻服务；
 - PDB、Mono 或 .NET runtime 集成。
 
-这些能力不再是永久排除的产品范围。v0.2 现已具备 debugger 生命周期、Windows 线程/context 所有权、debug event、可恢复的软件与硬件断点、有限 execute/write/access trace、指令安全 NOP/恢复，以及手工指针发现工作流。后续增量依次加入代码注入、Auto Assembler、自动 Pointer Scanner、结构分析及其他集成。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
+这些能力不再是永久排除的产品范围。v0.2 现已具备 debugger 生命周期、Windows 线程/context 所有权、debug event、可恢复的软件与硬件断点、有限 execute/write/access trace、指令安全 NOP/恢复、手工指针发现工作流，以及可恢复的原始字节代码注入。后续增量依次加入安全 Auto Assembler 层、自动 Pointer Scanner、结构分析及其他集成。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
 
 ## v0.2 开发顺序
 
-1. 对随附的官方 Cheat Engine Tutorial 执行 Step 5、6 人工门槛；等价的优化目标 trace/NOP 和访问上下文/指针迁移自动门槛已经通过。
-2. 实现 Tutorial Step 7 所需的 code cave 注入工作流，再加入真实 i686/WOW64 门槛。
-3. 加入注入回滚，以及后续 Tutorial 所需的安全 Auto Assembler 子集。
+1. 对随附的官方 Cheat Engine Tutorial 执行 Step 5-7 人工门槛；等价的优化目标 trace/NOP、指针迁移和代码注入自动门槛已经通过。
+2. 加入真实 i686/WOW64 注入与 debugger 门槛。
+3. 在可恢复注入事务之上实现安全 Auto Assembler 子集。
 4. 在结构/runtime 集成前完成自动 Pointer Scanner 和 pointer map 持久化。
 
 ## 文档索引

@@ -394,6 +394,24 @@ fn handle_patch(
             )?;
             render_patch_records(output, "patch.jump", &[patch_view_for_result(record)])
         }
+        PatchCmd::Inject {
+            address,
+            bytes,
+            overwrite,
+            preserve_original,
+        } => {
+            let payload = crate::engine::patch::parse_hex(&bytes.join(" "))?;
+            let record = crate::engine::patch::inject(
+                engine,
+                crate::engine::patch::InjectionRequest {
+                    address_expression: address,
+                    overwrite,
+                    payload,
+                    preserve_original,
+                },
+            )?;
+            render_patch_records(output, "patch.inject", &[patch_view_for_result(record)])
+        }
         PatchCmd::List => {
             let patches = crate::engine::patch::list(engine)?;
             render_patch_records(output, "patch.list", &patches)
@@ -426,7 +444,7 @@ fn render_patch_records(
         output,
         patches,
         &[
-            "ID", "State", "Target", "Address", "Bytes", "Status", "Error",
+            "ID", "State", "Target", "Address", "Cave", "Bytes", "Status", "Error",
         ],
         |patch| {
             vec![
@@ -434,6 +452,12 @@ fn render_patch_records(
                 patch.record.state.as_str().to_string(),
                 patch.record.target.pid.to_string(),
                 patch.record.resolved_address.clone(),
+                patch
+                    .record
+                    .allocation
+                    .as_ref()
+                    .map(|allocation| allocation.address.clone())
+                    .unwrap_or_else(|| "-".into()),
                 patch.record.patched_bytes.clone(),
                 patch.target_status.to_string(),
                 patch

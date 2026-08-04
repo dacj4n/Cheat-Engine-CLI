@@ -354,6 +354,17 @@ impl SuspendedThreadSet {
         self.threads.is_empty()
     }
 
+    pub fn instruction_pointers(&self) -> Result<Vec<(u32, u64)>> {
+        self.threads
+            .iter()
+            .map(|thread| {
+                thread
+                    .context()
+                    .map(|context| (thread.id(), context.instruction_pointer))
+            })
+            .collect()
+    }
+
     pub fn resume(mut self) -> Result<()> {
         let mut errors = Vec::new();
         while let Some(thread) = self.threads.pop() {

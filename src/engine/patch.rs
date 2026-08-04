@@ -17,14 +17,18 @@ use windows::Win32::Storage::FileSystem::{
 };
 
 use crate::engine::address::AddressExpression;
-use crate::engine::backend::{MemoryProtection, ProtectionRegion, TargetIdentity};
+use crate::engine::backend::{
+    MemoryProtection, ProtectionRegion, RemoteAllocation, TargetIdentity,
+};
 use crate::engine::context::Engine;
 use crate::engine::debug::SuspendedThreadSet;
 use crate::engine::process::TargetProcess;
 
 const PATCH_SCHEMA_VERSION: u32 = 1;
 const PATCH_WRITE_PROTECTION: MemoryProtection = MemoryProtection(0x40); // PAGE_EXECUTE_READWRITE
+const CAVE_EXECUTE_PROTECTION: MemoryProtection = MemoryProtection(0x20); // PAGE_EXECUTE_READ
 const MAX_PATCH_BYTES: usize = 1024 * 1024;
+const CODE_CAVE_SIZE: usize = 0x1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,6 +66,15 @@ pub struct PatchRecord {
     pub updated_at_unix_ms: u64,
     pub state: PatchState,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocation: Option<PatchAllocation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchAllocation {
+    pub address: String,
+    pub reserved_size: usize,
+    pub code_size: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,6 +89,14 @@ pub struct PatchRequest {
     pub address_expression: String,
     pub expected_address: Option<u64>,
     pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct InjectionRequest {
+    pub address_expression: String,
+    pub overwrite: usize,
+    pub payload: Vec<u8>,
+    pub preserve_original: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +234,7 @@ pub fn apply(engine: &Engine, request: PatchRequest) -> Result<PatchRecord> {
         updated_at_unix_ms: now,
         state: PatchState::Prepared,
         last_error: None,
+        allocation: None,
     };
     create_record(&record)?;
 
@@ -285,6 +307,237 @@ pub fn apply(engine: &Engine, request: PatchRequest) -> Result<PatchRecord> {
     }
 }
 
+pub fn inject(engine: &Engine, request: InjectionRequest) -> Result<PatchRecord> {
+    validate_patch_bytes(&request.payload)?;
+    if request.overwrite < 5 {
+        bail!("Code injection overwrite must be at least 5 bytes");
+    }
+    let session = engine
+        .active_session()?
+        .context("No process attached. Use --process TARGET or attach in the REPL")?;
+    let target = session.target();
+    let identity = target.identity();
+    let expression = AddressExpression::from_str(&request.address_expression)
+        .context("Invalid injection address expression")?;
+    let address = expression.resolve_for_session(&session)?;
+    let bitness = if target.info().is_64bit { 64 } else { 32 };
+    let original = read_complete(&target, address, request.overwrite)?;
+    decode_nop_length(
+        bitness,
+        address,
+        &original,
+        NopLength::Bytes(request.overwrite),
+    )?;
+    let protections = target
+        .backend()
+        .protection_regions(address, request.overwrite)?;
+    validate_protection_cover(address, request.overwrite, &protections)?;
+
+    let _lock = RepositoryLock::acquire()?;
+    let suspensions = suspend_target_threads(&target)
+        .context("Injection did not start because the target could not be stopped")?;
+    let allocation = match target.backend().allocate_near(address, CODE_CAVE_SIZE) {
+        Ok(allocation) => allocation,
+        Err(error) => {
+            let _ = resume_target_threads(suspensions);
+            return Err(error).context("Failed to allocate a nearby code cave");
+        }
+    };
+    let cave = match build_code_cave(
+        bitness,
+        address,
+        &original,
+        allocation.address,
+        &request.payload,
+        request.preserve_original,
+    ) {
+        Ok(cave) if cave.len() <= allocation.size => cave,
+        Ok(cave) => {
+            let _ = target.backend().free_allocation(allocation);
+            let _ = resume_target_threads(suspensions);
+            bail!(
+                "Generated code cave requires {} bytes but only {} were reserved",
+                cave.len(),
+                allocation.size
+            );
+        }
+        Err(error) => {
+            let _ = target.backend().free_allocation(allocation);
+            let _ = resume_target_threads(suspensions);
+            return Err(error).context("Failed to encode code cave");
+        }
+    };
+    let mut entry = match crate::engine::asm::assemble_jump(address, allocation.address, bitness) {
+        Ok(entry) => entry,
+        Err(error) => {
+            let release = target.backend().free_allocation(allocation);
+            let resume = resume_target_threads(suspensions);
+            return Err(error).context(format!(
+                "Failed to encode code-cave entry jump; cave release: {}; target resume: {}",
+                result_status(&release),
+                result_status(&resume)
+            ));
+        }
+    };
+    if entry.len() > request.overwrite {
+        let _ = target.backend().free_allocation(allocation);
+        let _ = resume_target_threads(suspensions);
+        bail!("Code cave is outside the entry jump range");
+    }
+    entry.resize(request.overwrite, 0x90);
+
+    let now = unix_millis();
+    let mut record = PatchRecord {
+        schema_version: PATCH_SCHEMA_VERSION,
+        id: next_patch_id(&identity),
+        target: identity,
+        address_expression: request.address_expression,
+        resolved_address: format!("0x{address:X}"),
+        original_bytes: format_hex(&original),
+        patched_bytes: format_hex(&entry),
+        protections,
+        created_at_unix_ms: now,
+        updated_at_unix_ms: now,
+        state: PatchState::Prepared,
+        last_error: None,
+        allocation: Some(PatchAllocation {
+            address: format!("0x{:X}", allocation.address),
+            reserved_size: allocation.size,
+            code_size: cave.len(),
+        }),
+    };
+    if let Err(error) = create_record(&record) {
+        let _ = target.backend().free_allocation(allocation);
+        let _ = resume_target_threads(suspensions);
+        return Err(error);
+    }
+
+    let application = (|| -> Result<()> {
+        crate::engine::memory::write_raw_with_target(
+            &target,
+            usize::try_from(allocation.address)?,
+            &cave,
+        )?;
+        if read_complete(&target, allocation.address, cave.len())? != cave {
+            bail!("Code cave read-back verification failed");
+        }
+        let previous = target.backend().protect(
+            allocation.address,
+            allocation.size,
+            CAVE_EXECUTE_PROTECTION,
+        )?;
+        if previous != MemoryProtection(0x04) {
+            bail!("Code cave protection changed before publication");
+        }
+        target
+            .backend()
+            .flush_instruction_cache(allocation.address, cave.len())?;
+        write_transactional(
+            &target,
+            usize::try_from(address)?,
+            &entry,
+            &record.protections,
+        )
+    })();
+
+    match application {
+        Ok(()) => {
+            if let Err(error) = resume_target_threads(suspensions) {
+                record.state = PatchState::Unknown;
+                record.last_error = Some(format!(
+                    "injection applied but target resume failed: {error:#}"
+                ));
+                record.updated_at_unix_ms = unix_millis();
+                update_record(&record)?;
+                return Err(error)
+                    .context(format!("Injection {} target recovery failed", record.id));
+            }
+            record.state = PatchState::Applied;
+            record.updated_at_unix_ms = unix_millis();
+            update_record(&record)?;
+            Ok(record)
+        }
+        Err(error) => {
+            let rollback = write_transactional(
+                &target,
+                usize::try_from(address)?,
+                &original,
+                &record.protections,
+            );
+            let release = target.backend().free_allocation(allocation);
+            let resume = resume_target_threads(suspensions);
+            record.state = if rollback.is_ok() && release.is_ok() && resume.is_ok() {
+                PatchState::FailedRolledBack
+            } else {
+                PatchState::Unknown
+            };
+            record.last_error = Some(format!(
+                "injection failed: {error:#}; rollback: {}; cave release: {}; target resume: {}",
+                result_status(&rollback),
+                result_status(&release),
+                result_status(&resume)
+            ));
+            record.updated_at_unix_ms = unix_millis();
+            update_record(&record)?;
+            bail!(
+                "Injection {} failed with state {}: {}",
+                record.id,
+                record.state.as_str(),
+                record.last_error.as_deref().unwrap_or("unknown error")
+            );
+        }
+    }
+}
+
+fn build_code_cave(
+    bitness: u32,
+    source: u64,
+    original: &[u8],
+    cave: u64,
+    payload: &[u8],
+    preserve_original: bool,
+) -> Result<Vec<u8>> {
+    use iced_x86::{BlockEncoder, BlockEncoderOptions, Decoder, DecoderOptions, InstructionBlock};
+
+    let mut bytes = payload.to_vec();
+    if preserve_original {
+        let relocated_ip = cave
+            .checked_add(u64::try_from(bytes.len())?)
+            .context("Code cave address overflow")?;
+        let mut decoder = Decoder::with_ip(bitness, original, source, DecoderOptions::NONE);
+        let instructions = decoder.iter().collect::<Vec<_>>();
+        if instructions
+            .iter()
+            .any(|instruction| instruction.is_invalid())
+        {
+            bail!("Cannot relocate an invalid overwritten instruction");
+        }
+        let block = InstructionBlock::new(&instructions, relocated_ip);
+        let relocated = BlockEncoder::encode(bitness, block, BlockEncoderOptions::NONE)
+            .context("Overwritten instructions cannot be relocated safely")?;
+        bytes.extend_from_slice(&relocated.code_buffer);
+    }
+    let return_origin = cave
+        .checked_add(u64::try_from(bytes.len())?)
+        .context("Code cave address overflow")?;
+    let return_target = source
+        .checked_add(u64::try_from(original.len())?)
+        .context("Injection return address overflow")?;
+    bytes.extend_from_slice(&crate::engine::asm::assemble_jump(
+        return_origin,
+        return_target,
+        bitness,
+    )?);
+    Ok(bytes)
+}
+
+fn result_status(result: &Result<()>) -> String {
+    result
+        .as_ref()
+        .map(|_| "succeeded".to_string())
+        .unwrap_or_else(|error| format!("failed: {error:#}"))
+}
+
 pub fn restore(engine: &Engine, id: &str, force: bool) -> Result<PatchRecord> {
     let session = engine
         .active_session()?
@@ -302,6 +555,28 @@ pub fn restore(engine: &Engine, id: &str, force: bool) -> Result<PatchRecord> {
     let patched = parse_hex(&record.patched_bytes)?;
     let current = read_complete(&target, address as u64, original.len())?;
     if current == original {
+        let allocation_already_released = matches!(
+            record.state,
+            PatchState::Restored | PatchState::FailedRolledBack
+        );
+        if record.allocation.is_some() && !allocation_already_released {
+            let suspensions = suspend_target_threads(&target)
+                .with_context(|| format!("Patch {id} code cave cleanup did not start"))?;
+            let release = ensure_allocation_is_idle(&suspensions, &record)
+                .and_then(|()| release_record_allocation(&target, &record));
+            let resume = resume_target_threads(suspensions);
+            if let Err(error) = release {
+                record.state = PatchState::Unknown;
+                record.updated_at_unix_ms = unix_millis();
+                record.last_error = Some(format!(
+                    "entry bytes were already restored but code cave release failed: {error:#}; target resume: {}",
+                    result_status(&resume)
+                ));
+                update_record(&record)?;
+                return Err(error).with_context(|| format!("Patch {id} code cave cleanup failed"));
+            }
+            resume.with_context(|| format!("Patch {id} target recovery failed"))?;
+        }
         record.state = PatchState::Restored;
         record.updated_at_unix_ms = unix_millis();
         record.last_error = None;
@@ -356,11 +631,24 @@ pub fn restore(engine: &Engine, id: &str, force: bool) -> Result<PatchRecord> {
         update_record(&record)?;
         return Err(error).with_context(|| format!("Patch {id} restore failed"));
     }
-    if let Err(error) = resume_target_threads(suspensions) {
+    let release = ensure_allocation_is_idle(&suspensions, &record)
+        .and_then(|()| release_record_allocation(&target, &record));
+    let resume = resume_target_threads(suspensions);
+    if let Err(error) = release {
         record.state = PatchState::Unknown;
         record.updated_at_unix_ms = unix_millis();
         record.last_error = Some(format!(
-            "original bytes were restored but target resume failed: {error:#}"
+            "original bytes were restored but code cave release failed: {error:#}; target resume: {}",
+            result_status(&resume)
+        ));
+        update_record(&record)?;
+        return Err(error).with_context(|| format!("Patch {id} code cave cleanup failed"));
+    }
+    if let Err(error) = resume {
+        record.state = PatchState::Unknown;
+        record.updated_at_unix_ms = unix_millis();
+        record.last_error = Some(format!(
+            "original bytes and code cave were restored but target resume failed: {error:#}"
         ));
         update_record(&record)?;
         return Err(error).with_context(|| format!("Patch {id} target recovery failed"));
@@ -434,6 +722,28 @@ fn recover_prepared_record(record: &mut PatchRecord, engine: &Engine) -> Result<
     let patched = parse_hex(&record.patched_bytes)?;
     let current = read_complete(&target, address as u64, original.len())?;
     if current == original {
+        let suspensions = suspend_target_threads(&target);
+        let release = suspensions
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error:#}"))
+            .and_then(|suspensions| ensure_allocation_is_idle(suspensions, record))
+            .and_then(|()| release_record_allocation(&target, record));
+        let resume = suspensions.and_then(resume_target_threads);
+        if let Err(error) = release {
+            record.state = PatchState::Unknown;
+            record.last_error = Some(format!(
+                "Interrupted apply left original bytes but code cave cleanup failed: {error:#}; target resume: {}",
+                result_status(&resume)
+            ));
+            return Ok(());
+        }
+        if let Err(error) = resume {
+            record.state = PatchState::Unknown;
+            record.last_error = Some(format!(
+                "Interrupted apply cleanup succeeded but target resume failed: {error:#}"
+            ));
+            return Ok(());
+        }
         record.state = PatchState::FailedRolledBack;
         record.last_error = Some(
             "Interrupted apply left the original bytes unchanged; no restore is required".into(),
@@ -450,6 +760,49 @@ fn recover_prepared_record(record: &mut PatchRecord, engine: &Engine) -> Result<
             Some("Interrupted apply conflicts with both original and patched journal bytes".into());
     }
     Ok(())
+}
+
+fn release_record_allocation(target: &TargetProcess, record: &PatchRecord) -> Result<()> {
+    let Some(allocation) = &record.allocation else {
+        return Ok(());
+    };
+    target.backend().free_allocation(RemoteAllocation {
+        address: u64::try_from(parse_resolved_address(&allocation.address)?)?,
+        size: allocation.reserved_size,
+    })
+}
+
+fn ensure_allocation_is_idle(
+    suspensions: &Option<SuspendedThreadSet>,
+    record: &PatchRecord,
+) -> Result<()> {
+    let Some(allocation) = &record.allocation else {
+        return Ok(());
+    };
+    let suspended = suspensions
+        .as_ref()
+        .context("Cannot verify code cave ownership without target-thread suspension")?;
+    let start = u64::try_from(parse_resolved_address(&allocation.address)?)?;
+    let end = start
+        .checked_add(u64::try_from(allocation.reserved_size)?)
+        .context("Code cave range overflow")?;
+    let active = suspended
+        .instruction_pointers()?
+        .into_iter()
+        .filter(|(_, ip)| *ip >= start && *ip < end)
+        .collect::<Vec<_>>();
+    if active.is_empty() {
+        Ok(())
+    } else {
+        bail!(
+            "Code cave is still executing on thread(s) {}; entry bytes were restored, retry restore after execution leaves the cave",
+            active
+                .iter()
+                .map(|(thread, _)| thread.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
 }
 
 fn write_transactional(
@@ -663,6 +1016,15 @@ fn validate_record(record: &PatchRecord) -> Result<()> {
     let patched = parse_hex(&record.patched_bytes)?;
     if original.is_empty() || original.len() != patched.len() {
         bail!("Patch journal byte lengths are invalid");
+    }
+    if let Some(allocation) = &record.allocation {
+        let _ = parse_resolved_address(&allocation.address)?;
+        if allocation.reserved_size == 0
+            || allocation.code_size == 0
+            || allocation.code_size > allocation.reserved_size
+        {
+            bail!("Patch journal code cave sizes are invalid");
+        }
     }
     Ok(())
 }
@@ -879,5 +1241,19 @@ mod tests {
         );
         assert!(decode_nop_length(64, 0x1000, &code[..5], NopLength::Bytes(5)).is_err());
         assert!(decode_nop_length(64, 0x1000, &[0x0F], NopLength::Bytes(1)).is_err());
+    }
+
+    #[test]
+    fn code_cave_can_replace_or_relocate_complete_original_instructions() {
+        let original = [0x83, 0x29, 0x01, 0x90, 0x90];
+        let replacement =
+            build_code_cave(64, 0x1000, &original, 0x2000, &[0x83, 0x01, 0x02], false).unwrap();
+        assert_eq!(&replacement[..3], &[0x83, 0x01, 0x02]);
+        assert_eq!(replacement.len(), 8);
+
+        let preserved = build_code_cave(64, 0x1000, &original, 0x2000, &[0x90], true).unwrap();
+        assert_eq!(preserved[0], 0x90);
+        assert_eq!(&preserved[1..6], &original);
+        assert_eq!(preserved.len(), 11);
     }
 }

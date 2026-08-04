@@ -292,6 +292,8 @@ ce --process 1234 patch nop game.exe+0x1000
 ce --process 1234 patch nop game.exe+0x1000 --instructions 2
 ce --process 1234 patch nop game.exe+0x1000 --count 5
 ce --process 1234 patch jump game.exe+0x1000 game.exe+0x2000 --overwrite 5
+ce --process 1234 patch inject game.exe+0x1000 83 01 02 --overwrite 5
+ce --process 1234 patch inject game.exe+0x1000 50 58 --overwrite 5 --preserve-original
 ce --process 1234 patch list
 ce --process 1234 patch restore PATCH_ID
 ```
@@ -312,7 +314,9 @@ Patch operations:
 
 On the Windows backend, apply, failed-apply rollback, restore, and failed-restore rollback all run while every live target thread is stopped. Thread discovery repeats until the snapshot is stable, preserves pre-existing suspend counts, rejects inaccessible live threads instead of patching unsafely, and resumes in reverse order. Backends without thread capabilities retain the memory transaction contract but cannot claim this stop-the-world guarantee.
 
-`patch jump` only emits a directly encodable relative jump and NOP padding. It does not allocate a code cave, inject a DLL, or execute Auto Assembler scripts.
+`patch jump` only emits a directly encodable relative jump and NOP padding. `patch inject` accepts an explicit machine-code payload, allocates a private read/write cave within relative-branch range, writes and verifies it, changes it to execute/read, redirects the complete source instructions, and appends a return jump. `--preserve-original` asks iced-x86 to relocate the overwritten instructions after the payload; without it, the payload replaces them.
+
+The entry bytes and cave allocation share one persistent journal. Restore stops the target, restores the entry first, verifies that no suspended instruction pointer remains inside the cave, and only then releases it. If a thread is still leaving the cave, restore keeps the allocation tracked and asks for a retry instead of freeing executable memory underneath that thread. Raw payload bytes are intentionally explicit at this stage; `patch inject` does not parse Auto Assembler scripts, start a remote thread, or inject a DLL.
 
 ## Address tables and Cheat Engine CT files
 
@@ -432,7 +436,7 @@ The current CLI cleans abandoned temporary generations and supports `scan reset`
 | `trace writes`, `trace accesses` | Identify instructions that write or access an address |
 | `freeze start`, `freeze list`, `freeze stop` | Run and manage session-owned value locks |
 | `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
-| `patch write`, `patch nop`, `patch jump` | Apply a verified byte patch |
+| `patch write`, `patch nop`, `patch jump`, `patch inject` | Apply or restore verified transactional patches and code caves |
 | `patch list`, `patch restore` | Inspect and restore patch journals |
 | `table` | Manage internal address tables and safe CT import/export |
 | `completion` | Generate PowerShell completion |
@@ -477,7 +481,7 @@ The following capabilities are not available in the current public CLI yet:
 
 - automatic pointer scanner;
 - Auto Assembler or Lua execution;
-- code-cave allocation, DLL injection, or remote-thread injection;
+- DLL injection or remote-thread injection;
 - speedhack;
 - structure dissect;
 - kernel driver or protected-process bypass;
@@ -485,13 +489,13 @@ The following capabilities are not available in the current public CLI yet:
 - background agent or persistent service;
 - PDB/Mono/.NET runtime integration.
 
-These are no longer permanent product exclusions. v0.2 now has the debugger lifecycle, Windows thread/context ownership, debug events, recoverable software and hardware breakpoints, finite execute/write/access trace, instruction-safe NOP/restore, and a manual pointer-discovery workflow. Later increments add code injection, Auto Assembler, automatic pointer scanning, structure analysis, and the remaining integrations. No command will be exposed as working before its cleanup, rollback, and E2E requirements pass.
+These are no longer permanent product exclusions. v0.2 now has the debugger lifecycle, Windows thread/context ownership, debug events, recoverable software and hardware breakpoints, finite execute/write/access trace, instruction-safe NOP/restore, a manual pointer-discovery workflow, and recoverable raw-byte code injection. Later increments add a safe Auto Assembler layer, automatic pointer scanning, structure analysis, and the remaining integrations. No command will be exposed as working before its cleanup, rollback, and E2E requirements pass.
 
 ## v0.2 development order
 
-1. Run the packaged official Cheat Engine Tutorial Steps 5 and 6 manually; equivalent optimized automated trace/NOP and access-context/pointer-relocation gates now pass.
-2. Implement the code-cave injection workflow required for Tutorial Step 7, then add the real i686/WOW64 gate.
-3. Add injection rollback and the safe Auto Assembler subset needed by later Tutorial steps.
+1. Run the packaged official Cheat Engine Tutorial Steps 5-7 manually; equivalent optimized automated trace/NOP, pointer-relocation, and code-injection gates now pass.
+2. Add the real i686/WOW64 injection and debugger gate.
+3. Build the safe Auto Assembler subset on the recoverable injection transaction.
 4. Add automatic pointer scanning and pointer-map persistence before structure/runtime integrations.
 
 ## Documentation

@@ -242,6 +242,19 @@ pub enum PatchCmd {
         #[arg(long, default_value = "5", value_parser = parse_patch_size)]
         overwrite: usize,
     },
+    /// Redirect execution through a nearby recoverable code cave
+    Inject {
+        address: String,
+        /// Raw payload bytes executed before returning to the original flow
+        #[arg(required = true)]
+        bytes: Vec<String>,
+        /// Complete instruction bytes replaced by the entry jump
+        #[arg(long, default_value = "5", value_parser = parse_patch_size)]
+        overwrite: usize,
+        /// Relocate and execute overwritten instructions after the payload
+        #[arg(long)]
+        preserve_original: bool,
+    },
     /// List persistent patch journals
     List,
     /// Restore a patch by journal ID

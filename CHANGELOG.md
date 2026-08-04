@@ -20,6 +20,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Data trace hits now report the effective memory address, access width/type, displacement, and available base/index register values so pointer candidates can be investigated without exposing extra debugger plumbing commands.
 - Stable-snapshot stop-the-world patch guard that suspends every live Windows target thread, preserves pre-existing suspend counts, and covers apply, rollback, restore, and restore rollback.
 - Instruction-aware `patch nop` planning with a one-instruction default, explicit instruction counts, and boundary validation for legacy byte counts and jump overwrite ranges.
+- Public `patch inject` code-cave workflow with nearby remote allocation, W^X publication, optional iced-x86 relocation of overwritten instructions, persistent allocation metadata, stop-the-world entry mutation, instruction-pointer-aware restore, and cave release.
 
 ### Changed
 
@@ -28,7 +29,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 200 Rust tests pass with 0 failed and 0 ignored (twenty-two new debugger/trace/patch/pointer-workflow tests over v0.1).
+- 202 Rust tests pass with 0 failed and 0 ignored (twenty-four new debugger/trace/patch/pointer/injection-workflow tests over v0.1).
 - Real Windows worker-thread test proves enumeration, suspension, register/context capture, explicit resume, and continued execution.
 - Unit tests cover valid/invalid debugger state transitions and suspension cleanup with pre-existing suspend counts.
 - Real child-process tests prove process/thread/module/initial-breakpoint delivery, exactly-once continue, detach without killing or stalling the target, and clean process-exit handling.
@@ -40,6 +41,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Real CLI tests resolve the instructions that write and access a watched address, preserve the target across consecutive trace sessions, and prove DR cleanup after normal completion, no-hit timeout, and CTRL+BREAK cancellation.
 - An optimized real-process Tutorial Step 5 equivalent traces the health write, rejects a split-instruction byte count, NOPs the complete writer, proves the value no longer changes, restores the journal, and proves normal behavior returns.
 - An optimized real-process Tutorial Step 6 equivalent identifies the accessed pointee and its base register, finds the module-owned pointer slot through the public exact pointer scan, relocates the pointee, and proves `freeze` follows the dereference expression. This is a complete manual pointer workflow; automatic Pointer Scanner traversal and pointer-map persistence remain planned work.
+- An optimized real-process Tutorial Step 7 equivalent redirects a deterministic `sub [rcx],1` writer through a private execute/read cave, changes behavior to `add [rcx],2`, keeps the target alive, restores the journal, releases the cave, and proves the original decrement resumes.
 
 ## [0.1.0] - 2026-08-03
 

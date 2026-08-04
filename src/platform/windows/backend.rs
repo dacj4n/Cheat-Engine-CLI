@@ -18,7 +18,8 @@ use windows::Win32::System::Threading::{
 
 use crate::engine::backend::{
     AddressRange, AttachedProcess, BackendModule, MemoryProtection, MemoryRegion, ProcessBackend,
-    ProcessInfo, ProcessProvider, ProtectionRegion, ReadOutcome, TargetIdentity, WriteOutcome,
+    ProcessInfo, ProcessProvider, ProtectionRegion, ReadOutcome, RemoteAllocation, TargetIdentity,
+    WriteOutcome,
 };
 
 #[derive(Debug, Default)]
@@ -427,6 +428,81 @@ impl ProcessBackend for WindowsLocalBackend {
             )
         }
         .with_context(|| format!("FlushInstructionCache failed at 0x{address:X}"))
+    }
+
+    fn allocate_near(&self, near: u64, size: usize) -> Result<RemoteAllocation> {
+        use windows::Win32::System::Memory::{
+            VirtualAllocEx, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
+        };
+
+        if size == 0 {
+            anyhow::bail!("Remote allocation size must be greater than zero");
+        }
+        let operation_handle = self.write_handle()?;
+        let handle = operation_handle.raw();
+        let granularity = 0x1_0000u64;
+        let near = near & !(granularity - 1);
+        let maximum = if self.info.is_64bit {
+            0x0000_7FFF_FFFF_0000u64
+        } else {
+            0xFFFF_0000u64
+        };
+        let distance_limit = 0x7FFF_0000u64;
+        let mut distance = granularity;
+        while distance <= distance_limit {
+            for candidate in [near.checked_add(distance), near.checked_sub(distance)]
+                .into_iter()
+                .flatten()
+            {
+                if candidate > maximum {
+                    continue;
+                }
+                let allocated = unsafe {
+                    // SAFETY: handle is a live PROCESS_VM_OPERATION handle. The
+                    // requested address is page-aligned by VirtualAllocEx and the
+                    // returned region is owned by the target until free_allocation.
+                    VirtualAllocEx(
+                        handle,
+                        Some(candidate as usize as *const _),
+                        size,
+                        MEM_RESERVE | MEM_COMMIT,
+                        PAGE_READWRITE,
+                    )
+                };
+                if !allocated.is_null() {
+                    let address = allocated as usize as u64;
+                    if address.abs_diff(near) <= distance_limit {
+                        return Ok(RemoteAllocation { address, size });
+                    }
+                    unsafe {
+                        use windows::Win32::System::Memory::{VirtualFreeEx, MEM_RELEASE};
+                        // SAFETY: allocated was returned by VirtualAllocEx above.
+                        let _ = VirtualFreeEx(handle, allocated, 0, MEM_RELEASE);
+                    }
+                }
+            }
+            distance = distance.saturating_add(granularity);
+        }
+        anyhow::bail!("Could not allocate target memory within ±2 GiB of 0x{near:X}")
+    }
+
+    fn free_allocation(&self, allocation: RemoteAllocation) -> Result<()> {
+        use windows::Win32::System::Memory::{VirtualFreeEx, MEM_RELEASE};
+        let operation_handle = self.write_handle()?;
+        let released = unsafe {
+            // SAFETY: callers may only pass a whole allocation returned by
+            // allocate_near; MEM_RELEASE requires size zero.
+            VirtualFreeEx(
+                operation_handle.raw(),
+                allocation.address as usize as *mut _,
+                0,
+                MEM_RELEASE,
+            )
+        };
+        released.context(format!(
+            "VirtualFreeEx failed for allocation at 0x{:X}",
+            allocation.address
+        ))
     }
 
     fn debug_backend(&self) -> Option<&dyn crate::engine::debug::DebugBackend> {

@@ -87,6 +87,12 @@ pub struct ProtectionRegion {
     pub protection: MemoryProtection,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteAllocation {
+    pub address: u64,
+    pub size: usize,
+}
+
 impl WriteOutcome {
     pub fn is_complete(self) -> bool {
         self.actual == self.requested
@@ -109,6 +115,18 @@ pub trait ProcessBackend: Debug + Send + Sync {
         protection: MemoryProtection,
     ) -> Result<MemoryProtection>;
     fn flush_instruction_cache(&self, address: u64, size: usize) -> Result<()>;
+
+    /// Reserve and commit private target memory close enough to `near` for a
+    /// signed 32-bit relative branch. Backends without remote-allocation
+    /// support remain valid and report a classified capability error.
+    fn allocate_near(&self, _near: u64, _size: usize) -> Result<RemoteAllocation> {
+        anyhow::bail!("Target backend does not support remote memory allocation")
+    }
+
+    /// Release an allocation previously returned by `allocate_near`.
+    fn free_allocation(&self, _allocation: RemoteAllocation) -> Result<()> {
+        anyhow::bail!("Target backend does not support remote memory allocation")
+    }
 
     /// Returns debugger/thread capabilities when the backend can provide them.
     ///

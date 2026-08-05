@@ -85,6 +85,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] Windows x64 ZIP, PowerShell completion, and SHA-256 packaging
 - [x] No cargo, rustc, ce, scanner, or test-target process remains after verification
 - [x] RustSec advisory audit succeeds locally; CI/release enforce `rustsec/audit-check@v2`
+- [x] Local v0.3 release archive contains the documented files, passes SHA-256 verification, and reports `ce 0.3.0` with inspect in help
 
 ## Conservative 1.0 blockers
 

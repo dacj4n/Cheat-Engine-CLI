@@ -25,6 +25,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Code-cave payload layout now resolves local labels and relative `jmp`/`je`/`jne` branches in one iced-x86 pass before publication, preserves displacement correctness under cave relocation, and rejects duplicate or unresolved labels. Conditional payloads remain bounded by the existing 4091-byte cave budget.
 - Real x64 and i686/WOW64 Shared Code gates now use one writer for player/enemy actors, condition on the structure discriminator, alter only the selected actor, disable back to the original writer, and verify both targets remain alive.
 - Added target-bound read-only `inspect regions`, `inspect allocations`, and `inspect symbols` views for committed memory regions, tool-owned code caves, modules, address-table symbols, and enabled Auto Assembler symbols.
+- Local v0.3 release packaging now produces a documented ZIP and SHA-256 sidecar; archive contents, checksum, version, and help surface were verified after the full x64/i686 gate.
 
 ### Changed
 

@@ -21,6 +21,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Versioned immutable structure definitions and checksum-protected multi-instance snapshots, with integer/float/pointer/bytes/string/nested fields, offline same/different/changed comparison, bounded non-mutating auto-guess, atomic publication, reference-safe removal, state inventory, and whole-directory quarantine pruning.
 - Bounded `inspect structure snapshot from-trace` import of unique effective addresses from persisted data traces, with exact target-identity matching and rejection of execute traces.
 - Read-only `inspect structure shared-code-template` drafts an assert-guarded conditional injection skeleton and explicitly marks it non-executable until multi-instruction AA transactions are complete.
+- The AA read-only checker now encodes bounded dword base-plus-displacement compares and validates local conditional jump references; executable code-cave transactions continue to reject conditional blocks until layout/relocation ownership is complete.
 
 ### Changed
 

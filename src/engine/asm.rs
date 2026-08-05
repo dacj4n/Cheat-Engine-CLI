@@ -121,12 +121,29 @@ fn encode_instruction(assembler: &mut CodeAssembler, source: &str) -> Result<()>
         "add" => encode_arithmetic(assembler, operands, Arithmetic::Add)?,
         "sub" => encode_arithmetic(assembler, operands, Arithmetic::Sub)?,
         "xor" => encode_arithmetic(assembler, operands, Arithmetic::Xor)?,
+        "cmp" => encode_compare(assembler, operands)?,
         "jmp" => assembler.jmp(parse_u64(single_operand(operands)?)?)?,
         "je" | "jz" => assembler.je(parse_u64(single_operand(operands)?)?)?,
         "jne" | "jnz" => assembler.jne(parse_u64(single_operand(operands)?)?)?,
         _ => bail!(
             "Unsupported instruction syntax. Supported mnemonics: nop, ret, int3, push, pop, inc, dec, mov, add, sub, xor, jmp, je/jz, jne/jnz"
         ),
+    }
+    Ok(())
+}
+
+fn encode_compare(assembler: &mut CodeAssembler, operands: &str) -> Result<()> {
+    let (destination, source) = two_operands(operands)?;
+    let (base, displacement) = parse_dword_memory(destination)?;
+    let immediate = i32::try_from(parse_integer(source)?)
+        .context("Compare immediate must fit in a signed 32-bit value")?;
+    match base {
+        GeneralRegister::R32(register) => {
+            assembler.cmp(dword_ptr(register + displacement), immediate)?
+        }
+        GeneralRegister::R64(register) => {
+            assembler.cmp(dword_ptr(register + displacement), immediate)?
+        }
     }
     Ok(())
 }
@@ -252,6 +269,35 @@ fn parse_dword_memory_base(value: &str) -> Result<GeneralRegister> {
     parse_register(register)
 }
 
+fn parse_dword_memory(value: &str) -> Result<(GeneralRegister, i64)> {
+    let compact = value
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let register = compact
+        .strip_prefix("dwordptr[")
+        .and_then(|value| value.strip_suffix(']'))
+        .context("Expected dword ptr [BASE_REGISTER+DISPLACEMENT]")?;
+    if let Ok(base) = parse_register(register) {
+        return Ok((base, 0));
+    }
+    let (base, displacement, negative) = if let Some((base, value)) = register.split_once('+') {
+        (base, value, false)
+    } else if let Some((base, value)) = register.rsplit_once('-') {
+        (base, value, true)
+    } else {
+        bail!("Expected one base register and displacement");
+    };
+    let displacement = parse_integer(displacement)?;
+    let displacement = if negative {
+        -displacement
+    } else {
+        displacement
+    };
+    Ok((parse_register(base)?, displacement))
+}
+
 fn single_operand(operands: &str) -> Result<&str> {
     if operands.is_empty() || operands.contains(',') {
         bail!("Expected exactly one operand");
@@ -367,6 +413,17 @@ mod tests {
             vec![0x83, 0x01, 0x02]
         );
         assert!(assemble_instructions(&["sub dword ptr [rcx],2".into()], 64, 0).is_err());
+    }
+
+    #[test]
+    fn compare_supports_bounded_base_displacement() {
+        let result = assemble_instructions(
+            &["cmp dword ptr [rcx+4],1".into(), "jne 0x100".into()],
+            64,
+            0,
+        )
+        .unwrap();
+        assert_eq!(&result.bytes[..4], &[0x83, 0x79, 0x04, 0x01]);
     }
 
     #[test]

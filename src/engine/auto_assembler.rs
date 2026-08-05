@@ -104,6 +104,10 @@ pub enum PlannedOperation {
     JumpSymbol {
         target: String,
     },
+    ConditionalJumpSymbol {
+        condition: String,
+        target: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -514,6 +518,16 @@ fn parse_statement(line: &str, line_number: usize, bitness: u32) -> Result<Plann
                 target: values.trim().to_string(),
             });
         }
+        if matches!(
+            directive.to_ascii_lowercase().as_str(),
+            "je" | "jz" | "jne" | "jnz"
+        ) && validate_identifier(values.trim(), line_number).is_ok()
+        {
+            return Ok(PlannedOperation::ConditionalJumpSymbol {
+                condition: directive.to_ascii_lowercase(),
+                target: values.trim().to_string(),
+            });
+        }
         let width = match directive.to_ascii_lowercase().as_str() {
             "db" => Some(1),
             "dw" => Some(2),
@@ -900,6 +914,9 @@ fn validate_ownership(enable: &[PlannedStatement], disable: &[PlannedStatement])
                 jump_targets.insert(name.to_ascii_lowercase());
             }
             PlannedOperation::JumpSymbol { target } => {
+                jump_references.push((statement.line, target));
+            }
+            PlannedOperation::ConditionalJumpSymbol { target, .. } => {
                 jump_references.push((statement.line, target));
             }
             PlannedOperation::Symbol {
@@ -1539,6 +1556,17 @@ mod tests {
             "add dword ptr [rcx],1\n".repeat(65)
         );
         let plan = check_source(&oversized_statement_payload, "memory".into(), 64).unwrap();
+        assert!(executable_plan(&plan).is_err());
+    }
+
+    #[test]
+    fn check_accepts_conditional_local_label_but_execution_gate_rejects_it() {
+        let source = "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ncmp dword ptr [rcx+4],1\njne originalcode\nadd dword ptr [rcx],2\noriginalcode:\ndb 0x83,0x29,0x01,0x90,0x90\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)";
+        let plan = check_source(source, "shared-code.aa".into(), 64).unwrap();
+        assert!(plan.enable.statements.iter().any(|statement| matches!(
+            statement.operation,
+            PlannedOperation::ConditionalJumpSymbol { .. }
+        )));
         assert!(executable_plan(&plan).is_err());
     }
 

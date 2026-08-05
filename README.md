@@ -428,6 +428,8 @@ table save game.cecli.json
 
 `table add --pointer BASE --offsets ...` is syntax sugar for a relocatable address expression. The offsets are applied in traversal order, and the resulting expression is re-resolved on every read, write, watch, or freeze tick. Signed offsets are accepted. The explicit expression form (`[[game.exe+0x2000]+0x18]`) remains supported for scripts and imported tables.
 
+`table list --live` also shows Frozen, Task ID, Task State, and Last Error so a REPL can confirm that an address-table freeze is still owned by a live task. Tasks belong to the current session and stop when the REPL exits or `table unfreeze ID` is used.
+
 Symbols can be shared by table entries and normal address expressions:
 
 ```text

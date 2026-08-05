@@ -2402,9 +2402,27 @@ struct TableEntryView<'a> {
     value_type: &'a str,
     count: usize,
     value: Option<&'a str>,
+    frozen: bool,
+    freeze_task_id: Option<u64>,
+    freeze_state: Option<String>,
+    freeze_error: Option<String>,
 }
 
-fn table_entry_view(entry: &crate::engine::ctfile::CtEntry) -> TableEntryView<'_> {
+#[derive(Serialize)]
+struct AddressTableView<'a> {
+    version: u32,
+    process_name: Option<&'a str>,
+    symbols: &'a std::collections::BTreeMap<String, String>,
+    entries: Vec<TableEntryView<'a>>,
+    scripts: &'a Vec<String>,
+    metadata: &'a crate::engine::ctfile::CtMetadata,
+    next_entry_id: u64,
+}
+
+fn table_entry_view<'a>(
+    entry: &'a crate::engine::ctfile::CtEntry,
+    freeze_task: Option<&TaskInfo>,
+) -> TableEntryView<'a> {
     TableEntryView {
         id: entry.id,
         parent_id: entry.parent_id,
@@ -2414,6 +2432,10 @@ fn table_entry_view(entry: &crate::engine::ctfile::CtEntry) -> TableEntryView<'_
         value_type: &entry.value_type,
         count: entry.count,
         value: entry.value.as_deref(),
+        frozen: entry.frozen || freeze_task.is_some(),
+        freeze_task_id: freeze_task.map(|task| task.id),
+        freeze_state: freeze_task.map(|task| format!("{:?}", task.state).to_ascii_lowercase()),
+        freeze_error: freeze_task.and_then(|task| task.last_error.clone()),
     }
 }
 
@@ -2424,6 +2446,11 @@ fn render_address_table(
     table: &crate::engine::ctfile::CtTable,
     radix: ValueRadix,
 ) -> Result<()> {
+    let freeze_tasks = engine
+        .active_session()?
+        .map(|session| session.table_freeze_tasks())
+        .transpose()?
+        .unwrap_or_default();
     let is_64bit = engine
         .active_target()?
         .map(|target| target.info().is_64bit)
@@ -2444,10 +2471,23 @@ fn render_address_table(
         }
         copy
     };
+    let entries: Vec<_> = table
+        .entries
+        .iter()
+        .map(|entry| table_entry_view(entry, freeze_tasks.get(&entry.id)))
+        .collect();
     if output == OutputFormat::Json {
-        return crate::output::print_command_result(command, &table);
+        let view = AddressTableView {
+            version: table.version,
+            process_name: table.process_name.as_deref(),
+            symbols: &table.symbols,
+            entries,
+            scripts: &table.scripts,
+            metadata: &table.metadata,
+            next_entry_id: table.next_entry_id,
+        };
+        return crate::output::print_command_result(command, &view);
     }
-    let entries: Vec<_> = table.entries.iter().map(table_entry_view).collect();
     crate::output::print_results(
         output,
         &entries,
@@ -2460,6 +2500,10 @@ fn render_address_table(
             "Type",
             "Count",
             "Value",
+            "Frozen",
+            "Task ID",
+            "Task State",
+            "Last Error",
         ],
         |entry| {
             vec![
@@ -2487,6 +2531,12 @@ fn render_address_table(
                     entry.count.to_string()
                 },
                 entry.value.unwrap_or("-").to_string(),
+                entry.frozen.to_string(),
+                entry
+                    .freeze_task_id
+                    .map_or_else(|| "-".into(), |id| id.to_string()),
+                entry.freeze_state.as_deref().unwrap_or("-").to_string(),
+                entry.freeze_error.as_deref().unwrap_or("-").to_string(),
             ]
         },
     );
@@ -2501,7 +2551,7 @@ fn render_table_mutation(
     if output == OutputFormat::Json {
         return crate::output::print_command_result(command, mutation);
     }
-    let entry = table_entry_view(&mutation.entry);
+    let entry = table_entry_view(&mutation.entry, None);
     crate::output::print_results(
         output,
         std::slice::from_ref(&entry),

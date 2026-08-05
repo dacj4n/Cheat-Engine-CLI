@@ -428,6 +428,8 @@ table save game.cecli.json
 
 `table add --pointer BASE --offsets ...` 是可迁移地址表达式的易用封装。offset 会按遍历顺序应用，生成的表达式会在每次 read、write、watch 或 freeze tick 重新解析；支持带符号 offset。显式表达式形式（例如 `[[game.exe+0x2000]+0x18]`）仍然支持脚本和导入表。
 
+`table list --live` 现在会额外显示 Frozen、Task ID、Task State 和 Last Error，用于确认地址表冻结是否仍由当前 REPL 任务持有。任务属于当前 session，退出 REPL 或显式 `table unfreeze ID` 后会停止。
+
 Symbol 可以被地址表条目和普通地址表达式共同使用：
 
 ```text

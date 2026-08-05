@@ -266,6 +266,29 @@ impl Session {
         self.tasks.list()
     }
 
+    /// Return the currently running task associated with each address-table entry.
+    ///
+    /// Table freeze ownership is session-local; once a task is stopped or joined
+    /// it is removed from this map and no longer appears here.
+    pub fn table_freeze_tasks(&self) -> Result<BTreeMap<u64, TaskInfo>> {
+        let table_tasks = self
+            .table_tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Table task map lock is poisoned"))?
+            .clone();
+        let tasks = self.tasks.list()?;
+        Ok(table_tasks
+            .into_iter()
+            .filter_map(|(entry_id, task_id)| {
+                tasks
+                    .iter()
+                    .find(|task| task.id == task_id)
+                    .cloned()
+                    .map(|task| (entry_id, task))
+            })
+            .collect())
+    }
+
     pub fn wait_task(&self, id: u64) -> Result<TaskInfo> {
         self.tasks.wait(id)
     }

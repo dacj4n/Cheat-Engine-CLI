@@ -738,6 +738,15 @@ fn table_freeze_maps_entry_to_real_task_and_remove_joins_it() {
         ce::engine::ctfile::freeze_config(&engine, entry.id, None, 10, true, None).unwrap();
     let task = session.start_table_freeze(entry.id, config).unwrap();
     assert_eq!(task.state, TaskState::Running);
+    let freeze_tasks = session.table_freeze_tasks().unwrap();
+    assert_eq!(
+        freeze_tasks.get(&entry.id).map(|task| task.id),
+        Some(task.id)
+    );
+    assert_eq!(
+        freeze_tasks.get(&entry.id).map(|task| task.state),
+        Some(TaskState::Running)
+    );
     assert!(session
         .start_table_freeze(
             entry.id,
@@ -751,6 +760,7 @@ fn table_freeze_maps_entry_to_real_task_and_remove_joins_it() {
     assert_eq!(&backend.bytes()[..4], &10i32.to_le_bytes());
 
     ce::engine::ctfile::remove(&engine, entry.id).unwrap();
+    assert!(session.table_freeze_tasks().unwrap().is_empty());
     backend.write(BASE, &77i32.to_le_bytes()).unwrap();
     thread::sleep(Duration::from_millis(30));
     assert_eq!(&backend.bytes()[..4], &77i32.to_le_bytes());

@@ -522,6 +522,10 @@ pub enum ScanCmd {
     Unknown {
         #[arg(short = 't', long = "type", default_value = "i32")]
         value_type: String,
+        #[arg(short = 'r', long = "region", conflicts_with = "module")]
+        region: Option<String>,
+        #[arg(short = 'm', long = "module", conflicts_with = "region")]
+        module: Option<String>,
     },
 
     /// Scan an array-of-bytes pattern; use ?? for wildcards
@@ -539,6 +543,10 @@ pub enum ScanCmd {
         text: String,
         #[arg(long = "encoding", default_value = "utf8", value_parser = ["utf8", "utf16"])]
         encoding: String,
+        #[arg(short = 'r', long = "region", conflicts_with = "module")]
+        region: Option<String>,
+        #[arg(short = 'm', long = "module", conflicts_with = "region")]
+        module: Option<String>,
     },
 
     /// Filter the current scan results

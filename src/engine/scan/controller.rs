@@ -181,13 +181,22 @@ pub fn undo_scan(engine: &Engine) -> Result<ScanSummary> {
 
 /// Run an "unknown initial value" scan — capture all memory values
 pub fn first_scan_unknown(engine: &Engine, vtype: &ValueType) -> Result<ScanSummary> {
+    first_scan_unknown_in(engine, vtype, None)
+}
+
+/// Run an "unknown initial value" scan over an optional bounded region.
+pub fn first_scan_unknown_in(
+    engine: &Engine,
+    vtype: &ValueType,
+    region: Option<(usize, usize)>,
+) -> Result<ScanSummary> {
     let interrupt_generation = crate::interrupt::generation();
     let owner = active_session(engine)?;
     let target = owner.target();
     let is_64bit = target.info().is_64bit;
 
     let value_size = vtype.size(is_64bit).max(1);
-    let regions = enumerate_regions(&target, None)?;
+    let regions = enumerate_regions(&target, region)?;
 
     let mut metadata = ScanMetadata {
         complete: true,
@@ -204,7 +213,7 @@ pub fn first_scan_unknown(engine: &Engine, vtype: &ValueType) -> Result<ScanSumm
     };
     let operation = format!("unknown:{vtype}");
     let mut writer = begin_generation(&owner, metadata.clone(), 1, &operation, *vtype, value_size)?;
-    writer.set_parameters(scan_parameters("unknown", None, None, None));
+    writer.set_parameters(scan_parameters("unknown", None, region, None));
 
     for &(start, end) in &regions {
         let outcome = unknown_scan_region(
@@ -571,13 +580,23 @@ fn filter_next_batch(
 
 /// String scan — search for ASCII or UTF-16 text in memory
 pub fn scan_string(engine: &Engine, text: &str, is_unicode: bool) -> Result<ScanSummary> {
+    scan_string_in(engine, text, is_unicode, None)
+}
+
+/// String scan over an optional bounded region.
+pub fn scan_string_in(
+    engine: &Engine,
+    text: &str,
+    is_unicode: bool,
+    region: Option<(usize, usize)>,
+) -> Result<ScanSummary> {
     let interrupt_generation = crate::interrupt::generation();
     if text.is_empty() {
         bail!("String scan value cannot be empty");
     }
     let owner = active_session(engine)?;
     let target = owner.target();
-    let regions = enumerate_regions(&target, None)?;
+    let regions = enumerate_regions(&target, region)?;
     let target_bytes: Vec<u8> = if is_unicode {
         text.encode_utf16().flat_map(|c| c.to_le_bytes()).collect()
     } else {
@@ -618,7 +637,7 @@ pub fn scan_string(engine: &Engine, text: &str, is_unicode: bool) -> Result<Scan
     writer.set_parameters(scan_parameters(
         "exact",
         Some(text),
-        None,
+        region,
         Some(if is_unicode { "utf16" } else { "utf8" }),
     ));
 
@@ -1070,5 +1089,18 @@ mod cancellation_tests {
         crate::interrupt::simulate_interrupt();
         let error = ensure_scan_not_cancelled(baseline).unwrap_err();
         assert!(error.to_string().contains("Scan cancelled by Ctrl+C"));
+    }
+}
+
+#[cfg(test)]
+mod parameter_tests {
+    use super::scan_parameters;
+
+    #[test]
+    fn bounded_first_scan_parameters_preserve_region() {
+        let parameters = scan_parameters("unknown", None, Some((0x1000, 0x2000)), None);
+        let range = parameters.region.expect("region should be persisted");
+        assert_eq!(range.start, 0x1000);
+        assert_eq!(range.end, 0x2000);
     }
 }

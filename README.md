@@ -180,13 +180,15 @@ ce --process 1234 scan exact 100 --type i32 --module game.exe
 
 ```powershell
 ce --process 1234 scan unknown --type i32
+ce --process 1234 scan unknown --type i32 --module game.exe
+ce --process 1234 scan unknown --type i32 --region 0x10000000..0x20000000
 ce --process 1234 scan next changed
 ce --process 1234 scan next increased
 ce --process 1234 scan next decreased
 ce --process 1234 scan next unchanged
 ```
 
-Unknown scans currently enumerate all eligible readable user-mode regions. They do not yet accept `--region` or `--module`.
+Unknown scans enumerate eligible readable user-mode regions by default and also accept the same mutually exclusive `--region START..END` or `--module MODULE` bounds as exact scans.
 
 ### Comparison modes
 
@@ -208,9 +210,10 @@ ce --process 1234 scan aob 48 8B ?? ?? 89 --module game.exe
 ce --process 1234 scan aob DE AD BE EF --region 0x10000000..0x20000000
 ce --process 1234 scan string "PlayerHealth" --encoding utf8
 ce --process 1234 scan string "生命值" --encoding utf16
+ce --process 1234 scan string "PlayerHealth" --module game.exe
 ```
 
-AOB supports full-byte wildcards with `??`. String scans currently scan all eligible readable regions and do not yet accept a region/module filter.
+AOB supports full-byte wildcards with `??`. String scans accept `--region START..END` or `--module MODULE`; both bounds are resolved before the first scan and persisted in the scan parameters.
 
 ### Results and generations
 

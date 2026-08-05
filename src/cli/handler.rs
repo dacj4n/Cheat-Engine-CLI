@@ -1580,9 +1580,18 @@ fn handle_scan(
             )?;
             render_scan_summary(output, &summary)?;
         }
-        ScanCmd::Unknown { value_type } => {
+        ScanCmd::Unknown {
+            value_type,
+            region,
+            module,
+        } => {
             let value_type = ValueType::from_str(&value_type)?;
-            let summary = crate::engine::scan::controller::first_scan_unknown(engine, &value_type)?;
+            let region = resolve_region(engine, region, module)?;
+            let summary = crate::engine::scan::controller::first_scan_unknown_in(
+                engine,
+                &value_type,
+                region,
+            )?;
             render_scan_summary(output, &summary)?;
         }
         ScanCmd::Aob {
@@ -1595,9 +1604,19 @@ fn handle_scan(
                 crate::engine::scan::controller::aob_scan(engine, &pattern.join(" "), region)?;
             render_scan_summary(output, &summary)?;
         }
-        ScanCmd::String { text, encoding } => {
-            let summary =
-                crate::engine::scan::controller::scan_string(engine, &text, encoding == "utf16")?;
+        ScanCmd::String {
+            text,
+            encoding,
+            region,
+            module,
+        } => {
+            let region = resolve_region(engine, region, module)?;
+            let summary = crate::engine::scan::controller::scan_string_in(
+                engine,
+                &text,
+                encoding == "utf16",
+                region,
+            )?;
             render_scan_summary(output, &summary)?;
         }
         ScanCmd::Next {

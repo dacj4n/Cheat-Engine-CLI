@@ -180,13 +180,15 @@ ce --process 1234 scan exact 100 --type i32 --module game.exe
 
 ```powershell
 ce --process 1234 scan unknown --type i32
+ce --process 1234 scan unknown --type i32 --module game.exe
+ce --process 1234 scan unknown --type i32 --region 0x10000000..0x20000000
 ce --process 1234 scan next changed
 ce --process 1234 scan next increased
 ce --process 1234 scan next decreased
 ce --process 1234 scan next unchanged
 ```
 
-Unknown Scan 当前会枚举所有符合条件的可读用户态区域，尚不支持 `--region` 或 `--module`。
+Unknown Scan 默认枚举所有符合条件的可读用户态区域，也支持与 Exact 相同且互斥的 `--region START..END` 或 `--module MODULE` 范围。
 
 ### 比较模式
 
@@ -208,9 +210,10 @@ ce --process 1234 scan aob 48 8B ?? ?? 89 --module game.exe
 ce --process 1234 scan aob DE AD BE EF --region 0x10000000..0x20000000
 ce --process 1234 scan string "PlayerHealth" --encoding utf8
 ce --process 1234 scan string "生命值" --encoding utf16
+ce --process 1234 scan string "PlayerHealth" --module game.exe
 ```
 
-AOB 使用 `??` 表示整字节通配符。String Scan 当前扫描所有符合条件的可读区域，尚不支持 region/module 过滤。
+AOB 使用 `??` 表示整字节通配符。String Scan 支持 `--region START..END` 或 `--module MODULE`；范围会在首次扫描前解析并保存到 scan 参数。
 
 ### 结果和 generation
 

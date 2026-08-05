@@ -10,6 +10,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 - Global numeric display radix selection (auto, dec, hex, oct, bin) for read/write, watch, scan result, table, and freeze views, with fixed-width integer bit-pattern formatting.
 - status --all session summary for the attached target, scan state, task counts, address-table entries, active patches, enabled scripts, and applicable recovery plans.
+- Optional patch-write byte assertions that reject stale code versions before creating a patch journal or owner.
 - Read-only `state list` inventory schema for validated patch and Auto Assembler journals, including conservative ownership, exact target-identity status, recovery availability, stable ordering, and table/JSON/raw output.
 - Explicit `recover list/show/apply` plans for interrupted patch and script operations, with exact target-identity gates, non-forcing patch restoration, original-byte confirmation, and conservative orphan-patch inference for the script commit gap.
 - Preview-first `state prune` with a 30-day default retention period and explicit `--apply`; only unreferenced released journals qualify, while applied/prepared/unknown ownership and retained script dependencies are preserved. Applied entries are atomically moved into an in-root `pruned/` quarantine instead of being deleted.
@@ -37,7 +38,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 243 Rust tests pass with 0 failed and 0 ignored, including real x64 and i686/WOW64 structure discrimination, conditional Shared Code behavior/restore, inspect views, checksum corruption rejection, reference protection, state inventory/quarantine, radix formatting, and all prior Tutorial Step 8 pointer gates.
+- 244 Rust tests pass with 0 failed and 0 ignored, including real x64 and i686/WOW64 structure discrimination, conditional Shared Code behavior/restore, inspect views, checksum corruption rejection, reference protection, state inventory/quarantine, radix formatting, asserted patch writes, and all prior Tutorial Step 8 pointer gates.
 
 ## [0.2.0] - 2026-08-04
 

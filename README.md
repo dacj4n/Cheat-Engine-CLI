@@ -22,7 +22,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 243 Rust tests pass with 0 failed and 0 ignored.
+- 244 Rust tests pass with 0 failed and 0 ignored.
 - The documented internal-equivalent headless Tutorial Step 2-9 matrix is covered by real x64 targets, with x64/WOW64 E2E gates for Steps 5-9; the legacy Unit6-Unit9 public-CLI regression remains 5/5.
 - The independent Windows target suite passes 24/24 real cross-process scenarios.
 - Official packaged Tutorial/game-process validation is still an explicit release gate; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
@@ -349,6 +349,7 @@ Assembly and disassembly use `iced-x86`. Assembly intentionally supports a bound
 
 ```powershell
 ce --process 1234 patch write game.exe+0x1000 90 90 90
+ce --process 1234 patch write game.exe+0x1000 90 90 90 --expect 8B 45 08
 ce --process 1234 patch nop game.exe+0x1000
 ce --process 1234 patch nop game.exe+0x1000 --instructions 2
 ce --process 1234 patch nop game.exe+0x1000 --count 5
@@ -378,6 +379,8 @@ On the Windows backend, apply, failed-apply rollback, restore, and failed-restor
 `patch jump` only emits a directly encodable relative jump and NOP padding. `patch inject` accepts an explicit machine-code payload, allocates a private read/write cave within relative-branch range, writes and verifies it, changes it to execute/read, redirects the complete source instructions, and appends a return jump. `--preserve-original` asks iced-x86 to relocate the overwritten instructions after the payload; without it, the payload replaces them.
 
 The entry bytes and cave allocation share one persistent journal. Restore stops the target, restores the entry first, verifies that no suspended instruction pointer remains inside the cave, and only then releases it. If a thread is still leaving the cave, restore keeps the allocation tracked and asks for a retry instead of freeing executable memory underneath that thread. Raw payload bytes are intentionally explicit at this stage; `patch inject` does not parse Auto Assembler scripts, start a remote thread, or inject a DLL.
+
+`patch write --expect BYTES` rechecks the entry bytes before suspending the target and creating a journal. Use it to bind `disasm`/`asm` results to a specific program build; an assert failure creates no new patch owner.
 
 The patch repository enforces exclusive ownership of every active entry range and code-cave allocation across CLI processes. An overlapping patch transaction is rejected under the repository lock before a new patch journal, allocation, or write is created. Restored and fully rolled-back records release their ranges; prepared, applied, and unknown records retain ownership until explicitly recovered.
 

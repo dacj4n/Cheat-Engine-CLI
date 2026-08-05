@@ -382,6 +382,9 @@ pub enum PatchCmd {
     /// Apply explicit hexadecimal bytes
     Write {
         address: String,
+        /// Assert the current bytes before applying the replacement
+        #[arg(long)]
+        expect: Option<String>,
         #[arg(required = true)]
         bytes: Vec<String>,
     },

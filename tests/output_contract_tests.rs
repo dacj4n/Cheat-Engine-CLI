@@ -2772,6 +2772,48 @@ fn patch_journal_restores_across_one_shot_processes() {
 }
 
 #[test]
+fn patch_write_expect_rejects_stale_entry_without_mutation() {
+    let (_target, pid, address) = start_memory_target();
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "patch",
+            "write",
+            &address,
+            "90",
+            "90",
+            "90",
+            "90",
+            "--expect",
+            "DE AD BE EF",
+        ])
+        .output()
+        .expect("failed to execute asserted patch");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Patch assert failed"));
+
+    let read = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "read",
+            &address,
+            "--type",
+            "bytes",
+            "--count",
+            "4",
+        ])
+        .output()
+        .expect("failed to verify asserted patch");
+    assert!(read.status.success());
+    let read: serde_json::Value = serde_json::from_slice(&read.stdout).unwrap();
+    assert_ne!(read["data"]["bytes"], "90 90 90 90");
+}
+
+#[test]
 fn corrupt_patch_journal_uses_stable_json_error_contract() {
     let state = tempfile::tempdir().unwrap();
     let patches = state.path().join("patches");

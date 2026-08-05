@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 243 项 Rust 测试通过，0 failed、0 ignored。
+- 244 项 Rust 测试通过，0 failed、0 ignored。
 - 内部等价的 headless Tutorial Step 2–9 矩阵已由真实 x64 靶场覆盖，Step 5–9 另有 x64/WOW64 E2E 门槛；历史 Unit6–Unit9 公开 CLI 回归保持 5/5 通过。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 24/24 通过。
 - 官方打包 Tutorial/最后一关游戏进程仍是明确的发布门槛，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
@@ -349,6 +349,7 @@ ce --output json asm "mov eax, 42" "push r8" --bitness 64 --ip 0x1000
 
 ```powershell
 ce --process 1234 patch write game.exe+0x1000 90 90 90
+ce --process 1234 patch write game.exe+0x1000 90 90 90 --expect 8B 45 08
 ce --process 1234 patch nop game.exe+0x1000
 ce --process 1234 patch nop game.exe+0x1000 --instructions 2
 ce --process 1234 patch nop game.exe+0x1000 --count 5
@@ -376,6 +377,8 @@ Patch 操作会：
 Windows backend 的 apply、apply 失败回滚、restore 和 restore 失败回滚都会在所有实时目标线程停止期间完成。线程发现会重复到快照稳定，保留已有 suspend count，遇到不可访问的实时线程会拒绝不安全写入，并按逆序恢复。本身不提供线程能力的 backend 仍保留内存事务契约，但不宣称具备 stop-the-world 保证。
 
 `patch jump` 只生成可以直接编码的相对跳转并填充 NOP。`patch inject` 接收显式机器码 payload，在相对跳转可达范围内分配私有读写 cave，写入并校验后改成执行/只读，重定向完整源指令并追加回跳。`--preserve-original` 会让 iced-x86 在 payload 后安全重定位被覆盖的原指令；不指定时由 payload 替代原逻辑。
+
+`patch write --expect BYTES` 会在暂停目标并创建 journal 前再次确认入口字节，适合把 `disasm`/`asm` 得到的结果绑定到特定程序版本；断言失败不会产生新的 patch owner。
 
 入口字节与 cave 分配共用同一份持久 journal。restore 会停止目标、先恢复入口、确认所有暂停线程的 instruction pointer 均已离开 cave，之后才释放内存。如果线程仍在退出 cave，restore 会保留并继续跟踪该分配，要求稍后重试，不会在线程脚下释放可执行内存。当前 payload 有意采用明确的原始字节；`patch inject` 不解析 Auto Assembler 脚本，也不创建远程线程或注入 DLL。
 

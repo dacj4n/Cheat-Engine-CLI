@@ -658,16 +658,23 @@ fn handle_patch(
     output: OutputFormat,
 ) -> Result<()> {
     match command {
-        PatchCmd::Write { address, bytes } => {
+        PatchCmd::Write {
+            address,
+            expect,
+            bytes,
+        } => {
             let bytes = crate::engine::patch::parse_hex(&bytes.join(" "))?;
-            let record = crate::engine::patch::apply(
-                engine,
-                crate::engine::patch::PatchRequest {
-                    address_expression: address,
-                    expected_address: None,
-                    bytes,
-                },
-            )?;
+            let request = crate::engine::patch::PatchRequest {
+                address_expression: address,
+                expected_address: None,
+                bytes,
+            };
+            let record = if let Some(expect) = expect {
+                let expected = crate::engine::patch::parse_hex(&expect)?;
+                crate::engine::patch::apply_asserted(engine, request, expected)?
+            } else {
+                crate::engine::patch::apply(engine, request)?
+            };
             render_patch_records(output, "patch.write", &[patch_view_for_result(record)])
         }
         PatchCmd::Nop {

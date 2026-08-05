@@ -24,6 +24,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - The AA read-only checker now encodes bounded dword base-plus-displacement compares and validates local conditional jump references; executable code-cave transactions continue to reject conditional blocks until layout/relocation ownership is complete.
 - Code-cave payload layout now resolves local labels and relative `jmp`/`je`/`jne` branches in one iced-x86 pass before publication, preserves displacement correctness under cave relocation, and rejects duplicate or unresolved labels. Conditional payloads remain bounded by the existing 4091-byte cave budget.
 - Real x64 and i686/WOW64 Shared Code gates now use one writer for player/enemy actors, condition on the structure discriminator, alter only the selected actor, disable back to the original writer, and verify both targets remain alive.
+- Added target-bound read-only `inspect regions`, `inspect allocations`, and `inspect symbols` views for committed memory regions, tool-owned code caves, modules, address-table symbols, and enabled Auto Assembler symbols.
 
 ### Changed
 

@@ -559,6 +559,34 @@ fn shared_code_condition_changes_only_selected_actor_and_restores() {
     let instance: serde_json::Value = serde_json::from_slice(&enabled.stdout).unwrap();
     let instance_id = instance["data"][0]["id"].as_str().unwrap().to_owned();
 
+    for (command, expected_key) in [
+        ("regions", "inspect.regions"),
+        ("symbols", "inspect.symbols"),
+        ("allocations", "inspect.allocations"),
+    ] {
+        let inspected = Command::new(env!("CARGO_BIN_EXE_ce"))
+            .args([
+                "--process",
+                &pid.to_string(),
+                "--output",
+                "json",
+                "inspect",
+                command,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            inspected.status.success(),
+            "{command} inspect failed: {}",
+            String::from_utf8_lossy(&inspected.stderr)
+        );
+        let inspected: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+        assert_eq!(inspected["command"], expected_key);
+        assert!(inspected["data"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty()));
+    }
+
     send_trace_command(&mut target, "p");
     thread::sleep(Duration::from_millis(100));
     send_trace_command(&mut target, "e");

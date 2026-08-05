@@ -536,6 +536,9 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `trace writes`, `trace accesses` | Identify instructions that write or access an address |
 | `trace list`, `trace show` | List persisted trace sessions or replay their stored hits |
 | `inspect structure` | Define structures, capture immutable instances, and compare fields |
+| `inspect regions` | List committed target regions with module ownership and protection |
+| `inspect allocations` | List tool-owned code-cave allocations from patch journals |
+| `inspect symbols` | List modules, address-table symbols, and enabled AA symbols |
 | `freeze start`, `freeze list`, `freeze stop` | Run and manage session-owned value locks |
 | `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
 | `patch write`, `patch nop`, `patch jump`, `patch inject` | Apply or restore verified transactional patches and code caves |

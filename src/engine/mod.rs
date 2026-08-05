@@ -7,6 +7,7 @@ pub mod ct_adapter;
 pub mod ctfile;
 pub mod debug;
 pub mod dump;
+pub mod inspect;
 pub mod memory;
 pub mod patch;
 pub mod pointer_compare;

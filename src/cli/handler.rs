@@ -1787,6 +1787,77 @@ fn handle_inspect(
     output: OutputFormat,
 ) -> Result<()> {
     match command {
+        InspectCmd::Regions => {
+            let regions = crate::engine::inspect::regions(engine)?;
+            if output == OutputFormat::Json {
+                crate::output::print_command_result("inspect.regions", &regions)
+            } else {
+                crate::output::print_results(
+                    output,
+                    &regions,
+                    &["Base", "Size", "End", "Module", "Protection"],
+                    |region| {
+                        vec![
+                            region.base.clone(),
+                            region.size.to_string(),
+                            region.end.clone(),
+                            region.module.clone().unwrap_or_default(),
+                            region
+                                .protection
+                                .map_or_else(String::new, |value| format!("0x{value:X}")),
+                        ]
+                    },
+                );
+                Ok(())
+            }
+        }
+        InspectCmd::Allocations => {
+            let allocations = crate::engine::inspect::allocations(engine)?;
+            if output == OutputFormat::Json {
+                crate::output::print_command_result("inspect.allocations", &allocations)
+            } else {
+                crate::output::print_results(
+                    output,
+                    &allocations,
+                    &["Patch", "PID", "State", "Address", "Reserved", "Code"],
+                    |allocation| {
+                        vec![
+                            allocation.patch_id.clone(),
+                            allocation.target_pid.to_string(),
+                            allocation.state.clone(),
+                            allocation.address.clone(),
+                            allocation.reserved_size.to_string(),
+                            allocation.code_size.to_string(),
+                        ]
+                    },
+                );
+                Ok(())
+            }
+        }
+        InspectCmd::Symbols => {
+            let symbols = crate::engine::inspect::symbols(engine)?;
+            if output == OutputFormat::Json {
+                crate::output::print_command_result("inspect.symbols", &symbols)
+            } else {
+                crate::output::print_results(
+                    output,
+                    &symbols,
+                    &["Name", "Kind", "Expression", "Address", "PID"],
+                    |symbol| {
+                        vec![
+                            symbol.name.clone(),
+                            symbol.kind.clone(),
+                            symbol.expression.clone(),
+                            symbol.resolved_address.clone(),
+                            symbol
+                                .target_pid
+                                .map_or_else(String::new, |value| value.to_string()),
+                        ]
+                    },
+                );
+                Ok(())
+            }
+        }
         InspectCmd::Structure(command) => handle_structure(engine, command, output),
     }
 }

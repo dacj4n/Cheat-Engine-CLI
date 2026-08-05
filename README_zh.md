@@ -536,6 +536,9 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `trace writes`、`trace accesses` | 定位写入或访问指定地址的指令 |
 | `trace list`、`trace show` | 列出持久 trace session 或重放其命中记录 |
 | `inspect structure` | 定义结构、捕获不可变实例并比较字段 |
+| `inspect regions` | 查看目标 committed region、模块归属和 protection |
+| `inspect allocations` | 查看 patch journal 所有的 code cave allocation |
+| `inspect symbols` | 查看模块、地址表 symbol 和启用中的 AA symbol |
 | `freeze start`、`freeze list`、`freeze stop` | 运行和管理 Session 所有的数值锁定任务 |
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
 | `patch write`、`patch nop`、`patch jump`、`patch inject` | 应用或恢复经过验证的事务式补丁与 code cave |

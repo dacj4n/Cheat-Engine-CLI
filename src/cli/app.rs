@@ -171,6 +171,12 @@ pub enum Cmd {
 
 #[derive(Subcommand, Debug)]
 pub enum InspectCmd {
+    /// List committed memory regions of the attached target
+    Regions,
+    /// List tool-owned remote allocations from patch journals
+    Allocations,
+    /// List modules, table symbols, and enabled AA symbols
+    Symbols,
     /// Define, capture, and compare typed structures
     #[command(subcommand)]
     Structure(StructureCmd),

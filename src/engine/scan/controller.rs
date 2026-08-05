@@ -6,6 +6,8 @@
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::io::{self, IsTerminal, Write};
+use std::time::{Duration, Instant};
 
 use crate::engine::context::{Engine, Session};
 use crate::engine::process;
@@ -215,6 +217,7 @@ pub fn first_scan_unknown_in(
     let mut writer = begin_generation(&owner, metadata.clone(), 1, &operation, *vtype, value_size)?;
     writer.set_parameters(scan_parameters("unknown", None, region, None));
 
+    let mut progress = ScanProgress::new("unknown", metadata.total_bytes);
     for &(start, end) in &regions {
         let outcome = unknown_scan_region(
             &target,
@@ -232,12 +235,14 @@ pub fn first_scan_unknown_in(
         } else {
             metadata.skipped_regions += 1;
         }
+        progress.update(metadata.scanned_bytes, metadata.skipped_bytes);
     }
     metadata.complete = !metadata.truncated
         && metadata.error_count == 0
         && metadata.skipped_regions == 0
         && metadata.skipped_bytes == 0;
 
+    progress.finish();
     let manifest = finish_generation(&owner, writer, metadata.clone())?;
     Ok(ScanSummary {
         scan_id: manifest.scan_id.clone(),
@@ -333,6 +338,7 @@ pub fn first_scan_exact(
     };
     let mut writer = begin_generation(&owner, metadata.clone(), 1, &operation, *vtype, value_size)?;
     writer.set_parameters(scan_parameters("exact", Some(value), region, None));
+    let mut progress = ScanProgress::new("exact", metadata.total_bytes);
     for &(start, end) in &regions {
         let outcome = scan_region(
             &target,
@@ -354,10 +360,12 @@ pub fn first_scan_exact(
         } else {
             metadata.skipped_regions += 1;
         }
+        progress.update(metadata.scanned_bytes, metadata.skipped_bytes);
     }
     metadata.complete =
         metadata.error_count == 0 && metadata.skipped_regions == 0 && metadata.skipped_bytes == 0;
 
+    progress.finish();
     let manifest = finish_generation(&owner, writer, metadata.clone())?;
     Ok(ScanSummary {
         scan_id: manifest.scan_id.clone(),
@@ -641,6 +649,7 @@ pub fn scan_string_in(
         Some(if is_unicode { "utf16" } else { "utf8" }),
     ));
 
+    let mut progress = ScanProgress::new("string", metadata.total_bytes);
     for &(start, end) in &regions {
         let outcome = scan_region(
             &target,
@@ -662,12 +671,14 @@ pub fn scan_string_in(
         } else {
             metadata.skipped_regions += 1;
         }
+        progress.update(metadata.scanned_bytes, metadata.skipped_bytes);
     }
     metadata.complete = !metadata.truncated
         && metadata.error_count == 0
         && metadata.skipped_regions == 0
         && metadata.skipped_bytes == 0;
 
+    progress.finish();
     let manifest = finish_generation(&owner, writer, metadata.clone())?;
     Ok(ScanSummary {
         scan_id: manifest.scan_id.clone(),
@@ -950,6 +961,7 @@ pub fn aob_scan(
         aob.len(),
     )?;
     writer.set_parameters(scan_parameters("aob", Some(pattern), region, None));
+    let mut progress = ScanProgress::new("aob", metadata.total_bytes);
     for &(start, end) in &regions {
         let outcome =
             aob_scan_region(&target, start, end, &aob, &mut writer, interrupt_generation)?;
@@ -961,10 +973,12 @@ pub fn aob_scan(
         } else {
             metadata.skipped_regions += 1;
         }
+        progress.update(metadata.scanned_bytes, metadata.skipped_bytes);
     }
     metadata.complete =
         metadata.error_count == 0 && metadata.skipped_regions == 0 && metadata.skipped_bytes == 0;
 
+    progress.finish();
     let manifest = finish_generation(&owner, writer, metadata.clone())?;
     Ok(ScanSummary {
         scan_id: manifest.scan_id.clone(),
@@ -1069,6 +1083,58 @@ fn aob_scan_region(
             Ok(())
         },
     )
+}
+
+/// Emits bounded progress only when stdout/stderr are interactive terminals.
+/// Machine-readable command output remains untouched on stdout.
+struct ScanProgress {
+    enabled: bool,
+    label: &'static str,
+    total_bytes: u64,
+    last_emit: Instant,
+}
+
+impl ScanProgress {
+    fn new(label: &'static str, total_bytes: u64) -> Self {
+        Self {
+            enabled: io::stderr().is_terminal(),
+            label,
+            total_bytes,
+            last_emit: Instant::now() - Duration::from_secs(1),
+        }
+    }
+
+    fn update(&mut self, scanned_bytes: u64, skipped_bytes: u64) {
+        if !self.enabled || self.last_emit.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        self.last_emit = Instant::now();
+        let processed = scanned_bytes.saturating_add(skipped_bytes);
+        let percent = if self.total_bytes == 0 {
+            100
+        } else {
+            processed
+                .saturating_mul(100)
+                .min(self.total_bytes.saturating_mul(100))
+                .checked_div(self.total_bytes)
+                .unwrap_or(100)
+        };
+        let mut stderr = io::stderr();
+        let _ = write!(
+            stderr,
+            "\rscan {label}: {percent:>3}% ({processed}/{total} bytes)",
+            label = self.label,
+            total = self.total_bytes
+        );
+        let _ = stderr.flush();
+    }
+
+    fn finish(&mut self) {
+        if self.enabled {
+            let _ = writeln!(io::stderr());
+            self.enabled = false;
+        }
+    }
 }
 
 fn ensure_scan_not_cancelled(interrupt_generation: u64) -> Result<()> {

@@ -227,6 +227,7 @@ ce --process 1234 scan reset
 - 扫描完成默认只输出紧凑摘要，不输出成千上万个地址。
 - 只有显式执行有界分页的 `scan results` 才显示地址。
 - 扫描结果以带 checksum 的 generation 形式落盘。
+- 长时间首次扫描只在交互式 stderr 显示节流进度；JSON/raw stdout 保持机器可解析。
 - 新 generation 原子发布；取消后上一代仍可使用。
 - `scan undo` 回退到上一已提交 generation。
 - `scan reset` 清理 active scan，并在 table/JSON/raw 模式返回稳定确认。

@@ -227,6 +227,7 @@ ce --process 1234 scan reset
 - Completion prints a compact summary, not thousands of addresses.
 - Addresses are only printed by explicit, bounded `scan results` pages.
 - Results are stored on disk in checksummed generations.
+- Long first scans show throttled progress on interactive stderr only; JSON/raw stdout remains machine-readable.
 - A new generation is published atomically; cancellation keeps the previous generation usable.
 - `scan undo` moves back one committed generation.
 - `scan reset` clears the active scan and produces stable table/JSON/raw confirmation.

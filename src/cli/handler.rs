@@ -1715,6 +1715,80 @@ fn handle_pointer(
             };
             render_pointer_resolve(output, &result)
         }
+        PointerCmd::Find {
+            target_address,
+            map,
+            depth,
+            max_offset,
+            negative_offsets,
+            alignment,
+            modules,
+            exclude_modules,
+            max_nodes,
+            max_results,
+            limit,
+        } => {
+            let session = engine
+                .active_session()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?;
+            let target_address = resolve_pointer_target(engine, &target_address)?;
+            let (map_id, map_alignment) = if let Some(map_id) = map {
+                let map = crate::storage::pointer_map::PointerMapReader::open(&map_id)?;
+                let alignment = alignment.unwrap_or(map.manifest().alignment);
+                drop(map);
+                (map_id, alignment)
+            } else {
+                let alignment =
+                    alignment.unwrap_or(u32::from(session.target().identity().pointer_width));
+                let map = crate::engine::pointer_map::create(&session, alignment)?;
+                (map.id, alignment)
+            };
+            let summary = crate::engine::pointer_scan::scan(
+                &map_id,
+                target_address,
+                crate::storage::pointer_scan::PointerScanParameters {
+                    max_depth: depth,
+                    max_offset,
+                    negative_offsets,
+                    alignment: map_alignment,
+                    module_allow: modules,
+                    module_deny: exclude_modules,
+                    max_nodes,
+                    max_results,
+                },
+            )?;
+            let page = crate::storage::pointer_scan::page(&summary.id, 0, limit)?;
+            let paths = page
+                .results
+                .iter()
+                .map(|path| PointerFindPath {
+                    module_path: path.module_path.clone(),
+                    module_offset: format!("0x{:X}", path.module_offset),
+                    offsets: path
+                        .offsets
+                        .iter()
+                        .map(|offset| format_pointer_offset(*offset))
+                        .collect(),
+                    expression: pointer_path_expression(
+                        &path.module_path,
+                        path.module_offset,
+                        &path.offsets,
+                    ),
+                    offset_cost: format!("0x{:X}", path.offset_cost),
+                    survival_count: path.survival_count,
+                    validation_count: path.validation_count,
+                })
+                .collect::<Vec<_>>();
+            let result = PointerFindResult {
+                map_id,
+                scan_id: summary.id,
+                target_address: format!("0x{target_address:X}"),
+                total: page.total,
+                returned: paths.len(),
+                paths,
+            };
+            render_pointer_find(output, &result)
+        }
         PointerCmd::Scan {
             map_id,
             target_address,
@@ -1727,14 +1801,7 @@ fn handle_pointer(
             max_nodes,
             max_results,
         } => {
-            let target_address = match parse_u64_literal(&target_address) {
-                Ok(address) => address,
-                Err(literal_error) => resolve_address(engine, &target_address)
-                    .map(|address| address as u64)
-                    .with_context(|| {
-                        format!("Invalid pointer target address: {literal_error:#}")
-                    })?,
-            };
+            let target_address = resolve_pointer_target(engine, &target_address)?;
             let map = crate::storage::pointer_map::PointerMapReader::open(&map_id)?;
             let alignment = alignment.unwrap_or(map.manifest().alignment);
             drop(map);
@@ -1808,6 +1875,54 @@ struct PointerResolveResult {
     resolved_address: String,
 }
 
+#[derive(Debug, Serialize)]
+struct PointerFindPath {
+    module_path: String,
+    module_offset: String,
+    offsets: Vec<String>,
+    expression: String,
+    offset_cost: String,
+    survival_count: u32,
+    validation_count: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct PointerFindResult {
+    map_id: String,
+    scan_id: String,
+    target_address: String,
+    total: u64,
+    returned: usize,
+    paths: Vec<PointerFindPath>,
+}
+
+fn resolve_pointer_target(engine: &crate::engine::Engine, source: &str) -> Result<u64> {
+    match parse_u64_literal(source) {
+        Ok(address) => Ok(address),
+        Err(literal_error) => resolve_address(engine, source)
+            .map(|address| address as u64)
+            .with_context(|| format!("Invalid pointer target address: {literal_error:#}")),
+    }
+}
+
+fn pointer_path_expression(module_path: &str, module_offset: u64, offsets: &[i64]) -> String {
+    let module_name = std::path::Path::new(module_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(module_path)
+        .replace('"', "\\\"");
+    let mut expression = format!("\"{module_name}\"+0x{module_offset:X}");
+    for offset in offsets {
+        let suffix = if *offset < 0 {
+            format!("-0x{:X}", offset.unsigned_abs())
+        } else {
+            format!("+0x{:X}", offset.unsigned_abs())
+        };
+        expression = format!("[{expression}]{suffix}");
+    }
+    expression
+}
+
 fn render_pointer_resolve(output: OutputFormat, result: &PointerResolveResult) -> Result<()> {
     if output == OutputFormat::Json {
         return crate::output::print_command_result("pointer.resolve", result);
@@ -1831,6 +1946,32 @@ fn render_pointer_resolve(output: OutputFormat, result: &PointerResolveResult) -
         "Resolved: {} ({}-bit pointers)",
         result.resolved_address,
         result.pointer_width * 8
+    );
+    Ok(())
+}
+
+fn render_pointer_find(output: OutputFormat, result: &PointerFindResult) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("pointer.find", result);
+    }
+    crate::output::print_results(
+        output,
+        &result.paths,
+        &["Root", "Depth", "Offsets", "Cost", "Expression", "Survival"],
+        |path| {
+            vec![
+                format!("{}+{}", path.module_path, path.module_offset),
+                path.offsets.len().to_string(),
+                path.offsets.join(","),
+                path.offset_cost.clone(),
+                path.expression.clone(),
+                format!("{}/{}", path.survival_count, path.validation_count),
+            ]
+        },
+    );
+    println!(
+        "Map: {} | Scan: {} | Target: {} | Paths: {}/{}",
+        result.map_id, result.scan_id, result.target_address, result.returned, result.total
     );
     Ok(())
 }
@@ -3566,7 +3707,7 @@ fn parse_pointer_entry_offset(value: &str) -> Result<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_pointer_expression, parse_pointer_entry_offset};
+    use super::{build_pointer_expression, parse_pointer_entry_offset, pointer_path_expression};
 
     #[test]
     fn result_limits_are_bounded() {
@@ -3583,5 +3724,17 @@ mod tests {
         assert_eq!(build_pointer_expression("0x1000", &[]).unwrap(), "[0x1000]");
         assert_eq!(parse_pointer_entry_offset("-0x8").unwrap(), -8);
         assert!(parse_pointer_entry_offset("nope").is_err());
+    }
+
+    #[test]
+    fn pointer_find_expression_is_copy_pasteable() {
+        assert_eq!(
+            pointer_path_expression(
+                r#"D:\Cheat Engine\Tutorial-x86_64.exe"#,
+                0x346CA0,
+                &[0x10, 0x18, 0, -8],
+            ),
+            r#"[[[["Tutorial-x86_64.exe"+0x346CA0]+0x10]+0x18]+0x0]-0x8"#,
+        );
     }
 }

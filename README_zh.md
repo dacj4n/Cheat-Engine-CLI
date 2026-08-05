@@ -249,6 +249,8 @@ ce pointer compare PSCAN_ID RESCAN_ID --minimum 2 --limit 100
 
 `pointer resolve BASE --offsets O1,O2,...` 用于诊断已知多级链，会逐级打印 location、读出的 pointer、offset 和 next；offset 必须按“根指针到最终字段”的顺序填写。`pointer scan` 从目标地址开始，在完整校验过的 map 上离线反向遍历；目标可以是数字地址，也可以在已附加进程时使用 `game.exe+0x1234` 这样的地址表达式。它支持 1–8 层深度、有界正 offset 或显式开启的负 offset、额外的 location alignment 过滤、大小写不敏感的精确 module allow/deny，以及明确的 node/result 预算。根必须是采集时由 module 拥有的存储位置。链按深度、offset 绝对值总成本、module、root offset 和各层 offset 稳定排序，再原子发布到 `pointer-scans`；预算超限或 Ctrl+C 都不会发布结果。
 
+`pointer find TARGET` 把 map 创建（或 `--map ID` 复用）、反向遍历、module 根过滤、路径排序和可复制表达式生成封装成一个 REPL/CLI 子命令；`pointer auto` 是别名。可用 `--depth`、`--max-offset`、`--module` 和 `--limit` 控制搜索。它不会写入目标进程，超预算时也不会发布不完整扫描。
+
 `pointer results` 会先完整校验结果集，再返回有界稳定分页；`pointer status` 执行相同的完整 checksum 和排序校验，但不返回路径。`pointer rescan` 在已 attach 的新进程中重新定位每个 module root，按目标 pointer width 逐层解析，只把精确命中新目标地址的链原子发布为新 generation。新结果保留 parent ID 和 origin identity，同时记录当前 PID/creation time、淘汰数、generation 以及累计 survival/validation 次数；架构或可执行映像变化会被拒绝。
 
 `pointer compare` 会完整校验 2–64 份结果 generation，按 module identity、module offset 和各层 offset 归一化，再按出现次数、累计存活、深度和 offset 成本排序并返回有界分页。总 path 预算限制内存，`--minimum` 指定最低样本出现次数。结果 generation 作为 released 项进入 `state list`，`state prune` 会把整个目录隔离到 `pruned/pointer-scans`。

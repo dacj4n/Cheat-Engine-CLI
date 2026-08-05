@@ -578,6 +578,42 @@ pub enum PointerCmd {
         #[arg(long, required = true, value_delimiter = ',')]
         offsets: Vec<String>,
     },
+    /// Automatically build a pointer map, scan backwards, and rank reusable roots
+    #[command(alias = "auto")]
+    Find {
+        /// Target value address or an attached-process address expression
+        target_address: String,
+        /// Reuse an existing verified pointer map instead of creating a new one
+        #[arg(long)]
+        map: Option<String>,
+        /// Maximum dereference depth
+        #[arg(long, default_value = "5", value_parser = parse_pointer_depth)]
+        depth: u8,
+        /// Maximum absolute offset at each level
+        #[arg(long, default_value = "4096", value_parser = parse_pointer_offset)]
+        max_offset: u64,
+        /// Include negative offsets
+        #[arg(long)]
+        negative_offsets: bool,
+        /// Candidate pointer-location alignment; defaults to the map alignment
+        #[arg(long, value_parser = parse_pointer_alignment)]
+        alignment: Option<u32>,
+        /// Only accept roots in these module paths or file names
+        #[arg(long = "module")]
+        modules: Vec<String>,
+        /// Reject roots in these module paths or file names
+        #[arg(long = "exclude-module")]
+        exclude_modules: Vec<String>,
+        /// Hard traversal-node budget
+        #[arg(long, default_value = "1000000", value_parser = parse_pointer_budget)]
+        max_nodes: u64,
+        /// Hard result budget
+        #[arg(long, default_value = "100000", value_parser = parse_pointer_budget)]
+        max_results: u64,
+        /// Number of ranked paths to print
+        #[arg(long, default_value = "20", value_parser = parse_result_limit)]
+        limit: usize,
+    },
     /// Traverse a verified map backwards to module-owned roots
     Scan {
         map_id: String,

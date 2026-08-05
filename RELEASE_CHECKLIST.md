@@ -71,7 +71,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
-- [x] 239 Rust tests pass with 0 failed and 0 ignored
+- [x] 240 Rust tests pass with 0 failed and 0 ignored
 - [x] Independent Windows x64 target E2E passes 24/24 scenarios, including inspect and Unicode state paths
 - [x] Clean target-directory release reproduction
 - [x] No public command uses `todo!()`, `unimplemented!()`, or an experimental placeholder

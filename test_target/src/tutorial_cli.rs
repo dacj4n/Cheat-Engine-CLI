@@ -16,6 +16,37 @@ static LEVEL7_CURRENT: AtomicUsize = AtomicUsize::new(0);
 static LEVEL8_HEALTH: AtomicI32 = AtomicI32::new(100);
 static LEVEL9_ROOT: AtomicUsize = AtomicUsize::new(0);
 
+#[repr(C)]
+struct SharedActor {
+    team: u32,
+    health: i32,
+    speed: f32,
+    flags: u32,
+    name: [u8; 16],
+}
+
+static mut SHARED_PLAYER: SharedActor = SharedActor {
+    team: 1,
+    health: 100,
+    speed: 1.5,
+    flags: 0x10,
+    name: *b"player\0\0\0\0\0\0\0\0\0\0",
+};
+static mut SHARED_ENEMY_ONE: SharedActor = SharedActor {
+    team: 2,
+    health: 100,
+    speed: 1.5,
+    flags: 0x20,
+    name: *b"enemy-one\0\0\0\0\0\0\0",
+};
+static mut SHARED_ENEMY_TWO: SharedActor = SharedActor {
+    team: 2,
+    health: 100,
+    speed: 1.5,
+    flags: 0x20,
+    name: *b"enemy-two\0\0\0\0\0\0\0",
+};
+
 #[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     ".globl tutorial6_write",
@@ -61,10 +92,32 @@ std::arch::global_asm!(
     "ret",
 );
 
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".globl tutorial_shared_damage",
+    "tutorial_shared_damage:",
+    "sub dword ptr [rcx+4], 1",
+    "nop",
+    "nop",
+    "ret",
+);
+
+#[cfg(target_arch = "x86")]
+std::arch::global_asm!(
+    ".globl _tutorial_shared_damage",
+    "_tutorial_shared_damage:",
+    "mov ecx, dword ptr [esp + 4]",
+    "sub dword ptr [ecx+4], 1",
+    "nop",
+    "nop",
+    "ret",
+);
+
 unsafe extern "C" {
     fn tutorial6_write(address: *mut i32, value: i32);
     fn tutorial7_write(address: *mut i32, value: i32);
     fn tutorial8_change(address: *mut AtomicI32);
+    fn tutorial_shared_damage(actor: *mut SharedActor);
 
     #[cfg(target_arch = "x86")]
     fn tutorial6_writer();
@@ -85,6 +138,10 @@ fn level6_writer() -> usize {
 #[cfg(target_arch = "x86_64")]
 fn level8_writer() -> usize {
     tutorial8_change as *const () as usize
+}
+
+fn shared_writer() -> usize {
+    tutorial_shared_damage as *const () as usize
 }
 
 #[cfg(target_arch = "x86")]
@@ -119,10 +176,15 @@ struct Level9Four {
 }
 
 fn main() {
-    let level = std::env::args()
-        .nth(2)
+    let args = std::env::args().collect::<Vec<_>>();
+    let level = args
+        .get(2)
         .and_then(|value| value.parse::<u8>().ok())
         .unwrap_or(0);
+    if level == 9 && args.get(3).is_some_and(|value| value == "shared") {
+        run_step9_shared_code();
+        return;
+    }
     match level {
         2 => run_step2_unknown_integer(),
         3 => run_step3_float(),
@@ -133,7 +195,9 @@ fn main() {
         8 => run_level8(),
         9 => run_level9(),
         _ => {
-            eprintln!("usage: ce-tutorial-cli INFO_FILE 2|3|4|5|6|7|8|9");
+            eprintln!(
+                "usage: ce-tutorial-cli INFO_FILE 2|3|4|5|6|7|8|9 [shared-for-step9]"
+            );
             std::process::exit(2);
         }
     }
@@ -354,4 +418,42 @@ fn current_level9_health() -> usize {
         let level4 = (*level3).next;
         std::ptr::addr_of!((*level4).health) as usize
     }
+}
+
+fn run_step9_shared_code() {
+    let player = std::ptr::addr_of_mut!(SHARED_PLAYER);
+    let enemy_one = std::ptr::addr_of_mut!(SHARED_ENEMY_ONE);
+    let enemy_two = std::ptr::addr_of_mut!(SHARED_ENEMY_TWO);
+    common::write_info_args(&[
+        ("player", player as usize),
+        ("enemy1", enemy_one as usize),
+        ("enemy2", enemy_two as usize),
+        ("team_offset", std::mem::offset_of!(SharedActor, team)),
+        ("health_offset", std::mem::offset_of!(SharedActor, health)),
+        ("speed_offset", std::mem::offset_of!(SharedActor, speed)),
+        ("flags_offset", std::mem::offset_of!(SharedActor, flags)),
+        ("name_offset", std::mem::offset_of!(SharedActor, name)),
+        ("actor_size", std::mem::size_of::<SharedActor>()),
+        ("writer", shared_writer()),
+    ]);
+    println!("Tutorial Step 9 / Shared Code ready");
+    commands(|command| match command {
+        "p" => unsafe {
+            tutorial_shared_damage(player);
+            println!("player_health={}", (*player).health);
+            true
+        },
+        "e" => unsafe {
+            tutorial_shared_damage(enemy_one);
+            tutorial_shared_damage(enemy_two);
+            println!(
+                "enemy_health={},{}",
+                (*enemy_one).health,
+                (*enemy_two).health
+            );
+            true
+        },
+        "q" => false,
+        _ => true,
+    });
 }

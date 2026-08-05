@@ -45,6 +45,40 @@ fn start_level(level: u8) -> (ManagedChild, u32, BTreeMap<String, String>) {
     panic!("ce-tutorial-cli level {level} did not publish target state");
 }
 
+fn start_shared_level() -> (ManagedChild, u32, BTreeMap<String, String>) {
+    configure_test_state();
+    let info_path = unique_output_path("tutorial_cli_shared", "txt");
+    let mut command = Command::new(test_target_exe("ce-tutorial-cli"));
+    command
+        .arg(&info_path)
+        .args(["9", "shared"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut target = ManagedChild::spawn_with_cleanup(&mut command, [info_path.clone()])
+        .expect("failed to start ce-tutorial-cli shared step");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(contents) = std::fs::read_to_string(&info_path) {
+            let mut lines = contents.lines();
+            if let Some(pid) = lines.next().and_then(|line| line.parse::<u32>().ok()) {
+                let fields = lines
+                    .filter_map(|line| line.split_once(':'))
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect::<BTreeMap<_, _>>();
+                if fields.contains_key("player") && fields.contains_key("enemy1") {
+                    return (target, pid, fields);
+                }
+            }
+        }
+        if let Some(status) = target.try_wait().unwrap() {
+            panic!("ce-tutorial-cli shared step exited early: {status}");
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("ce-tutorial-cli shared step did not publish target state");
+}
+
 fn send(target: &mut ManagedChild, command: &str) {
     let stdin = target.stdin.as_mut().expect("tutorial stdin is piped");
     writeln!(stdin, "{command}").unwrap();
@@ -127,6 +161,25 @@ fn tutorial_steps2_to4_unified_cli_values() {
     assert!((read_f64(&engine, double_address) - 1050.75).abs() < f64::EPSILON);
     engine.detach().unwrap();
     send(&mut double_target, "q");
+}
+
+#[test]
+fn tutorial_step9_shared_cli_alias_exposes_real_writer() {
+    let (mut target, pid, fields) = start_shared_level();
+    let player = parse_address(fields.get("player").unwrap());
+    let enemy = parse_address(fields.get("enemy1").unwrap());
+    let health_offset = parse_address(fields.get("health_offset").unwrap());
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(pid).unwrap();
+    assert_eq!(read_i32(&engine, player + health_offset), 100);
+    assert_eq!(read_i32(&engine, enemy + health_offset), 100);
+    send(&mut target, "p");
+    wait_for_i32(&engine, player + health_offset, 99);
+    assert_eq!(read_i32(&engine, enemy + health_offset), 100);
+    send(&mut target, "e");
+    wait_for_i32(&engine, enemy + health_offset, 99);
+    engine.detach().unwrap();
+    send(&mut target, "q");
 }
 
 fn trace_one_write(target: &mut ManagedChild, pid: u32, address: &str) -> String {

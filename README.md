@@ -567,7 +567,8 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `pointer map create`, `pointer map list`, `pointer map show` | Build and inspect persistent reverse pointer maps |
 | `pointer find`/`pointer auto`, `pointer resolve`, `pointer scan` | Discover, explain, and traverse multi-level pointer paths |
 | `pointer results`, `pointer status`, `pointer rescan`, `pointer compare` | Page, verify, validate across restarts, and compare pointer generations |
-| `inspect structure` | Define structures, capture immutable instances, and compare fields |
+| `inspect structure define/list/show/remove` | Define, inspect, and quarantine immutable structures |
+| `inspect structure snapshot`/`compare`/`shared-code-template` | Capture/from-trace snapshots, compare fields, and draft guarded Shared Code logic |
 | `inspect regions` | List committed target regions with module ownership and protection |
 | `inspect allocations` | List tool-owned code-cave allocations from patch journals |
 | `inspect symbols` | List modules, address-table symbols, and enabled AA symbols |

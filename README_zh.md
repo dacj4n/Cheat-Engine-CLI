@@ -567,7 +567,8 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `pointer map create`、`pointer map list`、`pointer map show` | 创建和查看持久反向指针 map |
 | `pointer find`/`pointer auto`、`pointer resolve`、`pointer scan` | 自动发现、解释和遍历多级指针路径 |
 | `pointer results`、`pointer status`、`pointer rescan`、`pointer compare` | 分页、校验、跨重启验证和比较指针 generation |
-| `inspect structure` | 定义结构、捕获不可变实例并比较字段 |
+| `inspect structure define/list/show/remove` | 定义、查看和隔离不可变结构 |
+| `inspect structure snapshot`、`compare`、`shared-code-template` | 捕获/from-trace 快照、比较字段并生成受保护的 Shared Code 草稿 |
 | `inspect regions` | 查看目标 committed region、模块归属和 protection |
 | `inspect allocations` | 查看 patch journal 所有的 code cave allocation |
 | `inspect symbols` | 查看模块、地址表 symbol 和启用中的 AA symbol |

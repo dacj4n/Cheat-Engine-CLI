@@ -742,27 +742,39 @@ fn code_cave_plan(plan: &ScriptPlan) -> Result<CodeCavePlan> {
         bail!("Code-cave payload label must match the allocation name");
     }
     let entry_position_index = enable.len() - 2;
-    let mut payload = Vec::new();
+    let mut payload_statements = Vec::new();
     for statement in &enable[3..entry_position_index] {
-        let bytes = match &statement.operation {
-            PlannedOperation::Data { bytes, .. } => bytes,
-            PlannedOperation::Instruction { source, bytes } => {
-                super::asm::validate_code_cave_payload(source)?;
-                bytes
+        let payload_statement = match &statement.operation {
+            PlannedOperation::Data { bytes, .. } => {
+                super::asm::PayloadStatement::Data(bytes.clone())
             }
-            _ => bail!(
-                "Code-cave allocation label may contain only data or restricted instruction payload statements"
-            ),
+            PlannedOperation::Instruction { source, .. } => {
+                super::asm::validate_code_cave_payload(source).or_else(|_| {
+                    if source.trim_start().to_ascii_lowercase().starts_with("cmp ") {
+                        Ok(())
+                    } else {
+                        bail!("Unsupported executable payload instruction")
+                    }
+                })?;
+                super::asm::PayloadStatement::Instruction(source.clone())
+            }
+            PlannedOperation::Label { name } => super::asm::PayloadStatement::Label(name.clone()),
+            PlannedOperation::JumpSymbol { target } => {
+                super::asm::PayloadStatement::Instruction(format!("jmp {target}"))
+            }
+            PlannedOperation::ConditionalJumpSymbol { condition, target } => {
+                super::asm::PayloadStatement::Instruction(format!("{condition} {target}"))
+            }
+            _ => bail!("Code-cave payload contains an unsupported operation"),
         };
-        payload
-            .len()
-            .checked_add(bytes.len())
-            .filter(|length| *length <= MAX_EXECUTABLE_CAVE_PAYLOAD_BYTES)
-            .context("Executable code-cave payload must not exceed 4091 bytes")?;
-        payload.extend_from_slice(bytes);
+        payload_statements.push(payload_statement);
     }
-    if payload.is_empty() {
+    if payload_statements.is_empty() {
         bail!("Executable code-cave payload must not be empty");
+    }
+    let payload = super::asm::assemble_labeled_payload(&payload_statements, plan.bitness)?;
+    if payload.len() > MAX_EXECUTABLE_CAVE_PAYLOAD_BYTES {
+        bail!("Executable code-cave payload must not exceed 4091 bytes");
     }
     let Some(expression) = position_expression(&enable[entry_position_index].operation) else {
         bail!("Code-cave payload must be followed by the asserted entry ADDRESS:");
@@ -896,6 +908,7 @@ fn validate_ownership(enable: &[PlannedStatement], disable: &[PlannedStatement])
     let mut symbols = BTreeSet::new();
     let mut unregisters = BTreeSet::new();
     let mut jump_targets = BTreeSet::new();
+    let mut labels = BTreeSet::new();
     let mut jump_references = Vec::new();
     for statement in enable {
         match &statement.operation {
@@ -908,9 +921,16 @@ fn validate_ownership(enable: &[PlannedStatement], disable: &[PlannedStatement])
                     required_deallocations.insert(name.to_ascii_lowercase());
                 }
             }
-            PlannedOperation::Label { name }
-            | PlannedOperation::Define { name, .. }
-            | PlannedOperation::AobScan { name, .. } => {
+            PlannedOperation::Label { name } => {
+                if !labels.insert(name.to_ascii_lowercase()) {
+                    bail!(
+                        "Line {}: duplicate Auto Assembler label '{name}'",
+                        statement.line
+                    );
+                }
+                jump_targets.insert(name.to_ascii_lowercase());
+            }
+            PlannedOperation::Define { name, .. } | PlannedOperation::AobScan { name, .. } => {
                 jump_targets.insert(name.to_ascii_lowercase());
             }
             PlannedOperation::JumpSymbol { target } => {
@@ -1560,14 +1580,22 @@ mod tests {
     }
 
     #[test]
-    fn check_accepts_conditional_local_label_but_execution_gate_rejects_it() {
+    fn conditional_local_label_payload_is_layout_encoded_for_execution() {
         let source = "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,83 29 01 90 90)\nnewmem:\ncmp dword ptr [rcx+4],1\njne originalcode\nadd dword ptr [rcx],2\noriginalcode:\ndb 0x83,0x29,0x01,0x90,0x90\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0x83,0x29,0x01,0x90,0x90\ndealloc(newmem)";
         let plan = check_source(source, "shared-code.aa".into(), 64).unwrap();
         assert!(plan.enable.statements.iter().any(|statement| matches!(
             statement.operation,
             PlannedOperation::ConditionalJumpSymbol { .. }
         )));
-        assert!(executable_plan(&plan).is_err());
+        let executable = executable_plan(&plan).unwrap();
+        let ExecutablePlan::CodeCave(cave) = executable else {
+            panic!("expected code-cave plan");
+        };
+        assert!(cave
+            .payload
+            .windows(3)
+            .any(|bytes| bytes == [0x83, 0x79, 0x04]));
+        assert!(cave.payload.contains(&0x75));
     }
 
     #[test]

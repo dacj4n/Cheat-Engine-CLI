@@ -19,6 +19,70 @@ pub struct AssemblyResult {
     pub instructions: Vec<AssembledInstruction>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PayloadStatement {
+    Label(String),
+    Instruction(String),
+    Data(Vec<u8>),
+}
+
+/// Assemble a bounded payload with local labels. Relative branches are encoded
+/// against origin zero; because all targets are inside the payload, the
+/// displacement remains valid when the complete payload is relocated.
+pub fn assemble_labeled_payload(statements: &[PayloadStatement], bitness: u32) -> Result<Vec<u8>> {
+    if statements.is_empty() || !matches!(bitness, 32 | 64) {
+        bail!("Labeled payload requires instructions and 32/64-bit encoding");
+    }
+    let mut assembler = CodeAssembler::new(bitness)?;
+    let mut labels = std::collections::BTreeMap::new();
+    for statement in statements {
+        if let PayloadStatement::Label(name) = statement {
+            if labels
+                .insert(name.to_ascii_lowercase(), assembler.create_label())
+                .is_some()
+            {
+                bail!("Duplicate payload label '{name}'");
+            }
+        }
+    }
+    for statement in statements {
+        match statement {
+            PayloadStatement::Label(name) => {
+                let label = labels
+                    .get_mut(&name.to_ascii_lowercase())
+                    .context("Missing payload label")?;
+                assembler.set_label(label)?;
+            }
+            PayloadStatement::Data(bytes) => assembler.db(bytes)?,
+            PayloadStatement::Instruction(source) => {
+                let (mnemonic, operand) = source
+                    .trim()
+                    .split_once(char::is_whitespace)
+                    .map_or((source.trim(), ""), |(mnemonic, operand)| {
+                        (mnemonic, operand.trim())
+                    });
+                let key = operand.to_ascii_lowercase();
+                if matches!(
+                    mnemonic.to_ascii_lowercase().as_str(),
+                    "jmp" | "je" | "jz" | "jne" | "jnz"
+                ) && labels.contains_key(&key)
+                {
+                    let label = labels.get(&key).cloned().expect("checked label");
+                    match mnemonic.to_ascii_lowercase().as_str() {
+                        "jmp" => assembler.jmp(label)?,
+                        "je" | "jz" => assembler.je(label)?,
+                        "jne" | "jnz" => assembler.jne(label)?,
+                        _ => unreachable!(),
+                    }
+                } else {
+                    encode_instruction(&mut assembler, source)?;
+                }
+            }
+        }
+    }
+    Ok(assembler.assemble(0)?)
+}
+
 #[derive(Debug, Clone, Copy)]
 enum GeneralRegister {
     R32(AsmRegister32),

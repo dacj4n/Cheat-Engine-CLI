@@ -80,7 +80,14 @@ fn execute(engine: &crate::engine::Engine, line: &str) {
     match crate::cli::app::Cli::try_parse_from(full_args) {
         Ok(cli) => match cli.command {
             Some(command) => {
-                if let Err(error) = super::handler::handle_cmd_internal(engine, command) {
+                let radix = match cli.radix.parse() {
+                    Ok(radix) => radix,
+                    Err(error) => {
+                        eprintln!("Error: {error:#}");
+                        return;
+                    }
+                };
+                if let Err(error) = super::handler::handle_cmd_internal(engine, command, radix) {
                     eprintln!("Error: {error:#}");
                 }
             }

@@ -22,7 +22,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 241 Rust tests pass with 0 failed and 0 ignored.
+- 243 Rust tests pass with 0 failed and 0 ignored.
 - The documented internal-equivalent headless Tutorial Step 2-9 matrix is covered by real x64 targets, with x64/WOW64 E2E gates for Steps 5-9; the legacy Unit6-Unit9 public-CLI regression remains 5/5.
 - The independent Windows target suite passes 24/24 real cross-process scenarios.
 - Official packaged Tutorial/game-process validation is still an explicit release gate; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
@@ -85,8 +85,10 @@ One-shot commands select a target explicitly by PID or an unambiguous process na
 
 ```powershell
 ce --process 1234 status
+ce --process 1234 status --all
 ce --process 1234 modules
 ce --process 1234 read 0x7FF612341000 --type i32
+ce --process 1234 read 0x7FF612341000 --type i32 --radix hex
 ce --process 1234 write 0x7FF612341000 999 --type i32
 ```
 
@@ -95,15 +97,18 @@ Use the REPL for a stateful attach/scan/refine workflow:
 ```text
 ce repl 1234
 status
+status --all
 scan exact 100 --type i32
 scan next decreased
-scan results --offset 0 --limit 20
-read 0x7FF612341000 --type i32
+scan results --offset 0 --limit 20 --radix hex
+read 0x7FF612341000 --type i32 --radix hex
 write 0x7FF612341000 999 --type i32
 freeze start 0x7FF612341000 999 --type i32
 freeze list
 exit
 ```
+
+status --all summarizes the target, scan matches, task counts, table entries, active patches, enabled scripts, and recoverable operations. --radix auto|dec|hex|oct|bin is available for read, write, watch, scan results, table list, and freeze list; auto preserves the type's default display and explicit integer bases use fixed-width memory bit patterns.
 
 `attach` and `detach` manage the current REPL target. They are intentionally not persistent one-shot session commands; use global `--process TARGET` outside the REPL.
 

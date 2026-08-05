@@ -19,6 +19,10 @@ pub struct Cli {
     #[arg(short = 'o', long = "output", global = true, default_value = "table")]
     pub output: String,
 
+    /// Numeric value display radix: auto, dec, hex, oct, or bin
+    #[arg(long = "radix", global = true, default_value = "auto")]
+    pub radix: String,
+
     /// Directory for scan sessions, patch journals, and REPL history
     #[arg(long = "state-dir", global = true)]
     pub state_dir: Option<PathBuf>,
@@ -47,9 +51,13 @@ pub enum Cmd {
     /// Detach the current REPL target
     Detach,
 
-    /// Show the current target
+    /// Show the current target or a session state summary
     #[command(alias = "info")]
-    Status,
+    Status {
+        /// Include scan, task, table, patch, script, and recovery counts
+        #[arg(long)]
+        all: bool,
+    },
 
     /// List modules in the target process
     Modules {

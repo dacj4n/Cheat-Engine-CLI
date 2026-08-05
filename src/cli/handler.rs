@@ -13,6 +13,7 @@ use crate::cli::app::{
 };
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
+use crate::engine::value::{ValueCodec, ValueRadix};
 use crate::output::OutputFormat;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,7 @@ fn execute(cli: Cli) -> Result<()> {
         crate::state::configure(state_dir);
     }
     let output = parse_output_format(&cli.output)?;
+    let radix = ValueRadix::from_str(&cli.radix)?;
     let engine = crate::engine::Engine::new();
 
     let Some(command) = cli.command else {
@@ -80,7 +82,7 @@ fn execute(cli: Cli) -> Result<()> {
         crate::engine::ctfile::load(&engine, &table.to_string_lossy())?;
     }
 
-    handle_cmd(&engine, command, output, ExecutionMode::OneShot)
+    handle_cmd(&engine, command, output, radix, ExecutionMode::OneShot)
 }
 
 fn command_name(command: &Cmd) -> &'static str {
@@ -88,7 +90,7 @@ fn command_name(command: &Cmd) -> &'static str {
         Cmd::Ps { .. } => "process.list",
         Cmd::Attach { .. } => "process.attach",
         Cmd::Detach => "process.detach",
-        Cmd::Status => "process.status",
+        Cmd::Status { .. } => "process.status",
         Cmd::Modules { .. } => "process.modules",
         Cmd::Read { .. } => "memory.read",
         Cmd::Write { .. } => "memory.write",
@@ -194,14 +196,19 @@ fn classify_exit_code(error: &anyhow::Error) -> i32 {
     2
 }
 
-pub fn handle_cmd_internal(engine: &crate::engine::Engine, cmd: Cmd) -> Result<()> {
-    handle_cmd(engine, cmd, OutputFormat::Table, ExecutionMode::Repl)
+pub fn handle_cmd_internal(
+    engine: &crate::engine::Engine,
+    cmd: Cmd,
+    radix: ValueRadix,
+) -> Result<()> {
+    handle_cmd(engine, cmd, OutputFormat::Table, radix, ExecutionMode::Repl)
 }
 
 fn handle_cmd(
     engine: &crate::engine::Engine,
     cmd: Cmd,
     output: OutputFormat,
+    radix: ValueRadix,
     mode: ExecutionMode,
 ) -> Result<()> {
     match cmd {
@@ -233,9 +240,13 @@ fn handle_cmd(
                 None => crate::output::print_message(output, "No process is attached"),
             }
         }
-        Cmd::Status => {
+        Cmd::Status { all } => {
             let info = crate::engine::process::show_info(engine)?;
-            render_process_info(output, &info)?;
+            if all {
+                render_current_status(engine, output, &info, radix)?;
+            } else {
+                render_process_info(output, &info)?;
+            }
         }
         Cmd::Modules { name } => {
             let modules = crate::engine::process::list_modules(engine, name.as_deref())?;
@@ -249,7 +260,12 @@ fn handle_cmd(
             let address = resolve_address(engine, &address)?;
             let value_type = ValueType::from_str(&value_type)?;
             let result = crate::engine::memory::read_memory(engine, address, &value_type, count)?;
-            render_memory_read(output, &result)?;
+            let is_64bit = engine
+                .active_target()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?
+                .info()
+                .is_64bit;
+            render_memory_read(output, &result, radix, is_64bit)?;
         }
         Cmd::Write {
             address,
@@ -259,12 +275,17 @@ fn handle_cmd(
             let address = resolve_address(engine, &address)?;
             let value_type = ValueType::from_str(&value_type)?;
             let result = crate::engine::memory::write_memory(engine, address, &value, &value_type)?;
-            render_memory_write(output, &result)?;
+            let is_64bit = engine
+                .active_target()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?
+                .info()
+                .is_64bit;
+            render_memory_write(output, &result, radix, is_64bit)?;
         }
-        Cmd::Scan(scan) => handle_scan(engine, scan, output)?,
+        Cmd::Scan(scan) => handle_scan(engine, scan, output, radix)?,
         Cmd::Pointer(pointer) => handle_pointer(engine, pointer, output)?,
         Cmd::Inspect(inspect) => handle_inspect(engine, inspect, output)?,
-        Cmd::Freeze(freeze) => handle_freeze(engine, freeze, output, mode)?,
+        Cmd::Freeze(freeze) => handle_freeze(engine, freeze, output, radix, mode)?,
         Cmd::Patch(patch) => handle_patch(engine, patch, output)?,
         Cmd::Script(script) => handle_script(engine, script, output)?,
         Cmd::State(state) => handle_state(engine, state, output)?,
@@ -283,6 +304,7 @@ fn handle_cmd(
             count,
             size,
             output,
+            radix,
         )?,
         Cmd::Trace(trace) => handle_trace(engine, trace, output)?,
         Cmd::Dump { address, count } => {
@@ -310,7 +332,7 @@ fn handle_cmd(
             )?;
             render_assembly(output, &result)?;
         }
-        Cmd::Table(table) => handle_table(engine, table, output, mode)?,
+        Cmd::Table(table) => handle_table(engine, table, output, radix, mode)?,
         Cmd::Completion { shell } => {
             require_one_shot(mode, "completion")?;
             match shell {
@@ -780,6 +802,7 @@ fn render_patch_records(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_watch(
     engine: &crate::engine::Engine,
     addresses: Vec<String>,
@@ -788,6 +811,7 @@ fn handle_watch(
     snapshots: u64,
     size: usize,
     output: OutputFormat,
+    radix: ValueRadix,
 ) -> Result<()> {
     let interrupt_generation = crate::interrupt::generation();
     let session = engine
@@ -800,9 +824,10 @@ fn handle_watch(
         interval_ms,
         max_snapshots: snapshots,
     })?;
+    let is_64bit = session.target().info().is_64bit;
     let mut first = true;
     for snapshot in started.snapshots {
-        render_watch_snapshot(output, &snapshot, first)?;
+        render_watch_snapshot(output, &snapshot, first, radix, is_64bit)?;
         first = false;
     }
     let task = session.wait_task(started.task.id)?;
@@ -1270,7 +1295,19 @@ fn render_watch_snapshot(
     output: OutputFormat,
     snapshot: &WatchSnapshot,
     first: bool,
+    radix: ValueRadix,
+    is_64bit: bool,
 ) -> Result<()> {
+    let formatted = if radix == ValueRadix::Auto {
+        None
+    } else {
+        let mut copy = snapshot.clone();
+        for value in &mut copy.values {
+            value.value = format_raw_value(&value.bytes, &value.value_type, radix, is_64bit)?;
+        }
+        Some(copy)
+    };
+    let snapshot = formatted.as_ref().unwrap_or(snapshot);
     match output {
         OutputFormat::Json => {
             println!(
@@ -1329,11 +1366,13 @@ fn handle_freeze(
     engine: &crate::engine::Engine,
     command: FreezeCmd,
     output: OutputFormat,
+    radix: ValueRadix,
     mode: ExecutionMode,
 ) -> Result<()> {
     let session = engine
         .active_session()?
         .context("No process attached. Use --process TARGET or attach in the REPL")?;
+    let is_64bit = session.target().info().is_64bit;
     match command {
         FreezeCmd::Start {
             address,
@@ -1366,7 +1405,13 @@ fn handle_freeze(
             {
                 bail!("Freeze cancelled by Ctrl+C");
             }
-            render_tasks(output, "freeze.start", std::slice::from_ref(&task))?;
+            render_tasks(
+                output,
+                "freeze.start",
+                std::slice::from_ref(&task),
+                radix,
+                is_64bit,
+            )?;
         }
         FreezeCmd::List => {
             require_repl(
@@ -1375,7 +1420,7 @@ fn handle_freeze(
                 "one-shot processes do not retain background tasks",
             )?;
             let tasks = session.list_tasks()?;
-            render_tasks(output, "freeze.list", &tasks)?;
+            render_tasks(output, "freeze.list", &tasks, radix, is_64bit)?;
         }
         FreezeCmd::Stop { id } => {
             require_repl(
@@ -1384,19 +1429,43 @@ fn handle_freeze(
                 "one-shot processes do not retain background tasks",
             )?;
             let task = session.stop_task(id)?;
-            render_tasks(output, "freeze.stop", std::slice::from_ref(&task))?;
+            render_tasks(
+                output,
+                "freeze.stop",
+                std::slice::from_ref(&task),
+                radix,
+                is_64bit,
+            )?;
         }
     }
     Ok(())
 }
 
-fn render_tasks(output: OutputFormat, command: &'static str, tasks: &[TaskInfo]) -> Result<()> {
+fn render_tasks(
+    output: OutputFormat,
+    command: &'static str,
+    tasks: &[TaskInfo],
+    radix: ValueRadix,
+    is_64bit: bool,
+) -> Result<()> {
+    let tasks = if radix == ValueRadix::Auto {
+        tasks.to_vec()
+    } else {
+        tasks
+            .iter()
+            .cloned()
+            .map(|mut task| {
+                task.value = format_text_value(&task.value, &task.value_type, radix, is_64bit)?;
+                Ok(task)
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
     if output == OutputFormat::Json {
-        return crate::output::print_command_result(command, tasks);
+        return crate::output::print_command_result(command, &tasks);
     }
     crate::output::print_results(
         output,
-        tasks,
+        &tasks,
         &[
             "ID",
             "Kind",
@@ -1427,6 +1496,7 @@ fn handle_scan(
     engine: &crate::engine::Engine,
     command: ScanCmd,
     output: OutputFormat,
+    radix: ValueRadix,
 ) -> Result<()> {
     match command {
         ScanCmd::Exact {
@@ -1488,7 +1558,9 @@ fn handle_scan(
                 crate::engine::scan::controller::next_scan(engine, mode, value.as_deref(), None)?;
             render_scan_summary(output, &summary)?;
         }
-        ScanCmd::Results { offset, limit } => render_scan_results(engine, output, offset, limit)?,
+        ScanCmd::Results { offset, limit } => {
+            render_scan_results(engine, output, offset, limit, radix)?
+        }
         ScanCmd::Status => {
             let manifest = crate::engine::scan::controller::get_scan_manifest(engine)?;
             render_scan_status(output, &manifest)?;
@@ -2091,6 +2163,7 @@ fn handle_table(
     engine: &crate::engine::Engine,
     command: TableCmd,
     output: OutputFormat,
+    radix: ValueRadix,
     mode: ExecutionMode,
 ) -> Result<()> {
     match command {
@@ -2114,7 +2187,7 @@ fn handle_table(
         }
         TableCmd::List { live } => {
             let table = crate::engine::ctfile::list(engine, live)?;
-            render_address_table(output, "table.list", &table)
+            render_address_table(engine, output, "table.list", &table, radix)
         }
         TableCmd::Set { id, value } => {
             let result = crate::engine::ctfile::set(engine, id, &value)?;
@@ -2147,7 +2220,14 @@ fn handle_table(
             } else {
                 task
             };
-            render_tasks(output, "table.freeze", std::slice::from_ref(&task))
+            let is_64bit = session.target().info().is_64bit;
+            render_tasks(
+                output,
+                "table.freeze",
+                std::slice::from_ref(&task),
+                radix,
+                is_64bit,
+            )
         }
         TableCmd::Unfreeze { id } => {
             require_repl(
@@ -2159,7 +2239,14 @@ fn handle_table(
                 .active_session()?
                 .context("No process attached. Use --process TARGET or attach in the REPL")?;
             let task = session.stop_table_freeze(id)?;
-            render_tasks(output, "table.unfreeze", std::slice::from_ref(&task))
+            let is_64bit = session.target().info().is_64bit;
+            render_tasks(
+                output,
+                "table.unfreeze",
+                std::slice::from_ref(&task),
+                radix,
+                is_64bit,
+            )
         }
         TableCmd::Remove { id } => {
             let result = crate::engine::ctfile::remove(engine, id)?;
@@ -2171,7 +2258,7 @@ fn handle_table(
         }
         TableCmd::Load { path } => {
             let table = crate::engine::ctfile::load(engine, &path)?;
-            render_address_table(output, "table.load", &table)
+            render_address_table(engine, output, "table.load", &table, radix)
         }
         TableCmd::ImportCt { path, strict } => {
             let report = crate::engine::ct_adapter::import(engine, &path, strict)?;
@@ -2331,12 +2418,34 @@ fn table_entry_view(entry: &crate::engine::ctfile::CtEntry) -> TableEntryView<'_
 }
 
 fn render_address_table(
+    engine: &crate::engine::Engine,
     output: OutputFormat,
     command: &'static str,
     table: &crate::engine::ctfile::CtTable,
+    radix: ValueRadix,
 ) -> Result<()> {
+    let is_64bit = engine
+        .active_target()?
+        .map(|target| target.info().is_64bit)
+        .unwrap_or(true);
+    let table = if radix == ValueRadix::Auto {
+        table.clone()
+    } else {
+        let mut copy = table.clone();
+        for entry in &mut copy.entries {
+            if let Some(value) = &entry.value {
+                entry.value = Some(format_text_value(
+                    value,
+                    &entry.value_type,
+                    radix,
+                    is_64bit,
+                )?);
+            }
+        }
+        copy
+    };
     if output == OutputFormat::Json {
-        return crate::output::print_command_result(command, table);
+        return crate::output::print_command_result(command, &table);
     }
     let entries: Vec<_> = table.entries.iter().map(table_entry_view).collect();
     crate::output::print_results(
@@ -2580,6 +2689,7 @@ fn render_scan_results(
     output: OutputFormat,
     offset: usize,
     limit: usize,
+    radix: ValueRadix,
 ) -> Result<()> {
     let offset = offset as u64;
     let page = crate::engine::scan::controller::get_scan_page(engine, offset, limit)?;
@@ -2590,16 +2700,27 @@ fn render_scan_results(
     let views: Vec<_> = page
         .results
         .iter()
-        .map(|result| ScanResultView {
-            address: format!("0x{:X}", result.address),
-            value: crate::engine::memory::format_value(
-                &result.raw_bytes,
-                &result.vtype,
-                target.is_64bit,
-            ),
-            value_type: result.vtype.to_string(),
+        .map(|result| -> Result<ScanResultView> {
+            let value = if radix == ValueRadix::Auto {
+                crate::engine::memory::format_value(
+                    &result.raw_bytes,
+                    &result.vtype,
+                    target.is_64bit,
+                )
+            } else {
+                ValueCodec::new(target.is_64bit).decode_with_radix(
+                    &result.raw_bytes,
+                    result.vtype,
+                    radix,
+                )?
+            };
+            Ok(ScanResultView {
+                address: format!("0x{:X}", result.address),
+                value,
+                value_type: result.vtype.to_string(),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
 
     if output == OutputFormat::Json {
         let has_more = end < page.total;
@@ -2815,6 +2936,141 @@ fn render_process_info(
     Ok(())
 }
 
+#[derive(Serialize)]
+struct CurrentStatusView {
+    target: crate::engine::process::AttachedProcess,
+    scan: Option<ScanStatusView>,
+    task_count: usize,
+    running_tasks: usize,
+    failed_tasks: usize,
+    table_entries: usize,
+    active_patches: usize,
+    enabled_scripts: usize,
+    recoverable_operations: usize,
+}
+
+fn render_current_status(
+    engine: &crate::engine::Engine,
+    output: OutputFormat,
+    info: &crate::engine::process::AttachedProcess,
+    _radix: ValueRadix,
+) -> Result<()> {
+    let scan = match crate::engine::scan::controller::get_scan_manifest(engine) {
+        Ok(manifest) => Some(ScanStatusView {
+            scan_id: manifest.scan_id,
+            generation: manifest.generation,
+            operation: manifest.operation,
+            value_type: manifest.value_type.to_string(),
+            match_count: manifest.result_count,
+            complete: manifest.metadata.complete,
+            scanned_regions: manifest.metadata.scanned_regions,
+            skipped_regions: manifest.metadata.skipped_regions,
+            error_count: manifest.metadata.error_count,
+            total_bytes: manifest.metadata.total_bytes,
+            scanned_bytes: manifest.metadata.scanned_bytes,
+            skipped_bytes: manifest.metadata.skipped_bytes,
+            alignment: manifest.metadata.alignment,
+        }),
+        Err(error) if format!("{error:#}").contains("No previous scan results") => None,
+        Err(error) => return Err(error),
+    };
+    let session = engine
+        .active_session()?
+        .context("No process attached. Use --process TARGET or attach in the REPL")?;
+    let tasks = session.list_tasks()?;
+    let patches = crate::engine::patch::list(engine)?;
+    let scripts = crate::engine::auto_assembler::list_instances(engine)?;
+    let recoverable = crate::engine::recovery::list(engine)?
+        .into_iter()
+        .filter(|plan| plan.applicable)
+        .count();
+    let table_entries = session
+        .ct_table_snapshot()?
+        .entries
+        .into_iter()
+        .filter(|entry| !entry.group)
+        .count();
+    let view = CurrentStatusView {
+        target: info.clone(),
+        scan,
+        task_count: tasks.len(),
+        running_tasks: tasks
+            .iter()
+            .filter(|task| task.state == TaskState::Running)
+            .count(),
+        failed_tasks: tasks
+            .iter()
+            .filter(|task| task.state == TaskState::Failed)
+            .count(),
+        table_entries,
+        active_patches: patches
+            .iter()
+            .filter(|patch| {
+                patch.target_status == "current"
+                    && patch.record.state == crate::engine::patch::PatchState::Applied
+            })
+            .count(),
+        enabled_scripts: scripts
+            .iter()
+            .filter(|script| {
+                script.target == session.target().identity()
+                    && script.state == crate::engine::auto_assembler::ScriptInstanceState::Enabled
+            })
+            .count(),
+        recoverable_operations: recoverable,
+    };
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("process.status.all", &view);
+    }
+    if output == OutputFormat::Raw {
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            view.target.pid,
+            architecture_name(view.target.is_64bit),
+            view.scan
+                .as_ref()
+                .map_or_else(|| "-".into(), |scan| scan.match_count.to_string()),
+            view.task_count,
+            view.running_tasks,
+            view.table_entries,
+            view.active_patches,
+            view.enabled_scripts
+        );
+        return Ok(());
+    }
+    crate::output::print_results(
+        output,
+        std::slice::from_ref(&view),
+        &[
+            "PID",
+            "Arch",
+            "Scan Matches",
+            "Tasks",
+            "Running",
+            "Table Entries",
+            "Active Patches",
+            "Enabled Scripts",
+            "Recoverable",
+        ],
+        |view| {
+            vec![
+                view.target.pid.to_string(),
+                architecture_name(view.target.is_64bit).to_string(),
+                view.scan
+                    .as_ref()
+                    .map_or_else(|| "-".into(), |scan| scan.match_count.to_string()),
+                view.task_count.to_string(),
+                view.running_tasks.to_string(),
+                view.table_entries.to_string(),
+                view.active_patches.to_string(),
+                view.enabled_scripts.to_string(),
+                view.recoverable_operations.to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
 fn render_modules(
     output: OutputFormat,
     modules: &[crate::engine::process::ModuleInfo],
@@ -2838,10 +3094,104 @@ fn render_modules(
     Ok(())
 }
 
+fn parse_hex_bytes(value: &str) -> Result<Vec<u8>> {
+    value
+        .split_whitespace()
+        .map(|token| {
+            u8::from_str_radix(token, 16)
+                .with_context(|| format!("Invalid hexadecimal byte '{token}'"))
+        })
+        .collect()
+}
+
+fn format_raw_value(
+    bytes: &str,
+    value_type: &str,
+    radix: ValueRadix,
+    is_64bit: bool,
+) -> Result<String> {
+    let value_type = ValueType::from_str(value_type)?;
+    let bytes = parse_hex_bytes(bytes)?;
+    ValueCodec::new(is_64bit).decode_with_radix(&bytes, value_type, radix)
+}
+
+fn format_text_value(
+    value: &str,
+    value_type: &str,
+    radix: ValueRadix,
+    is_64bit: bool,
+) -> Result<String> {
+    if radix == ValueRadix::Auto {
+        return Ok(value.to_string());
+    }
+    let value_type = ValueType::from_str(value_type)?;
+    let bytes = ValueCodec::new(is_64bit).encode(value, value_type)?;
+    ValueCodec::new(is_64bit).decode_with_radix(&bytes, value_type, radix)
+}
+
+#[derive(Serialize)]
+struct MemoryReadValueView {
+    pid: u32,
+    process_creation_time: u64,
+    address: String,
+    value_type: String,
+    value: String,
+    bytes: String,
+    bytes_read: usize,
+}
+
+#[derive(Serialize)]
+struct MemoryWriteValueView {
+    pid: u32,
+    process_creation_time: u64,
+    address: String,
+    value_type: String,
+    value: String,
+    bytes: String,
+    bytes_written: usize,
+}
+
 fn render_memory_read(
     output: OutputFormat,
     result: &crate::engine::memory::MemoryReadResult,
+    radix: ValueRadix,
+    is_64bit: bool,
 ) -> Result<()> {
+    if radix != ValueRadix::Auto {
+        let value = format_raw_value(&result.bytes, &result.value_type, radix, is_64bit)?;
+        let view = MemoryReadValueView {
+            pid: result.pid,
+            process_creation_time: result.process_creation_time,
+            address: result.address.clone(),
+            value_type: result.value_type.clone(),
+            value,
+            bytes: result.bytes.clone(),
+            bytes_read: result.bytes_read,
+        };
+        return match output {
+            OutputFormat::Json => crate::output::print_command_result("memory.read", &view),
+            OutputFormat::Table => {
+                crate::output::print_results(
+                    output,
+                    std::slice::from_ref(&view),
+                    &["Address", "Type", "Value", "Bytes"],
+                    |value| {
+                        vec![
+                            value.address.clone(),
+                            value.value_type.clone(),
+                            value.value.clone(),
+                            value.bytes.clone(),
+                        ]
+                    },
+                );
+                Ok(())
+            }
+            OutputFormat::Raw => {
+                println!("{}", view.value);
+                Ok(())
+            }
+        };
+    }
     match output {
         OutputFormat::Json => crate::output::print_command_result("memory.read", result),
         OutputFormat::Table => {
@@ -2870,7 +3220,45 @@ fn render_memory_read(
 fn render_memory_write(
     output: OutputFormat,
     result: &crate::engine::memory::MemoryWriteResult,
+    radix: ValueRadix,
+    is_64bit: bool,
 ) -> Result<()> {
+    if radix != ValueRadix::Auto {
+        let value = format_raw_value(&result.bytes, &result.value_type, radix, is_64bit)?;
+        let view = MemoryWriteValueView {
+            pid: result.pid,
+            process_creation_time: result.process_creation_time,
+            address: result.address.clone(),
+            value_type: result.value_type.clone(),
+            value,
+            bytes: result.bytes.clone(),
+            bytes_written: result.bytes_written,
+        };
+        return match output {
+            OutputFormat::Json => crate::output::print_command_result("memory.write", &view),
+            OutputFormat::Table => {
+                crate::output::print_results(
+                    output,
+                    std::slice::from_ref(&view),
+                    &["Address", "Type", "Value", "Bytes", "Written"],
+                    |value| {
+                        vec![
+                            value.address.clone(),
+                            value.value_type.clone(),
+                            value.value.clone(),
+                            value.bytes.clone(),
+                            value.bytes_written.to_string(),
+                        ]
+                    },
+                );
+                Ok(())
+            }
+            OutputFormat::Raw => {
+                println!("{}", view.bytes);
+                Ok(())
+            }
+        };
+    }
     match output {
         OutputFormat::Json => crate::output::print_command_result("memory.write", result),
         OutputFormat::Table => {

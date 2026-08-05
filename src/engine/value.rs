@@ -1,8 +1,46 @@
 //! Typed value parsing, encoding, decoding, and size validation.
 
 use anyhow::{bail, Context, Result};
+use std::str::FromStr;
 
 use crate::engine::scan::types::ValueType;
+
+/// Requested display base for decoded scalar values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueRadix {
+    Auto,
+    Dec,
+    Hex,
+    Oct,
+    Bin,
+}
+
+impl FromStr for ValueRadix {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "dec" | "decimal" | "10" => Ok(Self::Dec),
+            "hex" | "hexadecimal" | "16" => Ok(Self::Hex),
+            "oct" | "octal" | "8" => Ok(Self::Oct),
+            "bin" | "binary" | "2" => Ok(Self::Bin),
+            _ => bail!("Invalid radix '{value}'; expected auto, dec, hex, oct, or bin"),
+        }
+    }
+}
+
+impl std::fmt::Display for ValueRadix {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Auto => "auto",
+            Self::Dec => "dec",
+            Self::Hex => "hex",
+            Self::Oct => "oct",
+            Self::Bin => "bin",
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ValueCodec {
@@ -89,6 +127,41 @@ impl ValueCodec {
     }
 
     pub fn decode(self, bytes: &[u8], value_type: ValueType) -> Result<String> {
+        self.decode_with_radix(bytes, value_type, ValueRadix::Auto)
+    }
+
+    pub fn decode_with_radix(
+        self,
+        bytes: &[u8],
+        value_type: ValueType,
+        radix: ValueRadix,
+    ) -> Result<String> {
+        if radix != ValueRadix::Auto {
+            if let Some((raw, bits, signed)) = integer_bits(bytes, value_type, self.pointer_width) {
+                return Ok(match radix {
+                    ValueRadix::Dec => {
+                        if signed {
+                            format_signed(raw, bits)
+                        } else {
+                            raw.to_string()
+                        }
+                    }
+                    ValueRadix::Hex => format_radix(raw, bits, 16, "0x"),
+                    ValueRadix::Oct => format_radix(raw, bits, 8, "0o"),
+                    ValueRadix::Bin => format_radix(raw, bits, 2, "0b"),
+                    ValueRadix::Auto => unreachable!(),
+                });
+            }
+            if let Some((raw, bits)) = float_bits(bytes, value_type) {
+                return Ok(match radix {
+                    ValueRadix::Dec => self.decode(bytes, value_type)?,
+                    ValueRadix::Hex => format_radix(raw, bits, 16, "0x"),
+                    ValueRadix::Oct => format_radix(raw, bits, 8, "0o"),
+                    ValueRadix::Bin => format_radix(raw, bits, 2, "0b"),
+                    ValueRadix::Auto => unreachable!(),
+                });
+            }
+        }
         match value_type {
             ValueType::I8 => Ok(read_array::<1>(bytes).map(i8::from_le_bytes)?.to_string()),
             ValueType::U8 => Ok(read_array::<1>(bytes).map(u8::from_le_bytes)?.to_string()),
@@ -135,6 +208,75 @@ impl ValueCodec {
             }
         }
     }
+}
+
+fn integer_bits(
+    bytes: &[u8],
+    value_type: ValueType,
+    pointer_width: usize,
+) -> Option<(u128, u32, bool)> {
+    let (size, signed) = match value_type {
+        ValueType::I8 => (1, true),
+        ValueType::U8 => (1, false),
+        ValueType::I16 => (2, true),
+        ValueType::U16 => (2, false),
+        ValueType::I32 => (4, true),
+        ValueType::U32 => (4, false),
+        ValueType::I64 => (8, true),
+        ValueType::U64 => (8, false),
+        ValueType::Ptr => (pointer_width, false),
+        _ => return None,
+    };
+    let raw = bytes
+        .get(..size)?
+        .iter()
+        .enumerate()
+        .fold(0u128, |value, (index, byte)| {
+            value | (u128::from(*byte) << (index * 8))
+        });
+    Some((raw, u32::try_from(size * 8).ok()?, signed))
+}
+
+fn float_bits(bytes: &[u8], value_type: ValueType) -> Option<(u128, u32)> {
+    let size = match value_type {
+        ValueType::F32 => 4,
+        ValueType::F64 => 8,
+        _ => return None,
+    };
+    let raw = bytes
+        .get(..size)?
+        .iter()
+        .enumerate()
+        .fold(0u128, |value, (index, byte)| {
+            value | (u128::from(*byte) << (index * 8))
+        });
+    Some((raw, u32::try_from(size * 8).ok()?))
+}
+
+fn format_signed(raw: u128, bits: u32) -> String {
+    let sign_bit = 1u128 << (bits - 1);
+    if raw & sign_bit == 0 {
+        raw.to_string()
+    } else {
+        let magnitude = ((!raw).wrapping_add(1)) & ((1u128 << bits) - 1);
+        format!("-{magnitude}")
+    }
+}
+
+fn format_radix(raw: u128, bits: u32, radix: u32, prefix: &str) -> String {
+    let width = match radix {
+        16 => usize::try_from(bits.div_ceil(4)).unwrap_or(0),
+        8 => usize::try_from(bits.div_ceil(3)).unwrap_or(0),
+        2 => usize::try_from(bits).unwrap_or(0),
+        _ => 0,
+    };
+    let digits = match radix {
+        16 => format!("{raw:0width$X}"),
+        8 => format!("{raw:0width$o}"),
+        2 => format!("{raw:0width$b}"),
+        _ => raw.to_string(),
+    };
+    format!("{prefix}{digits}")
 }
 
 pub fn format_hex(bytes: &[u8]) -> String {
@@ -235,6 +377,36 @@ mod tests {
                 .unwrap()
                 .len(),
             8
+        );
+    }
+
+    #[test]
+    fn explicit_radix_formats_integer_bit_patterns() {
+        let codec = ValueCodec::new(true);
+        let bytes = (-16i32).to_le_bytes();
+        assert_eq!(
+            codec
+                .decode_with_radix(&bytes, ValueType::I32, ValueRadix::Auto)
+                .unwrap(),
+            "-16"
+        );
+        assert_eq!(
+            codec
+                .decode_with_radix(&bytes, ValueType::I32, ValueRadix::Dec)
+                .unwrap(),
+            "-16"
+        );
+        assert_eq!(
+            codec
+                .decode_with_radix(&bytes, ValueType::I32, ValueRadix::Hex)
+                .unwrap(),
+            "0xFFFFFFF0"
+        );
+        assert_eq!(
+            codec
+                .decode_with_radix(&bytes, ValueType::I32, ValueRadix::Bin)
+                .unwrap(),
+            "0b11111111111111111111111111110000"
         );
     }
 

@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 241 项 Rust 测试通过，0 failed、0 ignored。
+- 243 项 Rust 测试通过，0 failed、0 ignored。
 - 内部等价的 headless Tutorial Step 2–9 矩阵已由真实 x64 靶场覆盖，Step 5–9 另有 x64/WOW64 E2E 门槛；历史 Unit6–Unit9 公开 CLI 回归保持 5/5 通过。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 24/24 通过。
 - 官方打包 Tutorial/最后一关游戏进程仍是明确的发布门槛，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
@@ -85,8 +85,10 @@ ce ps --name game
 
 ```powershell
 ce --process 1234 status
+ce --process 1234 status --all
 ce --process 1234 modules
 ce --process 1234 read 0x7FF612341000 --type i32
+ce --process 1234 read 0x7FF612341000 --type i32 --radix hex
 ce --process 1234 write 0x7FF612341000 999 --type i32
 ```
 
@@ -95,15 +97,18 @@ ce --process 1234 write 0x7FF612341000 999 --type i32
 ```text
 ce repl 1234
 status
+status --all
 scan exact 100 --type i32
 scan next decreased
-scan results --offset 0 --limit 20
-read 0x7FF612341000 --type i32
+scan results --offset 0 --limit 20 --radix hex
+read 0x7FF612341000 --type i32 --radix hex
 write 0x7FF612341000 999 --type i32
 freeze start 0x7FF612341000 999 --type i32
 freeze list
 exit
 ```
+
+status --all 汇总当前目标、扫描匹配数、任务数、地址表条目、活动补丁、启用脚本和可恢复操作。--radix auto|dec|hex|oct|bin 可用于 read、write、watch、scan results、table list 和 freeze list；auto 保持类型默认显示，整数的显式 hex/oct/bin 使用内存中的固定宽度位模式。
 
 `attach` 和 `detach` 只管理当前 REPL 目标。一次性命令不会把附加状态持久化到下一次 CLI 调用，REPL 外应使用全局 `--process TARGET`。
 

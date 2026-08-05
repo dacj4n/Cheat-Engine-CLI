@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 最新完整 workspace 门禁共 250 项 Rust 测试通过，0 failed（其中 library 138 项，另含真实进程、教程和 WOW64 套件）。
+- 最新完整 workspace 门禁共 252 项 Rust 测试通过，0 failed（其中 library 140 项，另含真实进程、教程和 WOW64 套件）。
 - 目前可用的 GUI/教程流程已手动验证到第 8 关。第 9 关四玩家共享代码靶场和自动化回归已存在，但最终用户操作 GUI 的验证仍待完成，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 24/24 通过。
 - 官方打包 Tutorial/最后一关游戏进程仍是明确的发布门槛，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
@@ -182,13 +182,15 @@ ce --process 1234 scan exact 100 --type i32 --module game.exe
 ce --process 1234 scan unknown --type i32
 ce --process 1234 scan unknown --type i32 --module game.exe
 ce --process 1234 scan unknown --type i32 --region 0x10000000..0x20000000
+ce --process 1234 scan unknown --type i32 --writable
+ce --process 1234 scan unknown --type i32 --executable
 ce --process 1234 scan next changed
 ce --process 1234 scan next increased
 ce --process 1234 scan next decreased
 ce --process 1234 scan next unchanged
 ```
 
-Unknown Scan 默认枚举所有符合条件的可读用户态区域，也支持与 Exact 相同且互斥的 `--region START..END` 或 `--module MODULE` 范围。
+Unknown Scan 默认枚举所有符合条件的可读用户态区域，也支持与 Exact 相同且互斥的 `--region START..END` 或 `--module MODULE` 范围。`--writable` 和 `--executable` 按 Windows 页保护属性筛选首次扫描区域；两者可同时指定，表示必须同时满足。筛选条件会保存到 scan 状态，并在后续 generation 中保持。
 
 ### 比较模式
 
@@ -211,9 +213,11 @@ ce --process 1234 scan aob DE AD BE EF --region 0x10000000..0x20000000
 ce --process 1234 scan string "PlayerHealth" --encoding utf8
 ce --process 1234 scan string "生命值" --encoding utf16
 ce --process 1234 scan string "PlayerHealth" --module game.exe
+ce --process 1234 scan string "PlayerHealth" --writable
+ce --process 1234 scan string "PlayerHealth" --executable
 ```
 
-AOB 使用 `??` 表示整字节通配符。String Scan 支持 `--region START..END` 或 `--module MODULE`；范围会在首次扫描前解析并保存到 scan 参数。
+AOB 使用 `??` 表示整字节通配符。String Scan 支持 `--region START..END` 或 `--module MODULE`，并支持相同的 `--writable`/`--executable` protection 筛选；范围和筛选条件会在首次扫描前解析并保存到 scan 参数。
 
 ### 结果和 generation
 

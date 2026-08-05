@@ -192,13 +192,24 @@ pub fn first_scan_unknown_in(
     vtype: &ValueType,
     region: Option<(usize, usize)>,
 ) -> Result<ScanSummary> {
+    first_scan_unknown_with_filters(engine, vtype, region, false, false)
+}
+
+/// Run an unknown initial-value scan with optional page protection filters.
+pub fn first_scan_unknown_with_filters(
+    engine: &Engine,
+    vtype: &ValueType,
+    region: Option<(usize, usize)>,
+    writable: bool,
+    executable: bool,
+) -> Result<ScanSummary> {
     let interrupt_generation = crate::interrupt::generation();
     let owner = active_session(engine)?;
     let target = owner.target();
     let is_64bit = target.info().is_64bit;
 
     let value_size = vtype.size(is_64bit).max(1);
-    let regions = enumerate_regions(&target, region)?;
+    let regions = enumerate_regions_with_protection(&target, region, writable, executable)?;
 
     let mut metadata = ScanMetadata {
         complete: true,
@@ -215,7 +226,9 @@ pub fn first_scan_unknown_in(
     };
     let operation = format!("unknown:{vtype}");
     let mut writer = begin_generation(&owner, metadata.clone(), 1, &operation, *vtype, value_size)?;
-    writer.set_parameters(scan_parameters("unknown", None, region, None));
+    writer.set_parameters(scan_parameters_with_filters(
+        "unknown", None, region, None, writable, executable,
+    ));
 
     let mut progress = ScanProgress::new("unknown", metadata.total_bytes);
     for &(start, end) in &regions {
@@ -473,6 +486,8 @@ pub fn next_scan(
         region: previous_manifest.parameters.region,
         encoding: None,
         alignment: previous_manifest.parameters.alignment.max(1),
+        writable: previous_manifest.parameters.writable,
+        executable: previous_manifest.parameters.executable,
     });
     let mut reader = store.open_generation(&previous_manifest)?;
     let mut current_errors = 0usize;
@@ -598,13 +613,25 @@ pub fn scan_string_in(
     is_unicode: bool,
     region: Option<(usize, usize)>,
 ) -> Result<ScanSummary> {
+    scan_string_with_filters(engine, text, is_unicode, region, false, false)
+}
+
+/// Scan UTF-8/UTF-16 text with optional page protection filters.
+pub fn scan_string_with_filters(
+    engine: &Engine,
+    text: &str,
+    is_unicode: bool,
+    region: Option<(usize, usize)>,
+    writable: bool,
+    executable: bool,
+) -> Result<ScanSummary> {
     let interrupt_generation = crate::interrupt::generation();
     if text.is_empty() {
         bail!("String scan value cannot be empty");
     }
     let owner = active_session(engine)?;
     let target = owner.target();
-    let regions = enumerate_regions(&target, region)?;
+    let regions = enumerate_regions_with_protection(&target, region, writable, executable)?;
     let target_bytes: Vec<u8> = if is_unicode {
         text.encode_utf16().flat_map(|c| c.to_le_bytes()).collect()
     } else {
@@ -642,11 +669,13 @@ pub fn scan_string_in(
         result_type,
         target_bytes.len(),
     )?;
-    writer.set_parameters(scan_parameters(
+    writer.set_parameters(scan_parameters_with_filters(
         "exact",
         Some(text),
         region,
         Some(if is_unicode { "utf16" } else { "utf8" }),
+        writable,
+        executable,
     ));
 
     let mut progress = ScanProgress::new("string", metadata.total_bytes);
@@ -695,6 +724,15 @@ fn enumerate_regions(
     target: &process::TargetProcess,
     range: Option<(usize, usize)>,
 ) -> Result<Vec<(usize, usize)>> {
+    enumerate_regions_with_protection(target, range, false, false)
+}
+
+fn enumerate_regions_with_protection(
+    target: &process::TargetProcess,
+    range: Option<(usize, usize)>,
+    writable: bool,
+    executable: bool,
+) -> Result<Vec<(usize, usize)>> {
     let range = range
         .map(|(start, end)| crate::engine::backend::AddressRange::new(start as u64, end as u64))
         .transpose()?;
@@ -715,7 +753,33 @@ fn enumerate_regions(
             bail!("Target backend returned overlapping scan regions");
         }
     }
-    Ok(regions)
+    if !writable && !executable {
+        return Ok(regions);
+    }
+
+    let mut filtered = Vec::new();
+    for (start, end) in regions {
+        let size = end.saturating_sub(start);
+        if size == 0 {
+            continue;
+        }
+        for protection in target.backend().protection_regions(start as u64, size)? {
+            let segment_start = start.max(usize::try_from(protection.start)?);
+            let segment_end = end.min(usize::try_from(
+                protection.start.saturating_add(protection.size),
+            )?);
+            if segment_start >= segment_end {
+                continue;
+            }
+            let matches_writable = !writable || protection.protection.is_writable();
+            let matches_executable = !executable || protection.protection.is_executable();
+            if matches_writable && matches_executable {
+                filtered.push((segment_start, segment_end));
+            }
+        }
+    }
+    filtered.sort_unstable_by_key(|&(start, end)| (start, end));
+    Ok(filtered)
 }
 
 fn total_region_bytes(regions: &[(usize, usize)]) -> u64 {
@@ -730,6 +794,17 @@ fn scan_parameters(
     region: Option<(usize, usize)>,
     encoding: Option<&str>,
 ) -> ScanParameters {
+    scan_parameters_with_filters(mode, operand, region, encoding, false, false)
+}
+
+fn scan_parameters_with_filters(
+    mode: &str,
+    operand: Option<&str>,
+    region: Option<(usize, usize)>,
+    encoding: Option<&str>,
+    writable: bool,
+    executable: bool,
+) -> ScanParameters {
     ScanParameters {
         mode: Some(mode.to_string()),
         operand: operand.map(str::to_string),
@@ -739,6 +814,8 @@ fn scan_parameters(
         }),
         encoding: encoding.map(str::to_string),
         alignment: 1,
+        writable,
+        executable,
     }
 }
 
@@ -1160,7 +1237,7 @@ mod cancellation_tests {
 
 #[cfg(test)]
 mod parameter_tests {
-    use super::scan_parameters;
+    use super::{scan_parameters, scan_parameters_with_filters};
 
     #[test]
     fn bounded_first_scan_parameters_preserve_region() {
@@ -1168,5 +1245,12 @@ mod parameter_tests {
         let range = parameters.region.expect("region should be persisted");
         assert_eq!(range.start, 0x1000);
         assert_eq!(range.end, 0x2000);
+    }
+
+    #[test]
+    fn protection_filters_are_persisted_in_scan_parameters() {
+        let parameters = scan_parameters_with_filters("unknown", None, None, None, true, true);
+        assert!(parameters.writable);
+        assert!(parameters.executable);
     }
 }

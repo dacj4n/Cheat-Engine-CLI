@@ -1584,13 +1584,17 @@ fn handle_scan(
             value_type,
             region,
             module,
+            writable,
+            executable,
         } => {
             let value_type = ValueType::from_str(&value_type)?;
             let region = resolve_region(engine, region, module)?;
-            let summary = crate::engine::scan::controller::first_scan_unknown_in(
+            let summary = crate::engine::scan::controller::first_scan_unknown_with_filters(
                 engine,
                 &value_type,
                 region,
+                writable,
+                executable,
             )?;
             render_scan_summary(output, &summary)?;
         }
@@ -1609,13 +1613,17 @@ fn handle_scan(
             encoding,
             region,
             module,
+            writable,
+            executable,
         } => {
             let region = resolve_region(engine, region, module)?;
-            let summary = crate::engine::scan::controller::scan_string_in(
+            let summary = crate::engine::scan::controller::scan_string_with_filters(
                 engine,
                 &text,
                 encoding == "utf16",
                 region,
+                writable,
+                executable,
             )?;
             render_scan_summary(output, &summary)?;
         }
@@ -3166,6 +3174,8 @@ struct ScanStatusView {
     scanned_bytes: u64,
     skipped_bytes: u64,
     alignment: u32,
+    writable: bool,
+    executable: bool,
 }
 
 #[derive(Serialize)]
@@ -3251,6 +3261,8 @@ fn render_scan_status(
         scanned_bytes: manifest.metadata.scanned_bytes,
         skipped_bytes: manifest.metadata.skipped_bytes,
         alignment: manifest.metadata.alignment,
+        writable: manifest.parameters.writable,
+        executable: manifest.parameters.executable,
     };
     if output == OutputFormat::Json {
         return crate::output::print_command_result("scan.status", &status);
@@ -3268,6 +3280,8 @@ fn render_scan_status(
             "Scanned Regions",
             "Skipped Regions",
             "Errors",
+            "Writable",
+            "Executable",
         ],
         |status| {
             vec![
@@ -3280,6 +3294,8 @@ fn render_scan_status(
                 status.scanned_regions.to_string(),
                 status.skipped_regions.to_string(),
                 status.error_count.to_string(),
+                status.writable.to_string(),
+                status.executable.to_string(),
             ]
         },
     );
@@ -3367,6 +3383,8 @@ fn render_current_status(
             scanned_bytes: manifest.metadata.scanned_bytes,
             skipped_bytes: manifest.metadata.skipped_bytes,
             alignment: manifest.metadata.alignment,
+            writable: manifest.parameters.writable,
+            executable: manifest.parameters.executable,
         }),
         Err(error) if format!("{error:#}").contains("No previous scan results") => None,
         Err(error) => return Err(error),

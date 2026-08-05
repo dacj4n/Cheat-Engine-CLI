@@ -46,6 +46,10 @@ pub struct ScanParameters {
     pub encoding: Option<String>,
     #[serde(default = "default_alignment")]
     pub alignment: u32,
+    #[serde(default)]
+    pub writable: bool,
+    #[serde(default)]
+    pub executable: bool,
 }
 
 impl Default for ScanParameters {
@@ -56,6 +60,8 @@ impl Default for ScanParameters {
             region: None,
             encoding: None,
             alignment: default_alignment(),
+            writable: false,
+            executable: false,
         }
     }
 }
@@ -1080,6 +1086,8 @@ mod tests {
             }),
             encoding: None,
             alignment: 1,
+            writable: false,
+            executable: false,
         });
         for index in 0..25usize {
             writer

@@ -2,7 +2,7 @@
 
 `ce` is a Windows command-line memory scanner and editor inspired by Cheat Engine's core user-mode workflow. It is designed for local, authorized process inspection and automation with a small, stable command surface and predictable output.
 
-The current release package is `0.2.0`, closed by the `v0.2` tag. The current development package is `0.3.0`; its first public addition is a read-only persistent-state inventory. v0.2 remains the released baseline.
+The current release package is `0.2.0`, closed by the `v0.2` tag. The current development package is `0.3.0`; v0.2 remains the released baseline while v0.3 extends the scan, pointer, trace, structure, recovery, and safe-injection workflow.
 
 ## What it is
 
@@ -22,7 +22,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- The latest full workspace gate passes 250 Rust tests with 0 failed (138 library tests plus real-process, tutorial, and WOW64 suites).
+- The latest full workspace gate passes 252 Rust tests with 0 failed (140 library tests plus real-process, tutorial, and WOW64 suites).
 - Tutorial Steps 2-8 have been manually validated against the available GUI/tutorial workflow. Step 9's four-player shared-code game target and automated regression exist, but the final user-operated GUI validation is still pending; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
 - The independent Windows target suite passes 24/24 real cross-process scenarios.
 - Official packaged Tutorial/game-process validation is still an explicit release gate; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
@@ -182,13 +182,15 @@ ce --process 1234 scan exact 100 --type i32 --module game.exe
 ce --process 1234 scan unknown --type i32
 ce --process 1234 scan unknown --type i32 --module game.exe
 ce --process 1234 scan unknown --type i32 --region 0x10000000..0x20000000
+ce --process 1234 scan unknown --type i32 --writable
+ce --process 1234 scan unknown --type i32 --executable
 ce --process 1234 scan next changed
 ce --process 1234 scan next increased
 ce --process 1234 scan next decreased
 ce --process 1234 scan next unchanged
 ```
 
-Unknown scans enumerate eligible readable user-mode regions by default and also accept the same mutually exclusive `--region START..END` or `--module MODULE` bounds as exact scans.
+Unknown scans enumerate eligible readable user-mode regions by default and also accept the same mutually exclusive `--region START..END` or `--module MODULE` bounds as exact scans. `--writable` and `--executable` filter the first scan by Windows page protection; both may be supplied to require pages that satisfy both properties. The selected protection filters are persisted in scan status and remain in force for subsequent generations.
 
 ### Comparison modes
 
@@ -211,9 +213,11 @@ ce --process 1234 scan aob DE AD BE EF --region 0x10000000..0x20000000
 ce --process 1234 scan string "PlayerHealth" --encoding utf8
 ce --process 1234 scan string "生命值" --encoding utf16
 ce --process 1234 scan string "PlayerHealth" --module game.exe
+ce --process 1234 scan string "PlayerHealth" --writable
+ce --process 1234 scan string "PlayerHealth" --executable
 ```
 
-AOB supports full-byte wildcards with `??`. String scans accept `--region START..END` or `--module MODULE`; both bounds are resolved before the first scan and persisted in the scan parameters.
+AOB supports full-byte wildcards with `??`. String scans accept `--region START..END` or `--module MODULE`, plus the same `--writable`/`--executable` protection filters; bounds and filters are resolved before the first scan and persisted in the scan parameters.
 
 ### Results and generations
 

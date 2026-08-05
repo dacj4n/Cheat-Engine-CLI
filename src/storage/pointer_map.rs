@@ -400,7 +400,8 @@ fn validate_manifest(manifest: &PointerMapManifest, directory: &Path, verify: bo
         bail!("Pointer map data file length is inconsistent");
     }
     if verify {
-        let (count, checksum) = verify_data(&data_path)?;
+        let (count, checksum) =
+            verify_data(&data_path).context("Pointer map data checksum verification failed")?;
         if count != manifest.entries || format!("{checksum:016X}") != manifest.data_checksum {
             bail!("Pointer map data checksum or entry count is inconsistent");
         }

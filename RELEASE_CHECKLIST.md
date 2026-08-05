@@ -72,7 +72,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
-- [x] 250 Rust tests pass with 0 failed and 0 ignored
+- [x] 252 Rust tests pass with 0 failed and 0 ignored
 - [x] Independent Windows x64 target E2E passes 24/24 scenarios, including inspect and Unicode state paths
 - [x] Clean target-directory release reproduction
 - [x] No public command uses `todo!()`, `unimplemented!()`, or an experimental placeholder
@@ -97,7 +97,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [ ] Run the current tag release workflow successfully without publishing a production tag
 - [x] Add and pass a real i686/WOW64 target E2E matrix
 - [x] Define and implement a stable-snapshot stop-the-world target-thread policy for executable-page patching
-- [ ] Add consistent region/module and memory-property filters to Unknown and String first scans
+- [x] Add consistent region/module and memory-property filters to Unknown and String first scans
 - [ ] Add compact TTY-only progress for long scans without contaminating JSON/raw stdout
 - [ ] Add user-facing state inventory and pruning for old target identities
 - [ ] Test a documented matrix of real user-mode applications, permission levels, Unicode paths, target exit/restart, and high-allocation workloads

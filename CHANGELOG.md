@@ -31,6 +31,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Added target-bound read-only `inspect regions`, `inspect allocations`, and `inspect symbols` views for committed memory regions, tool-owned code caves, modules, address-table symbols, and enabled Auto Assembler symbols.
 - Local v0.3 release packaging now produces a documented ZIP and SHA-256 sidecar; archive contents, checksum, version, and help surface were verified after the full x64/i686 gate.
 - Independent Windows E2E now covers 24 scenarios, including inspect regions/symbols and a Unicode state directory; CI and release workflows verify archive contents, SHA-256, and packaged version before publication.
+- Unknown and String first scans now support writable/executable Windows page-protection filters, including combined filtering, persisted scan parameters, status reporting, and backward-compatible manifests.
 
 ### Changed
 
@@ -39,7 +40,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 245 Rust tests pass with 0 failed and 0 ignored, including assembled code-cave injection, real x64 and i686/WOW64 structure discrimination, conditional Shared Code behavior/restore, inspect views, checksum corruption rejection, reference protection, state inventory/quarantine, radix formatting, asserted patch writes, and all prior Tutorial Step 8 pointer gates.
+- 252 Rust tests pass with 0 failed and 0 ignored, including page-protection filter contracts, assembled code-cave injection, real x64 and i686/WOW64 structure discrimination, conditional Shared Code behavior/restore, inspect views, checksum corruption rejection, reference protection, state inventory/quarantine, radix formatting, asserted patch writes, and all prior Tutorial Step 8 pointer gates.
 
 ## [0.2.0] - 2026-08-04
 

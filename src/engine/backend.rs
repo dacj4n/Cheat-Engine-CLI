@@ -80,6 +80,18 @@ pub struct WriteOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryProtection(pub u32);
 
+impl MemoryProtection {
+    /// Windows page-protection access bits shared by the native and fake
+    /// backends. These helpers keep scan filters platform-neutral.
+    pub fn is_writable(self) -> bool {
+        matches!(self.0 & 0xFF, 0x04 | 0x08 | 0x40 | 0x80)
+    }
+
+    pub fn is_executable(self) -> bool {
+        matches!(self.0 & 0xFF, 0x10 | 0x20 | 0x40 | 0x80)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtectionRegion {
     pub start: u64,
@@ -140,4 +152,20 @@ pub trait ProcessBackend: Debug + Send + Sync {
 pub trait ProcessProvider: Debug + Send + Sync {
     fn processes(&self) -> Result<Vec<ProcessInfo>>;
     fn open(&self, pid: u32) -> Result<Arc<dyn ProcessBackend>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MemoryProtection;
+
+    #[test]
+    fn page_protection_access_helpers_cover_windows_modes() {
+        assert!(MemoryProtection(0x04).is_writable());
+        assert!(MemoryProtection(0x40).is_writable());
+        assert!(!MemoryProtection(0x20).is_writable());
+        assert!(MemoryProtection(0x20).is_executable());
+        assert!(MemoryProtection(0x40).is_executable());
+        assert!(!MemoryProtection(0x04).is_executable());
+        assert!(!MemoryProtection(0x01).is_writable());
+    }
 }

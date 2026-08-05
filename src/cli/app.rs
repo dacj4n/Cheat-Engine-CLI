@@ -526,6 +526,12 @@ pub enum ScanCmd {
         region: Option<String>,
         #[arg(short = 'm', long = "module", conflicts_with = "region")]
         module: Option<String>,
+        /// Restrict the first scan to writable memory regions
+        #[arg(long)]
+        writable: bool,
+        /// Restrict the first scan to executable memory regions
+        #[arg(long)]
+        executable: bool,
     },
 
     /// Scan an array-of-bytes pattern; use ?? for wildcards
@@ -547,6 +553,12 @@ pub enum ScanCmd {
         region: Option<String>,
         #[arg(short = 'm', long = "module", conflicts_with = "region")]
         module: Option<String>,
+        /// Restrict the string scan to writable memory regions
+        #[arg(long)]
+        writable: bool,
+        /// Restrict the string scan to executable memory regions
+        #[arg(long)]
+        executable: bool,
     },
 
     /// Filter the current scan results

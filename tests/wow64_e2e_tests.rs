@@ -93,6 +93,89 @@ fn start_wow64_tutorial9() -> (ManagedChild, u32, HashMap<String, String>) {
     panic!("WOW64 Tutorial target did not publish state before timeout")
 }
 
+fn start_wow64_structure_target() -> (ManagedChild, u32, Vec<(String, u64)>) {
+    configure_test_state();
+    let executable = i686_test_target_exe("ce-scene23");
+    assert!(
+        executable.is_file(),
+        "i686 structure target is missing at {}",
+        executable.display()
+    );
+    let info_path = unique_output_path("wow64-structure", "txt");
+    let mut command = Command::new(executable);
+    command
+        .arg(&info_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = ManagedChild::spawn_with_cleanup(&mut command, [info_path.clone()])
+        .expect("failed to start the WOW64 structure target");
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(text) = std::fs::read_to_string(&info_path) {
+            let fields = text
+                .lines()
+                .skip(1)
+                .filter_map(|line| line.split_once(':'))
+                .collect::<HashMap<_, _>>();
+            if let (Some(player), Some(enemy1), Some(enemy2)) = (
+                fields.get("player"),
+                fields.get("enemy1"),
+                fields.get("enemy2"),
+            ) {
+                let parse =
+                    |value: &str| u64::from_str_radix(value.trim_start_matches("0x"), 16).unwrap();
+                return (
+                    child,
+                    pid,
+                    vec![
+                        ("player".into(), parse(player)),
+                        ("enemy1".into(), parse(enemy1)),
+                        ("enemy2".into(), parse(enemy2)),
+                    ],
+                );
+            }
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("WOW64 structure target exited before publishing state: {status}");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("WOW64 structure target did not publish state before timeout")
+}
+
+#[test]
+fn x64_cli_captures_and_compares_real_wow64_structures() {
+    let (mut target, pid, instances) = start_wow64_structure_target();
+    let definition = ce::storage::structure_store::create_definition(
+        "Wow64Actor".into(),
+        32,
+        vec![ce::engine::structure::parse_field("team@0:u32").unwrap()],
+    )
+    .unwrap();
+    let engine = ce::engine::Engine::new();
+    ce::engine::process::attach_process(&engine, &pid.to_string()).unwrap();
+    let session = engine.active_session().unwrap().unwrap();
+    assert_eq!(session.target().identity().pointer_width, 4);
+    let first = ce::engine::structure::snapshot(&session, &definition.id, &instances).unwrap();
+    send_command(&mut target, "p");
+    thread::sleep(Duration::from_millis(100));
+    let second = ce::engine::structure::snapshot(&session, &definition.id, &instances).unwrap();
+    let comparison = ce::engine::structure::compare(
+        &[first.id, second.id],
+        ce::engine::structure::StructureCompareFilter::Changed,
+        true,
+        8,
+    )
+    .unwrap();
+    assert!(comparison.candidates.iter().any(|candidate| {
+        candidate.offset == 4 && candidate.source == "auto_guess" && candidate.changed
+    }));
+    engine.detach().unwrap();
+    send_command(&mut target, "q");
+}
+
 fn send_command(target: &mut ManagedChild, command: &str) {
     let stdin = target.stdin.as_mut().expect("WOW64 target stdin is piped");
     writeln!(stdin, "{command}").unwrap();

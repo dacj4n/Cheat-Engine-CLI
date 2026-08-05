@@ -249,6 +249,18 @@ Records are externally sorted by `(pointer value, storage location)` in bounded 
 
 The automated Tutorial Step 8 gate is now closed for real x64 and i686/WOW64 targets: a four-level module-root chain survives a new PID/creation time and a second in-process relocation. This does not include distributed pointer scanning or CE `.ptr`/`.scandata` interoperability.
 
+### Structure snapshots and comparison
+
+```powershell
+ce inspect structure define Actor --size 32 --field team@0:u32 --field health@4:i32 --field name@16:utf8[16]
+ce --process 1234 inspect structure snapshot create STRUCT_ID 0x100000 0x200000 0x300000
+ce inspect structure compare SNAPSHOT_ID --filter different
+ce inspect structure compare BEFORE_ID AFTER_ID --filter changed --auto-guess --guess-limit 64
+ce inspect structure snapshot show SNAPSHOT_ID
+```
+
+Definitions are immutable, versioned records supporting integer, float, pointer, fixed bytes, UTF-8/UTF-16, and nested-structure fields. Snapshots atomically capture 1–256 instances with exact target identity, fixed stride, and checksum-protected data. Offline comparison supports `all`, `same`, `different`, and cross-snapshot `changed` filters. Bounded auto-guess reports aligned integer/float/pointer candidates without modifying the definition. Snapshot reads must complete in full; cancellation or partial reads publish nothing. Snapshots appear as released `state list` entries and retention pruning quarantines the whole snapshot directory. Real x64 and i686/WOW64 targets gate object discrimination and changed-field discovery. Trace-hit import and Shared Code template generation remain subsequent v0.3 work.
+
 ## Watch and freeze
 
 Watch one or more addresses for a finite number of successful snapshots:
@@ -487,13 +499,13 @@ State root precedence:
 3. `%LOCALAPPDATA%\ce-cli`;
 4. `.ce-cli` if `LOCALAPPDATA` is unavailable.
 
-The state root contains scan generations, active pointers, checksums, patch/script journals, immutable trace sessions, pointer maps, pointer traversal results, quarantined state, and REPL history. Use a dedicated `--state-dir` for automation and isolated tests. Do not edit manifests or journals manually.
+The state root contains scan generations, active pointers, checksums, patch/script journals, immutable trace sessions, pointer maps, pointer traversal results, structure definitions/snapshots, quarantined state, and REPL history. Use a dedicated `--state-dir` for automation and isolated tests. Do not edit manifests or journals manually.
 
 `ce state list` validates and combines patch and script journals without requiring a target process. It reports conservative `active`, `released`, or `uncertain` ownership and marks an identity `current` or `stale` only when an exact active target identity is available; otherwise it reports `detached`. Listing never performs prepared-record recovery, removes temporary files, creates the state root, or rewrites journals. Corrupt journals fail the entire inventory instead of being silently skipped.
 
 `recover list` and `recover show DOMAIN ID` are also read-only. `recover apply DOMAIN ID` requires the exact live target identity and never forces conflicting bytes. Interrupted patches restore through their transaction journal. Interrupted scripts restore a linked patch, conservatively infer one unique unclaimed patch from the script commit gap, or confirm that original bytes remain. Ambiguous ownership is reported as `manual_review` and automatic application is refused. `patch list` and `script list` no longer perform implicit recovery.
 
-`state prune` is preview-only by default and uses a 30-day retention period. Only released patch/script journals, immutable trace sessions, complete pointer maps, and complete pointer traversal results older than the cutoff qualify. Active, prepared, and unknown ownership is never pruned, and a patch referenced by any retained script is blocked. `state prune --apply` does not permanently delete records: each candidate is atomically moved under the configured root's `pruned/patches`, `pruned/scripts`, `pruned/traces`, `pruned/pointer-maps`, or `pruned/pointer-scans` quarantine. A destination collision rejects the batch before any move, and ordinary move failures roll back earlier moves. Permanent purge and a supported quarantine-restore command are not exposed yet.
+`state prune` is preview-only by default and uses a 30-day retention period. Only released patch/script journals, immutable trace sessions, complete pointer maps/traversals, and immutable structure snapshots older than the cutoff qualify. Active, prepared, and unknown ownership is never pruned, and a patch referenced by any retained script is blocked. `state prune --apply` does not permanently delete records: each candidate is atomically moved into its domain under the configured root's `pruned/` quarantine, including `pruned/structure-snapshots`. Structure definitions are not retention-pruned. A destination collision rejects the batch before any move, and ordinary move failures roll back earlier moves. Permanent purge and a supported quarantine-restore command are not exposed yet.
 
 ```powershell
 ce --state-dir .\state state list
@@ -521,6 +533,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `trace execute` | Capture finite instruction-execution breakpoint hits |
 | `trace writes`, `trace accesses` | Identify instructions that write or access an address |
 | `trace list`, `trace show` | List persisted trace sessions or replay their stored hits |
+| `inspect structure` | Define structures, capture immutable instances, and compare fields |
 | `freeze start`, `freeze list`, `freeze stop` | Run and manage session-owned value locks |
 | `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
 | `patch write`, `patch nop`, `patch jump`, `patch inject` | Apply or restore verified transactional patches and code caves |
@@ -570,17 +583,16 @@ Run the long REPL soak separately:
 
 The following capabilities are not available in the current public CLI yet:
 
-- automatic pointer scanner;
 - general Auto Assembler allocation/multi-symbol/process-wide-AOB/multi-write scripts or Lua execution;
 - DLL injection or remote-thread injection;
 - speedhack;
-- structure dissect;
+- trace-to-structure import and Shared Code conditional injection;
 - kernel driver or protected-process bypass;
 - remote/ceserver protocol;
 - background agent or persistent service;
 - PDB/Mono/.NET runtime integration.
 
-These are no longer permanent product exclusions. The v0.2 baseline has debugger lifecycle, Windows thread/context ownership, debug events, recoverable breakpoints and patches, finite trace, manual pointer discovery, and a bounded safe Auto Assembler subset. v0.3 starts with non-mutating state visibility, then adds explicit recovery, automatic pointer scanning, structure analysis, shared-code injection, and the remaining user-mode workflow. No command will be exposed as working before its cleanup, rollback, and E2E requirements pass.
+These are no longer permanent product exclusions. v0.3 now includes state/recovery foundations, automatic pointer maps/traversal/rescan, and persistent structure comparison. Shared-code injection and the remaining user-mode workflow still require their own cleanup, rollback, and real-target E2E gates.
 
 ## v0.2 completion and v0.3 development
 

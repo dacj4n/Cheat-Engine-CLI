@@ -18,6 +18,7 @@ pub enum StateDomain {
     Trace,
     PointerMap,
     PointerScan,
+    StructureSnapshot,
 }
 
 impl StateDomain {
@@ -28,6 +29,7 @@ impl StateDomain {
             Self::Trace => "trace",
             Self::PointerMap => "pointer_map",
             Self::PointerScan => "pointer_scan",
+            Self::StructureSnapshot => "structure_snapshot",
         }
     }
 
@@ -38,6 +40,7 @@ impl StateDomain {
             Self::Trace => 2,
             Self::PointerMap => 3,
             Self::PointerScan => 4,
+            Self::StructureSnapshot => 5,
         }
     }
 }
@@ -134,6 +137,11 @@ pub fn list(engine: &Engine) -> Result<StateInventory> {
             crate::storage::pointer_scan::list()?
                 .into_iter()
                 .map(|scan| pointer_scan_entry(scan, active_identity.as_ref())),
+        )
+        .chain(
+            crate::storage::structure_store::list_snapshots()?
+                .into_iter()
+                .map(|snapshot| structure_snapshot_entry(snapshot, active_identity.as_ref())),
         )
         .collect::<Vec<_>>();
 
@@ -271,6 +279,24 @@ fn pointer_scan_entry(
         target_status: target_status(&scan.source_target, active_identity),
         target: scan.source_target,
         updated_at_unix_ms: scan.created_at_unix_ms,
+        recoverable: false,
+        last_error: None,
+    }
+}
+
+fn structure_snapshot_entry(
+    snapshot: crate::storage::structure_store::StructureSnapshotSummary,
+    active_identity: Option<&TargetIdentity>,
+) -> StateInventoryEntry {
+    StateInventoryEntry {
+        domain: StateDomain::StructureSnapshot,
+        id: snapshot.id,
+        kind: "structure_snapshot".into(),
+        state: "complete".into(),
+        ownership: StateOwnership::Released,
+        target_status: target_status(&snapshot.target, active_identity),
+        target: snapshot.target,
+        updated_at_unix_ms: snapshot.created_at_unix_ms,
         recoverable: false,
         last_error: None,
     }

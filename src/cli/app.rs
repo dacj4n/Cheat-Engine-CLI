@@ -83,6 +83,10 @@ pub enum Cmd {
     #[command(subcommand)]
     Pointer(PointerCmd),
 
+    /// Inspect typed memory structures and immutable snapshots
+    #[command(subcommand)]
+    Inspect(InspectCmd),
+
     /// Maintain typed values with session-owned tasks
     #[command(subcommand)]
     Freeze(FreezeCmd),
@@ -163,6 +167,61 @@ pub enum Cmd {
         /// Optional initial target process
         target: Option<String>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum InspectCmd {
+    /// Define, capture, and compare typed structures
+    #[command(subcommand)]
+    Structure(StructureCmd),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum StructureCmd {
+    /// Create an immutable structure definition
+    Define {
+        name: String,
+        #[arg(long, value_parser = parse_structure_size)]
+        size: u32,
+        /// NAME@OFFSET:TYPE; types include integers, floats, ptr, bytes[N], utf8[N], utf16[N], struct[ID]
+        #[arg(long = "field")]
+        fields: Vec<String>,
+    },
+    /// List structure definitions
+    List,
+    /// Show one structure definition
+    Show { id: String },
+    /// Quarantine an unreferenced structure definition
+    Remove { id: String },
+    /// Manage immutable structure snapshots
+    #[command(subcommand)]
+    Snapshot(StructureSnapshotCmd),
+    /// Compare fields across one or more verified snapshots
+    Compare {
+        #[arg(required = true, num_args = 1..=64)]
+        ids: Vec<String>,
+        #[arg(long, default_value = "all")]
+        filter: String,
+        /// Add bounded inferred scalar candidates without changing the definition
+        #[arg(long)]
+        auto_guess: bool,
+        #[arg(long, default_value = "256", value_parser = parse_guess_limit)]
+        guess_limit: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum StructureSnapshotCmd {
+    /// Capture one or more object instances from the attached target
+    Create {
+        definition_id: String,
+        #[arg(required = true, num_args = 1..=256)]
+        addresses: Vec<String>,
+    },
+    /// List published snapshots
+    List,
+    /// Fully verify and show one snapshot
+    Show { id: String },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -591,6 +650,28 @@ fn parse_pointer_budget(value: &str) -> Result<u64, String> {
         Ok(budget)
     } else {
         Err("pointer budget must be between 1 and 10000000".to_string())
+    }
+}
+
+fn parse_structure_size(value: &str) -> Result<u32, String> {
+    let size = value
+        .parse::<u32>()
+        .map_err(|_| "structure size must be an integer".to_string())?;
+    if (1..=1_048_576).contains(&size) {
+        Ok(size)
+    } else {
+        Err("structure size must be between 1 and 1048576".to_string())
+    }
+}
+
+fn parse_guess_limit(value: &str) -> Result<usize, String> {
+    let limit = value
+        .parse::<usize>()
+        .map_err(|_| "guess limit must be an integer".to_string())?;
+    if (1..=4096).contains(&limit) {
+        Ok(limit)
+    } else {
+        Err("guess limit must be between 1 and 4096".to_string())
     }
 }
 

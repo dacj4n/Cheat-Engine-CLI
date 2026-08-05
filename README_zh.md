@@ -249,6 +249,18 @@ ce pointer compare PSCAN_ID RESCAN_ID --minimum 2 --limit 100
 
 真实 x64 与 i686/WOW64 自动化 Tutorial Step 8 门槛现已关闭：四层 module-root 链可跨新 PID/creation time 存活，并继续通过同一新进程中的第二次 relocation。本能力不包含分布式 pointer scanning 或 CE `.ptr`/`.scandata` 文件互操作。
 
+### Structure 快照与比较
+
+```powershell
+ce inspect structure define Actor --size 32 --field team@0:u32 --field health@4:i32 --field name@16:utf8[16]
+ce --process 1234 inspect structure snapshot create STRUCT_ID 0x100000 0x200000 0x300000
+ce inspect structure compare SNAPSHOT_ID --filter different
+ce inspect structure compare BEFORE_ID AFTER_ID --filter changed --auto-guess --guess-limit 64
+ce inspect structure snapshot show SNAPSHOT_ID
+```
+
+定义是不可变、带版本的记录，支持整数、浮点、pointer、定长 bytes、UTF-8/UTF-16 与嵌套 structure 字段。快照会原子捕获 1–256 个实例，保存精确 target identity、固定 stride 和带 checksum 的数据。离线比较支持 `all`、`same`、`different` 与跨快照 `changed`；有界 auto-guess 只报告对齐的整数/浮点/pointer 候选，不修改定义。快照读取必须完整成功，取消或 partial read 不发布任何记录。快照以 released 项进入 `state list`，保留期清理会隔离整个目录。真实 x64 与 i686/WOW64 目标已覆盖对象区分和 changed 字段发现。trace hit 导入与 Shared Code 模板生成属于后续 v0.3 批次。
+
 ## Watch 和 Freeze
 
 对一个或多个地址输出有限次数的周期快照：
@@ -487,13 +499,13 @@ JSON 成功 envelope：
 3. `%LOCALAPPDATA%\ce-cli`；
 4. `LOCALAPPDATA` 不存在时使用 `.ce-cli`。
 
-状态目录保存 scan generation、active pointer、checksum、patch/script journal、不可变 trace session、pointer map、pointer traversal 结果、隔离状态和 REPL history。自动化和隔离测试应使用专用 `--state-dir`。不要手工编辑 manifest 或 journal。
+状态目录保存 scan generation、active pointer、checksum、patch/script journal、不可变 trace session、pointer map、pointer traversal 结果、structure 定义/快照、隔离状态和 REPL history。自动化和隔离测试应使用专用 `--state-dir`。不要手工编辑 manifest 或 journal。
 
 `ce state list` 无需目标进程即可校验并汇总 patch 与 script journal。它以保守规则报告 `active`、`released` 或 `uncertain` 所有权；只有存在完全匹配的 active target identity 时才标记 `current`，存在不匹配目标时标记 `stale`，否则标记 `detached`。查看过程不会恢复 prepared 记录、删除临时文件、创建状态根目录或重写 journal；任何损坏 journal 都会使 inventory 明确失败，而不是被静默跳过。
 
 `recover list` 与 `recover show DOMAIN ID` 同样只读。`recover apply DOMAIN ID` 要求完全匹配的在线 target identity，并且绝不会强制覆盖冲突字节。中断的 patch 通过事务 journal 恢复；中断的 script 会恢复已关联 patch、保守推断 script 提交窗口中唯一且无人引用的 patch，或确认原始字节仍存在。所有权不唯一时计划标记为 `manual_review` 并拒绝自动执行。`patch list` 与 `script list` 不再隐式恢复。
 
-`state prune` 默认只预览，并采用 30 天保留期。只有 released patch/script journal、早于 cutoff 的不可变 trace session、完整 pointer map 和完整 pointer traversal 结果才有资格；active、prepared 和 unknown 所有权永不清理，仍被任何保留 script 引用的 patch 也会被阻止。`state prune --apply` 不会永久删除记录，而是把每项原子移动到当前状态根目录下的 `pruned/patches`、`pruned/scripts`、`pruned/traces`、`pruned/pointer-maps` 或 `pruned/pointer-scans` 隔离区。目标冲突会在移动前拒绝整个批次，普通移动失败会回滚此前移动。目前尚不公开永久 purge 和受支持的隔离区恢复命令。
+`state prune` 默认只预览，并采用 30 天保留期。只有 released patch/script journal、早于 cutoff 的不可变 trace session、完整 pointer map/traversal 和不可变 structure snapshot 才有资格；active、prepared 和 unknown 所有权永不清理，仍被任何保留 script 引用的 patch 也会被阻止。`state prune --apply` 不会永久删除记录，而是把每项原子移动到当前状态根目录的 `pruned/` 对应隔离区，structure snapshot 使用 `pruned/structure-snapshots`；structure definition 不参加保留期清理。目标冲突会在移动前拒绝整个批次，普通移动失败会回滚此前移动。目前尚不公开永久 purge 和受支持的隔离区恢复命令。
 
 ```powershell
 ce --state-dir .\state state list
@@ -521,6 +533,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `trace execute` | 捕获有限次数的指令执行断点命中 |
 | `trace writes`、`trace accesses` | 定位写入或访问指定地址的指令 |
 | `trace list`、`trace show` | 列出持久 trace session 或重放其命中记录 |
+| `inspect structure` | 定义结构、捕获不可变实例并比较字段 |
 | `freeze start`、`freeze list`、`freeze stop` | 运行和管理 Session 所有的数值锁定任务 |
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
 | `patch write`、`patch nop`、`patch jump`、`patch inject` | 应用或恢复经过验证的事务式补丁与 code cave |
@@ -570,17 +583,16 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 
 当前公开 CLI 尚未提供：
 
-- 自动 Pointer Scanner；
 - 通用 Auto Assembler allocation/多 symbol/全进程 AOB/多写入脚本或 Lua 执行；
 - DLL 注入和远程线程注入；
 - speedhack；
-- structure dissect；
+- trace-to-structure 导入与 Shared Code 条件注入；
 - 内核驱动或受保护进程绕过；
 - remote/ceserver 协议；
 - 后台 agent 或常驻服务；
 - PDB、Mono 或 .NET runtime 集成。
 
-这些能力不再是永久排除的产品范围。v0.2 基线已具备 debugger 生命周期、Windows 线程/context 所有权、debug event、可恢复断点与 patch、有限 trace、手工指针发现和有界安全 Auto Assembler 子集。v0.3 从无副作用的状态可见性开始，后续加入显式恢复、自动 Pointer Scanner、结构分析、Shared Code 条件注入及剩余用户态闭环。任何命令在清理、回滚和 E2E 门槛通过前都不会被包装成“已经可用”。
+这些能力不再是永久排除的产品范围。v0.3 目前已具备状态/恢复基础、自动 pointer map/traversal/rescan 和持久 structure compare。Shared Code 注入及剩余用户态闭环仍必须分别通过清理、回滚和真实目标 E2E 门槛。
 
 ## v0.2 完成状态与 v0.3 开发
 

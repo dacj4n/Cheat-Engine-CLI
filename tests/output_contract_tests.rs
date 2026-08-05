@@ -151,6 +151,60 @@ fn start_injection_target() -> (ManagedChild, u32, String, String) {
     panic!("ce-scene22.exe did not publish injection state");
 }
 
+fn start_structure_target() -> (ManagedChild, u32, Vec<String>) {
+    configure_test_state();
+    let info_path = unique_output_path("output_contract_structure", "txt");
+    let mut command = Command::new(test_target_exe("ce-scene23"));
+    command
+        .arg(&info_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = ManagedChild::spawn_with_cleanup(&mut command, [info_path.clone()])
+        .expect("failed to start ce-scene23.exe");
+    let pid = child.id();
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(100));
+        if let Ok(content) = std::fs::read_to_string(&info_path) {
+            let fields: std::collections::HashMap<_, _> = content
+                .lines()
+                .skip(1)
+                .filter_map(|line| line.split_once(':'))
+                .map(|(name, value)| (name, value.to_owned()))
+                .collect();
+            if let (Some(player), Some(enemy1), Some(enemy2)) = (
+                fields.get("player"),
+                fields.get("enemy1"),
+                fields.get("enemy2"),
+            ) {
+                return (
+                    child,
+                    pid,
+                    vec![player.clone(), enemy1.clone(), enemy2.clone()],
+                );
+            }
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("ce-scene23.exe exited before publishing structure state: {status}");
+        }
+    }
+    panic!("ce-scene23.exe did not publish structure state");
+}
+
+fn structure_command(arguments: &[&str]) -> serde_json::Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--output", "json"])
+        .args(arguments)
+        .output()
+        .expect("failed to execute structure command");
+    assert!(
+        output.status.success(),
+        "structure command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 fn persisted_trace_count() -> usize {
     let output = Command::new(env!("CARGO_BIN_EXE_ce"))
         .args(["--output", "json", "trace", "list"])
@@ -310,6 +364,7 @@ fn default_help_contains_only_the_supported_command_surface() {
         "watch",
         "trace",
         "pointer",
+        "inspect",
         "asm",
         "table",
         "completion",
@@ -329,6 +384,128 @@ fn default_help_contains_only_the_supported_command_surface() {
     ] {
         assert!(!help.contains(removed), "help still contains {removed}");
     }
+}
+
+#[test]
+fn structure_snapshots_compare_real_instances_and_detect_corruption() {
+    let (mut target, pid, addresses) = start_structure_target();
+    let defined = structure_command(&[
+        "inspect",
+        "structure",
+        "define",
+        "Actor",
+        "--size",
+        "32",
+        "--field",
+        "team@0:u32",
+        "--field",
+        "speed@8:f32",
+        "--field",
+        "flags@12:u32",
+        "--field",
+        "name@16:utf8[16]",
+    ]);
+    let definition_id = defined["data"]["id"].as_str().unwrap().to_owned();
+
+    let snapshot = |definition_id: &str, addresses: &[String]| {
+        let mut arguments = vec![
+            "--process".to_owned(),
+            pid.to_string(),
+            "inspect".into(),
+            "structure".into(),
+            "snapshot".into(),
+            "create".into(),
+            definition_id.to_owned(),
+        ];
+        arguments.extend(addresses.iter().cloned());
+        let references = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+        structure_command(&references)["data"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first_id = snapshot(&definition_id, &addresses);
+
+    let different = structure_command(&[
+        "inspect",
+        "structure",
+        "compare",
+        &first_id,
+        "--filter",
+        "different",
+    ]);
+    assert!(different["data"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|candidate| candidate["offset"] == 0 && candidate["field_name"] == "team"));
+
+    writeln!(target.stdin.as_mut().unwrap(), "p").unwrap();
+    target.stdin.as_mut().unwrap().flush().unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let second_id = snapshot(&definition_id, &addresses);
+    let changed = structure_command(&[
+        "inspect",
+        "structure",
+        "compare",
+        &first_id,
+        &second_id,
+        "--filter",
+        "changed",
+        "--auto-guess",
+        "--guess-limit",
+        "8",
+    ]);
+    assert!(changed["data"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|candidate| candidate["offset"] == 4
+            && candidate["source"] == "auto_guess"
+            && candidate["changed"] == true));
+
+    let state = structure_command(&["state", "list"]);
+    assert!(state["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["domain"] == "structure_snapshot" && entry["id"] == second_id));
+
+    let remove = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["inspect", "structure", "remove", &definition_id])
+        .output()
+        .unwrap();
+    assert!(!remove.status.success());
+    assert!(String::from_utf8_lossy(&remove.stderr).contains("referenced by a snapshot"));
+
+    let data_path = ce::state::root()
+        .join("structures")
+        .join("snapshots")
+        .join(&second_id)
+        .join("data.bin");
+    let mut data = std::fs::read(&data_path).unwrap();
+    data[0] ^= 0xFF;
+    std::fs::write(&data_path, data).unwrap();
+    let corrupted = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["inspect", "structure", "snapshot", "show", &second_id])
+        .output()
+        .unwrap();
+    assert!(!corrupted.status.success());
+    assert!(String::from_utf8_lossy(&corrupted.stderr).contains("checksum is inconsistent"));
+
+    let pruned = structure_command(&["state", "prune", "--older-than-days", "0", "--apply"]);
+    assert!(pruned["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["domain"] == "structure_snapshot" && entry["id"] == second_id));
+    assert!(!data_path.exists());
+    assert!(ce::state::root()
+        .join("pruned")
+        .join("structure-snapshots")
+        .join(&second_id)
+        .join("data.bin")
+        .is_file());
 }
 
 #[test]

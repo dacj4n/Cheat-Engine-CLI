@@ -7,8 +7,9 @@ use std::io::{self, Write};
 use std::str::FromStr;
 
 use crate::cli::app::{
-    Cli, Cmd, FreezeCmd, PatchCmd, PointerCmd, PointerMapCmd, RecoverCmd, RecoverDomain, ScanCmd,
-    ScriptCmd, StateCmd, TableCmd, TableSymbolCmd, TraceCmd, TraceDataBackend, TraceKindFilter,
+    Cli, Cmd, FreezeCmd, InspectCmd, PatchCmd, PointerCmd, PointerMapCmd, RecoverCmd,
+    RecoverDomain, ScanCmd, ScriptCmd, StateCmd, StructureCmd, StructureSnapshotCmd, TableCmd,
+    TableSymbolCmd, TraceCmd, TraceDataBackend, TraceKindFilter,
 };
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
@@ -93,6 +94,7 @@ fn command_name(command: &Cmd) -> &'static str {
         Cmd::Write { .. } => "memory.write",
         Cmd::Scan(_) => "scan",
         Cmd::Pointer(_) => "pointer",
+        Cmd::Inspect(_) => "inspect.structure",
         Cmd::Freeze(_) => "freeze",
         Cmd::Patch(_) => "patch",
         Cmd::Script(_) => "script",
@@ -261,6 +263,7 @@ fn handle_cmd(
         }
         Cmd::Scan(scan) => handle_scan(engine, scan, output)?,
         Cmd::Pointer(pointer) => handle_pointer(engine, pointer, output)?,
+        Cmd::Inspect(inspect) => handle_inspect(engine, inspect, output)?,
         Cmd::Freeze(freeze) => handle_freeze(engine, freeze, output, mode)?,
         Cmd::Patch(patch) => handle_patch(engine, patch, output)?,
         Cmd::Script(script) => handle_script(engine, script, output)?,
@@ -1772,6 +1775,188 @@ fn render_pointer_maps(
                 map.data_bytes.to_string(),
                 map.checksum_verified.to_string(),
                 map.created_at_unix_ms.to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn handle_inspect(
+    engine: &crate::engine::Engine,
+    command: InspectCmd,
+    output: OutputFormat,
+) -> Result<()> {
+    match command {
+        InspectCmd::Structure(command) => handle_structure(engine, command, output),
+    }
+}
+
+fn handle_structure(
+    engine: &crate::engine::Engine,
+    command: StructureCmd,
+    output: OutputFormat,
+) -> Result<()> {
+    match command {
+        StructureCmd::Define { name, size, fields } => {
+            let fields = fields
+                .iter()
+                .map(|field| crate::engine::structure::parse_field(field))
+                .collect::<Result<Vec<_>>>()?;
+            let definition =
+                crate::storage::structure_store::create_definition(name, size, fields)?;
+            render_structure_definitions(output, "inspect.structure.define", &[definition])
+        }
+        StructureCmd::List => {
+            let definitions = crate::storage::structure_store::list_definitions()?;
+            render_structure_definitions(output, "inspect.structure.list", &definitions)
+        }
+        StructureCmd::Show { id } => {
+            let definition = crate::storage::structure_store::load_definition(&id)?;
+            render_structure_definitions(output, "inspect.structure.show", &[definition])
+        }
+        StructureCmd::Remove { id } => {
+            let definition = crate::storage::structure_store::remove_definition(&id)?;
+            render_structure_definitions(output, "inspect.structure.remove", &[definition])
+        }
+        StructureCmd::Snapshot(command) => match command {
+            StructureSnapshotCmd::Create {
+                definition_id,
+                addresses,
+            } => {
+                let session = engine
+                    .active_session()?
+                    .context("No process attached. Use --process TARGET or attach in the REPL")?;
+                let instances = addresses
+                    .iter()
+                    .map(|expression| {
+                        Ok((
+                            expression.clone(),
+                            u64::try_from(resolve_address(engine, expression)?)
+                                .context("Structure instance address exceeds target range")?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let snapshot =
+                    crate::engine::structure::snapshot(&session, &definition_id, &instances)?;
+                render_structure_snapshots(output, "inspect.structure.snapshot.create", &[snapshot])
+            }
+            StructureSnapshotCmd::List => {
+                let snapshots = crate::storage::structure_store::list_snapshots()?;
+                render_structure_snapshots(output, "inspect.structure.snapshot.list", &snapshots)
+            }
+            StructureSnapshotCmd::Show { id } => {
+                let snapshot = crate::storage::structure_store::show_snapshot(&id)?;
+                render_structure_snapshots(output, "inspect.structure.snapshot.show", &[snapshot])
+            }
+        },
+        StructureCmd::Compare {
+            ids,
+            filter,
+            auto_guess,
+            guess_limit,
+        } => {
+            let filter = filter.parse::<crate::engine::structure::StructureCompareFilter>()?;
+            let comparison =
+                crate::engine::structure::compare(&ids, filter, auto_guess, guess_limit)?;
+            render_structure_comparison(output, &comparison)
+        }
+    }
+}
+
+fn render_structure_definitions(
+    output: OutputFormat,
+    command: &'static str,
+    definitions: &[crate::storage::structure_store::StructureDefinition],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return if definitions.len() == 1 && command != "inspect.structure.list" {
+            crate::output::print_command_result(command, &definitions[0])
+        } else {
+            crate::output::print_command_result(command, definitions)
+        };
+    }
+    crate::output::print_results(
+        output,
+        definitions,
+        &["ID", "Name", "Size", "Fields", "Created"],
+        |definition| {
+            vec![
+                definition.id.clone(),
+                definition.name.clone(),
+                definition.size.to_string(),
+                definition.fields.len().to_string(),
+                definition.created_at_unix_ms.to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_structure_snapshots(
+    output: OutputFormat,
+    command: &'static str,
+    snapshots: &[crate::storage::structure_store::StructureSnapshotSummary],
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return if snapshots.len() == 1 && command != "inspect.structure.snapshot.list" {
+            crate::output::print_command_result(command, &snapshots[0])
+        } else {
+            crate::output::print_command_result(command, snapshots)
+        };
+    }
+    crate::output::print_results(
+        output,
+        snapshots,
+        &[
+            "ID",
+            "Definition",
+            "Target",
+            "Instances",
+            "Stride",
+            "Data",
+            "Verified",
+            "Created",
+        ],
+        |snapshot| {
+            vec![
+                snapshot.id.clone(),
+                snapshot.definition_id.clone(),
+                snapshot.target.pid.to_string(),
+                snapshot.instances.to_string(),
+                snapshot.stride.to_string(),
+                snapshot.data_bytes.to_string(),
+                snapshot.checksum_verified.to_string(),
+                snapshot.created_at_unix_ms.to_string(),
+            ]
+        },
+    );
+    Ok(())
+}
+
+fn render_structure_comparison(
+    output: OutputFormat,
+    comparison: &crate::engine::structure::StructureComparison,
+) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("inspect.structure.compare", comparison);
+    }
+    crate::output::print_results(
+        output,
+        &comparison.candidates,
+        &[
+            "Source", "Field", "Offset", "Type", "Samples", "Distinct", "Same", "Changed", "Values",
+        ],
+        |candidate| {
+            vec![
+                candidate.source.clone(),
+                candidate.field_name.clone().unwrap_or_else(|| "-".into()),
+                format!("0x{:X}", candidate.offset),
+                candidate.field_type.clone(),
+                candidate.sample_count.to_string(),
+                candidate.distinct_values.to_string(),
+                candidate.same.to_string(),
+                candidate.changed.to_string(),
+                candidate.values.join(" | "),
             ]
         },
     );

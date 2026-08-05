@@ -121,6 +121,11 @@ path = "src/scene21_pointer_trace.rs"
 name = "ce-scene22"
 path = "src/scene22_code_injection.rs"
 
+# Scene 23: Structure comparison and shared-code object discrimination
+[[bin]]
+name = "ce-scene23"
+path = "src/scene23_structure.rs"
+
 # CLI adaptation of upstream Tutorial forms Unit6-Unit9 (Steps 5-8)
 [[bin]]
 name = "ce-tutorial-cli"

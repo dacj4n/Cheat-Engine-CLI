@@ -18,7 +18,7 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Add a versioned, externally sorted pointer-map writer with checksum, atomic publication, cancellation cleanup, x64/WOW64 capture, inventory, and quarantine
 - [x] Add bounded pointer-map traversal to module roots with deterministic ranking, atomic result persistence, paging, verification, inventory, and quarantine
 - [x] Add immutable cross-lifetime pointer rescan, verified multi-generation comparison, stability scoring, and x64/WOW64 repeated-relocation gates
-- [ ] Add structure definition, snapshots, and comparison
+- [x] Add structure definition, immutable snapshots, bounded comparison/auto-guess, and x64/WOW64 gates
 - [ ] Add multi-instruction AA and Shared Code conditional injection
 - [x] Close the automated Tutorial Step 8 x64/WOW64 pointer-scan and rescan gates
 - [ ] Close Tutorial Step 9 x64/WOW64 Shared Code gates

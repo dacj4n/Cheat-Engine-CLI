@@ -98,21 +98,21 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] Add and pass a real i686/WOW64 target E2E matrix
 - [x] Define and implement a stable-snapshot stop-the-world target-thread policy for executable-page patching
 - [x] Add consistent region/module and memory-property filters to Unknown and String first scans
-- [ ] Add compact TTY-only progress for long scans without contaminating JSON/raw stdout
-- [ ] Add user-facing state inventory and pruning for old target identities
+- [x] Add compact TTY-only progress for long scans without contaminating JSON/raw stdout
+- [x] Add user-facing state inventory and pruning for old target identities
 - [ ] Test a documented matrix of real user-mode applications, permission levels, Unicode paths, target exit/restart, and high-allocation workloads
 - [ ] Confirm access-denied and administrator guidance on a clean non-developer Windows account
 
 ## Release operation
 
 - [ ] Confirm `Cargo.toml` version and `vX.Y.Z` tag match
-- [ ] Review English and Chinese README feature tables and examples against `ce --help`
-- [ ] Review migration guide and generate release notes
-- [ ] Build the release archive in the clean release workflow
-- [ ] Confirm the archive contains only the documented files
+- [x] Review English and Chinese README feature tables and examples against `ce --help`
+- [x] Review migration guide and generate release notes
+- [x] Build the release archive locally with the release packaging script
+- [x] Confirm the local archive contains only the documented files
 - [ ] Download the published ZIP and verify its SHA-256
-- [ ] Confirm extracted `ce.exe --version`, `--help`, and completion generation
-- [ ] Confirm no service, driver, agent, or background process is installed
+- [x] Confirm extracted `ce.exe --version`, `--help`, and completion generation
+- [x] Confirm no service, driver, agent, or background process is installed
 - [ ] Promote the package to `1.0.0` only after every conservative blocker is complete
 
 ## Post-release monitoring

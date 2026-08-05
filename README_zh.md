@@ -593,13 +593,13 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 - 通用 Auto Assembler allocation/多 symbol/全进程 AOB/多写入脚本或 Lua 执行；
 - DLL 注入和远程线程注入；
 - speedhack；
-- trace-to-structure 导入与 Shared Code 条件注入；
+- PDB/DIA 源码 symbol 与 Mono/.NET runtime 集成；
 - 内核驱动或受保护进程绕过；
 - remote/ceserver 协议；
 - 后台 agent 或常驻服务；
 - PDB、Mono 或 .NET runtime 集成。
 
-这些能力不再是永久排除的产品范围。v0.3 目前已具备状态/恢复基础、自动 pointer map/traversal/rescan 和持久 structure compare。Shared Code 注入及剩余用户态闭环仍必须分别通过清理、回滚和真实目标 E2E 门槛。
+这些能力不再是永久排除的产品范围。v0.3 目前已具备状态/恢复基础、自动 pointer map/traversal/rescan、持久 structure compare、inspect 视图和 x64/WOW64 Shared Code 条件注入。PDB/runtime 集成与发布硬化矩阵仍需完成，之后才能关闭 v0.3 发布门槛。
 
 ## v0.2 完成状态与 v0.3 开发
 

@@ -33,7 +33,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 231 Rust tests pass with 0 failed and 0 ignored, including real x64 and i686/WOW64 structure discrimination/changed-field discovery, checksum corruption rejection, reference protection, state inventory/quarantine, and all prior Tutorial Step 8 pointer gates.
+- 235 Rust tests pass with 0 failed and 0 ignored, including real x64 and i686/WOW64 structure discrimination, conditional Shared Code behavior/restore, inspect views, checksum corruption rejection, reference protection, state inventory/quarantine, and all prior Tutorial Step 8 pointer gates.
 
 ## [0.2.0] - 2026-08-04
 

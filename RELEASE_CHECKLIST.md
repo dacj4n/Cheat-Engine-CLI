@@ -19,9 +19,10 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Add bounded pointer-map traversal to module roots with deterministic ranking, atomic result persistence, paging, verification, inventory, and quarantine
 - [x] Add immutable cross-lifetime pointer rescan, verified multi-generation comparison, stability scoring, and x64/WOW64 repeated-relocation gates
 - [x] Add structure definition, immutable snapshots, bounded comparison/auto-guess, and x64/WOW64 gates
-- [ ] Add multi-instruction AA and Shared Code conditional injection
+- [x] Add multi-instruction AA and Shared Code conditional injection
 - [x] Close the automated Tutorial Step 8 x64/WOW64 pointer-scan and rescan gates
-- [ ] Close Tutorial Step 9 x64/WOW64 Shared Code gates
+- [x] Close Tutorial Step 9 x64/WOW64 Shared Code gates
+- [x] Add target-bound inspect regions, allocations, and symbols views
 
 ## v0.2 development gate
 
@@ -67,7 +68,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
-- [x] 213 Rust tests pass with 0 failed and 0 ignored
+- [x] 235 Rust tests pass with 0 failed and 0 ignored
 - [x] Independent Windows x64 target E2E passes 22/22 scenarios
 - [x] Clean target-directory release reproduction
 - [x] No public command uses `todo!()`, `unimplemented!()`, or an experimental placeholder

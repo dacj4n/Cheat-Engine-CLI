@@ -593,13 +593,13 @@ The following capabilities are not available in the current public CLI yet:
 - general Auto Assembler allocation/multi-symbol/process-wide-AOB/multi-write scripts or Lua execution;
 - DLL injection or remote-thread injection;
 - speedhack;
-- trace-to-structure import and Shared Code conditional injection;
+- PDB/DIA source symbols and Mono/.NET runtime integration;
 - kernel driver or protected-process bypass;
 - remote/ceserver protocol;
 - background agent or persistent service;
 - PDB/Mono/.NET runtime integration.
 
-These are no longer permanent product exclusions. v0.3 now includes state/recovery foundations, automatic pointer maps/traversal/rescan, and persistent structure comparison. Shared-code injection and the remaining user-mode workflow still require their own cleanup, rollback, and real-target E2E gates.
+These are no longer permanent product exclusions. v0.3 now includes state/recovery foundations, automatic pointer maps/traversal/rescan, persistent structure comparison, inspect views, and x64/WOW64 Shared Code conditional injection. PDB/runtime integration and the release-hardening matrix remain before the v0.3 release gate is closed.
 
 ## v0.2 completion and v0.3 development
 

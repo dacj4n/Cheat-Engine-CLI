@@ -122,6 +122,7 @@ try {
     $aobState = Join-Path $runDirectory "state-aob"
     $stringState = Join-Path $runDirectory "state-string"
     $patchState = Join-Path $runDirectory "state-patch"
+    $unicodeState = Join-Path $runDirectory "状态-状态"
 
     Run-Test "process discovery returns the validation target" {
         $call = Invoke-CeJson -Arguments @("--output", "json", "ps", "--name", "ce-validation-target")
@@ -141,6 +142,21 @@ try {
         $main = @($call.json.data | Where-Object { $_.name -eq "ce-validation-target.exe" })
         Assert-Condition ($main.Count -eq 1) "main executable module was not listed exactly once"
         $script:moduleBase = $main[0].base_address
+    }
+
+    Run-Test "inspect views expose regions and symbols" {
+        $regions = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "inspect", "regions")
+        Assert-Condition ($regions.json.command -eq "inspect.regions") "inspect regions returned the wrong command"
+        Assert-Condition (@($regions.json.data).Count -gt 0) "inspect regions returned no committed regions"
+        $symbols = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "inspect", "symbols")
+        Assert-Condition ($symbols.json.command -eq "inspect.symbols") "inspect symbols returned the wrong command"
+        Assert-Condition (@($symbols.json.data | Where-Object { $_.kind -eq "module" }).Count -gt 0) "inspect symbols returned no module symbols"
+    }
+
+    Run-Test "Unicode state directory remains usable" {
+        $state = Invoke-CeJson -Arguments @("--output", "json", "--state-dir", $unicodeState, "state", "list")
+        Assert-Condition ($state.json.command -eq "state.list") "Unicode state directory returned the wrong command"
+        Assert-Condition ($state.json.data.root -like "*$unicodeState*") "Unicode state root was not preserved"
     }
 
     Run-Test "typed scalar reads decode i32 i64 and f32 values" {

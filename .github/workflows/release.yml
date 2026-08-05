@@ -69,6 +69,25 @@ jobs:
         shell: pwsh
         run: ./scripts/package-release.ps1
 
+      - name: Verify release archive
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem dist/*.zip | Select-Object -First 1
+          $sidecar = Get-Content "$($archive.FullName).sha256"
+          $expected = $sidecar.Trim().Split(' ')[0].ToLowerInvariant()
+          $actual = (Get-FileHash $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "release archive checksum mismatch" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
+          try {
+            $required = @('ce.exe', 'README.md', 'README_zh.md', 'CHANGELOG.md', 'MIGRATION.md', 'LICENSE', 'ce-completion.ps1')
+            foreach ($name in $required) {
+              if (-not ($zip.Entries.FullName | Where-Object { $_ -like "*/$name" })) { throw "archive is missing $name" }
+            }
+          } finally { $zip.Dispose() }
+          $version = (& target/release/ce.exe --version).Trim()
+          if ($version -ne 'ce 0.3.0') { throw "unexpected packaged version: $version" }
+
       - name: Publish GitHub release assets
         shell: pwsh
         env:

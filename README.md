@@ -22,7 +22,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- The current local library gate passes 137 Rust tests with 0 failed; the repository also contains separate real-process integration and WOW64 suites.
+- The current local library gate passes 138 Rust tests with 0 failed; the repository also contains separate real-process integration and WOW64 suites.
 - Tutorial Steps 2-8 have been manually validated against the available GUI/tutorial workflow. Step 9's four-player shared-code game target and automated regression exist, but the final user-operated GUI validation is still pending; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
 - The independent Windows target suite passes 24/24 real cross-process scenarios.
 - Official packaged Tutorial/game-process validation is still an explicit release gate; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).

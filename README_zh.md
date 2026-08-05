@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 当前本地 library 门禁 137 项 Rust 测试通过，0 failed；仓库还包含独立真实进程和 WOW64 集成测试套件。
+- 当前本地 library 门禁 138 项 Rust 测试通过，0 failed；仓库还包含独立真实进程和 WOW64 集成测试套件。
 - 目前可用的 GUI/教程流程已手动验证到第 8 关。第 9 关四玩家共享代码靶场和自动化回归已存在，但最终用户操作 GUI 的验证仍待完成，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 24/24 通过。
 - 官方打包 Tutorial/最后一关游戏进程仍是明确的发布门槛，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。

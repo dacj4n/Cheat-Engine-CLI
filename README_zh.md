@@ -247,7 +247,7 @@ ce pointer compare PSCAN_ID RESCAN_ID --minimum 2 --limit 100
 
 记录按 `(pointer value, storage location)` 在有界内存 run 中做外部排序，再以有界文件 fan-in 归并、计算 checksum，最后通过一次目录 rename 发布。读取错误、partial read、磁盘错误或 Ctrl+C 都会清理临时 build，绝不会发布 partial map。`list` 只检查 manifest 和数据长度，避免为大型文件做全量 hash；`show` 会完整验证排序、entry count 和 checksum。已发布 map 作为 released 项进入 `state list`，retention-aware `state prune` 会把整个目录隔离到 `pruned/pointer-maps`。
 
-`pointer scan` 从数字目标地址开始，在完整校验过的 map 上离线反向遍历。它支持 1–8 层深度、有界正 offset 或显式开启的负 offset、额外的 location alignment 过滤、大小写不敏感的精确 module allow/deny，以及明确的 node/result 预算。根必须是采集时由 module 拥有的存储位置。链按深度、offset 绝对值总成本、module、root offset 和各层 offset 稳定排序，再原子发布到 `pointer-scans`；预算超限或 Ctrl+C 都不会发布结果。
+`pointer resolve BASE --offsets O1,O2,...` 用于诊断已知多级链，会逐级打印 location、读出的 pointer、offset 和 next；offset 必须按“根指针到最终字段”的顺序填写。`pointer scan` 从目标地址开始，在完整校验过的 map 上离线反向遍历；目标可以是数字地址，也可以在已附加进程时使用 `game.exe+0x1234` 这样的地址表达式。它支持 1–8 层深度、有界正 offset 或显式开启的负 offset、额外的 location alignment 过滤、大小写不敏感的精确 module allow/deny，以及明确的 node/result 预算。根必须是采集时由 module 拥有的存储位置。链按深度、offset 绝对值总成本、module、root offset 和各层 offset 稳定排序，再原子发布到 `pointer-scans`；预算超限或 Ctrl+C 都不会发布结果。
 
 `pointer results` 会先完整校验结果集，再返回有界稳定分页；`pointer status` 执行相同的完整 checksum 和排序校验，但不返回路径。`pointer rescan` 在已 attach 的新进程中重新定位每个 module root，按目标 pointer width 逐层解析，只把精确命中新目标地址的链原子发布为新 generation。新结果保留 parent ID 和 origin identity，同时记录当前 PID/creation time、淘汰数、generation 以及累计 survival/validation 次数；架构或可执行映像变化会被拒绝。
 

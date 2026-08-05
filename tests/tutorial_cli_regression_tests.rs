@@ -390,6 +390,32 @@ fn tutorial_unit9_four_level_pointer_survives_relocation() {
     let offset2 = fields.get("offset2").unwrap();
     let offset3 = fields.get("offset3").unwrap();
     let health_offset = fields.get("health_offset").unwrap();
+    let resolved = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "pointer",
+            "resolve",
+            root,
+            "--offsets",
+        ])
+        .arg(format!("{offset1},{offset2},{offset3},{health_offset}"))
+        .output()
+        .unwrap();
+    assert!(
+        resolved.status.success(),
+        "pointer resolve failed: {}",
+        String::from_utf8_lossy(&resolved.stderr)
+    );
+    let resolved: serde_json::Value = serde_json::from_slice(&resolved.stdout).unwrap();
+    assert_eq!(resolved["command"], "pointer.resolve");
+    assert_eq!(resolved["data"]["steps"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        resolved["data"]["resolved_address"],
+        format!("0x{:X}", parse_address(fields.get("health").unwrap()))
+    );
     let expression = format!("[[[[{root}]+{offset1}]+{offset2}]+{offset3}]+{health_offset}");
     let engine = ce::engine::Engine::new();
     engine.attach_pid(pid).unwrap();

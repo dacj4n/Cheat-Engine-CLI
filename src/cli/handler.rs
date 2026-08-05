@@ -1652,6 +1652,69 @@ fn handle_pointer(
                 render_pointer_maps(output, "pointer.map.show", &[map])
             }
         },
+        PointerCmd::Resolve { base, offsets } => {
+            let session = engine
+                .active_session()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?;
+            let base_address = u64::try_from(resolve_address(engine, &base)?)
+                .context("Pointer base address exceeds the target range")?;
+            let target = session.target();
+            let pointer_width = usize::from(target.identity().pointer_width);
+            let mut current = base_address;
+            let mut steps = Vec::with_capacity(offsets.len());
+            for (index, raw_offset) in offsets.iter().enumerate() {
+                let offset = parse_pointer_entry_offset(raw_offset)?;
+                let location =
+                    usize::try_from(current).context("Pointer hop exceeds host range")?;
+                let bytes =
+                    crate::engine::memory::read_raw_with_target(&target, location, pointer_width)
+                        .with_context(|| {
+                        format!(
+                            "Pointer hop {} failed while reading 0x{current:X}",
+                            index + 1
+                        )
+                    })?;
+                if bytes.len() != pointer_width {
+                    bail!(
+                        "Pointer hop {} at 0x{current:X} was partial: expected {pointer_width} bytes, read {}",
+                        index + 1,
+                        bytes.len()
+                    );
+                }
+                let pointer = if pointer_width == 8 {
+                    u64::from_le_bytes(bytes.try_into().expect("validated pointer width"))
+                } else {
+                    u64::from(u32::from_le_bytes(
+                        bytes[..4].try_into().expect("validated pointer width"),
+                    ))
+                };
+                let next = if offset >= 0 {
+                    pointer
+                        .checked_add(offset.unsigned_abs())
+                        .context("Pointer offset addition overflow")?
+                } else {
+                    pointer
+                        .checked_sub(offset.unsigned_abs())
+                        .context("Pointer offset subtraction underflow")?
+                };
+                steps.push(PointerResolveStep {
+                    level: index + 1,
+                    location: format!("0x{current:X}"),
+                    pointer: format!("0x{pointer:X}"),
+                    offset: format_pointer_offset(offset),
+                    next: format!("0x{next:X}"),
+                });
+                current = next;
+            }
+            let result = PointerResolveResult {
+                base_expression: base,
+                base_address: format!("0x{base_address:X}"),
+                pointer_width,
+                steps,
+                resolved_address: format!("0x{current:X}"),
+            };
+            render_pointer_resolve(output, &result)
+        }
         PointerCmd::Scan {
             map_id,
             target_address,
@@ -1664,8 +1727,14 @@ fn handle_pointer(
             max_nodes,
             max_results,
         } => {
-            let target_address =
-                parse_u64_literal(&target_address).context("Invalid pointer target address")?;
+            let target_address = match parse_u64_literal(&target_address) {
+                Ok(address) => address,
+                Err(literal_error) => resolve_address(engine, &target_address)
+                    .map(|address| address as u64)
+                    .with_context(|| {
+                        format!("Invalid pointer target address: {literal_error:#}")
+                    })?,
+            };
             let map = crate::storage::pointer_map::PointerMapReader::open(&map_id)?;
             let alignment = alignment.unwrap_or(map.manifest().alignment);
             drop(map);
@@ -1718,6 +1787,59 @@ fn handle_pointer(
                 crate::engine::pointer_compare::compare(&ids, minimum, offset, limit, max_paths)?;
             render_pointer_comparison(output, &comparison)
         }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct PointerResolveStep {
+    level: usize,
+    location: String,
+    pointer: String,
+    offset: String,
+    next: String,
+}
+
+#[derive(Debug, Serialize)]
+struct PointerResolveResult {
+    base_expression: String,
+    base_address: String,
+    pointer_width: usize,
+    steps: Vec<PointerResolveStep>,
+    resolved_address: String,
+}
+
+fn render_pointer_resolve(output: OutputFormat, result: &PointerResolveResult) -> Result<()> {
+    if output == OutputFormat::Json {
+        return crate::output::print_command_result("pointer.resolve", result);
+    }
+    crate::output::print_results(
+        output,
+        &result.steps,
+        &["Level", "Location", "Pointer", "Offset", "Next"],
+        |step| {
+            vec![
+                step.level.to_string(),
+                step.location.clone(),
+                step.pointer.clone(),
+                step.offset.clone(),
+                step.next.clone(),
+            ]
+        },
+    );
+    println!("Base: {} = {}", result.base_expression, result.base_address);
+    println!(
+        "Resolved: {} ({}-bit pointers)",
+        result.resolved_address,
+        result.pointer_width * 8
+    );
+    Ok(())
+}
+
+fn format_pointer_offset(offset: i64) -> String {
+    if offset < 0 {
+        format!("-0x{:X}", offset.unsigned_abs())
+    } else {
+        format!("0x{:X}", offset.unsigned_abs())
     }
 }
 

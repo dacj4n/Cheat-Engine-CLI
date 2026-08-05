@@ -570,6 +570,14 @@ pub enum PointerCmd {
     /// Manage immutable reverse pointer indexes
     #[command(subcommand)]
     Map(PointerMapCmd),
+    /// Resolve and display each hop of a multi-level pointer expression
+    Resolve {
+        /// Pointer storage location or module expression, for example game.exe+0x1234
+        base: String,
+        /// Offsets applied after each dereference, in traversal order
+        #[arg(long, required = true, value_delimiter = ',')]
+        offsets: Vec<String>,
+    },
     /// Traverse a verified map backwards to module-owned roots
     Scan {
         map_id: String,

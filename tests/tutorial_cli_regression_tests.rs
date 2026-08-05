@@ -60,6 +60,16 @@ fn read_i32(engine: &ce::engine::Engine, address: usize) -> i32 {
     i32::from_le_bytes(bytes.try_into().unwrap())
 }
 
+fn read_f32(engine: &ce::engine::Engine, address: usize) -> f32 {
+    let bytes = ce::engine::memory::read_raw(engine, address, 4).unwrap();
+    f32::from_le_bytes(bytes.try_into().unwrap())
+}
+
+fn read_f64(engine: &ce::engine::Engine, address: usize) -> f64 {
+    let bytes = ce::engine::memory::read_raw(engine, address, 8).unwrap();
+    f64::from_le_bytes(bytes.try_into().unwrap())
+}
+
 fn wait_for_i32(engine: &ce::engine::Engine, address: usize, expected: i32) {
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
@@ -72,6 +82,51 @@ fn wait_for_i32(engine: &ce::engine::Engine, address: usize, expected: i32) {
         "value at 0x{address:X} did not become {expected}; current={}",
         read_i32(engine, address)
     );
+}
+
+#[test]
+fn tutorial_steps2_to4_unified_cli_values() {
+    let (mut unknown, unknown_pid, unknown_fields) = start_level(2);
+    let unknown_address = parse_address(unknown_fields.get("health").unwrap());
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(unknown_pid).unwrap();
+    let initial = read_i32(&engine, unknown_address);
+    assert!((100..=999).contains(&initial));
+    send(&mut unknown, "+");
+    wait_for_i32(&engine, unknown_address, initial + 10);
+    engine.detach().unwrap();
+    send(&mut unknown, "q");
+
+    let (mut float_target, float_pid, float_fields) = start_level(3);
+    let float_address = parse_address(float_fields.get("speed").unwrap());
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(float_pid).unwrap();
+    assert!((read_f32(&engine, float_address) - 5.5).abs() < f32::EPSILON);
+    send(&mut float_target, "+");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && (read_f32(&engine, float_address) - 6.0).abs() > f32::EPSILON
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!((read_f32(&engine, float_address) - 6.0).abs() < f32::EPSILON);
+    engine.detach().unwrap();
+    send(&mut float_target, "q");
+
+    let (mut double_target, double_pid, double_fields) = start_level(4);
+    let double_address = parse_address(double_fields.get("money").unwrap());
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(double_pid).unwrap();
+    assert!((read_f64(&engine, double_address) - 1000.25).abs() < f64::EPSILON);
+    send(&mut double_target, "+");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline
+        && (read_f64(&engine, double_address) - 1050.75).abs() > f64::EPSILON
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!((read_f64(&engine, double_address) - 1050.75).abs() < f64::EPSILON);
+    engine.detach().unwrap();
+    send(&mut double_target, "q");
 }
 
 fn trace_one_write(target: &mut ManagedChild, pid: u32, address: &str) -> String {

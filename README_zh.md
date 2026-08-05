@@ -22,9 +22,10 @@
 
 ## 当前成熟度
 
-- 219 项 Rust 测试通过，0 failed、0 ignored。
-- 按上游逻辑改造的 headless Tutorial Unit6–Unit9 回归通过 4/4 个公开 CLI 门槛，包括四级指针整体迁移。
-- 独立 Windows 目标程序的真实跨进程 E2E 为 22/22 通过。
+- 239 项 Rust 测试通过，0 failed、0 ignored。
+- 内部等价的 headless Tutorial Step 2–9 矩阵已由真实 x64 靶场覆盖，Step 5–9 另有 x64/WOW64 E2E 门槛；历史 Unit6–Unit9 公开 CLI 回归保持 5/5 通过。
+- 独立 Windows 目标程序的真实跨进程 E2E 为 24/24 通过。
+- 官方打包 Tutorial/最后一关游戏进程仍是明确的发布门槛，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
 - 100 次 attach/detach 后 HANDLE 数量回到基线范围。
 - 重复 freeze/watch 任务能够取消并 join，不遗留无主线程。
@@ -603,7 +604,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 
 ## v0.2 完成状态与 v0.3 开发
 
-1. 已完成：按上游逻辑改造的 headless Tutorial Unit6–Unit9 通过 code finder、指针迁移、代码注入和四级指针迁移公开 CLI 回归。
+1. 已完成：内部等价的 headless Tutorial Step 2–9 矩阵，包括 x64 与 i686/WOW64 靶场上的 Shared Code 条件注入。
 2. 已完成：加入真实 i686/WOW64 context、trace、注入与恢复门槛。
 3. 已完成基础门槛：事务性 single-write 与 canonical 有界直线 code-cave Auto Assembler enable/disable 均通过真实 x64 和 WOW64 验证。
 4. v0.3：在结构/runtime 集成前完成自动 Pointer Scanner 和 pointer map 持久化。

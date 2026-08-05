@@ -1,4 +1,4 @@
-//! Headless adaptation of upstream Cheat Engine Tutorial Unit6-Unit9.
+//! Headless adaptation of upstream Cheat Engine Tutorial Steps 2-9.
 //!
 //! The original GUI buttons are represented by one-letter stdin commands so
 //! the public CLI can exercise the same real-process state transitions.
@@ -124,12 +124,16 @@ fn main() {
         .and_then(|value| value.parse::<u8>().ok())
         .unwrap_or(0);
     match level {
+        2 => run_step2_unknown_integer(),
+        3 => run_step3_float(),
+        4 => run_step4_double(),
+        5 => run_level6(),
         6 => run_level6(),
         7 => run_level7(),
         8 => run_level8(),
         9 => run_level9(),
         _ => {
-            eprintln!("usage: ce-tutorial-cli INFO_FILE 6|7|8|9");
+            eprintln!("usage: ce-tutorial-cli INFO_FILE 2|3|4|5|6|7|8|9");
             std::process::exit(2);
         }
     }
@@ -142,6 +146,74 @@ fn commands(mut callback: impl FnMut(&str) -> bool) {
             break;
         }
     }
+}
+
+fn run_step2_unknown_integer() {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| (duration.as_nanos() % 900 + 100) as i32)
+        .unwrap_or(417);
+    let health = Box::leak(Box::new(seed));
+    common::write_info_args(&[("health", health as *mut i32 as usize)]);
+    println!("Tutorial Step 2 / unknown initial value ready");
+    commands(|command| match command {
+        "+" => {
+            *health += 10;
+            println!("value={} increased", *health);
+            true
+        }
+        "-" => {
+            *health = (*health - 10).max(0);
+            println!("value={} decreased", *health);
+            true
+        }
+        "same" => {
+            println!("value={} unchanged", *health);
+            true
+        }
+        "q" => false,
+        _ => true,
+    });
+}
+
+fn run_step3_float() {
+    let speed = Box::leak(Box::new(5.5_f32));
+    common::write_info_args(&[("speed", speed as *mut f32 as usize)]);
+    println!("Tutorial Step 3 / float value ready");
+    commands(|command| match command {
+        "+" => {
+            *speed += 0.5;
+            println!("value={:.1} increased", *speed);
+            true
+        }
+        "-" => {
+            *speed = (*speed - 0.5).max(0.0);
+            println!("value={:.1} decreased", *speed);
+            true
+        }
+        "q" => false,
+        _ => true,
+    });
+}
+
+fn run_step4_double() {
+    let money = Box::leak(Box::new(1000.25_f64));
+    common::write_info_args(&[("money", money as *mut f64 as usize)]);
+    println!("Tutorial Step 4 / double value ready");
+    commands(|command| match command {
+        "+" => {
+            *money += 50.5;
+            println!("value={:.2} increased", *money);
+            true
+        }
+        "-" => {
+            *money = (*money - 50.5).max(0.0);
+            println!("value={:.2} decreased", *money);
+            true
+        }
+        "q" => false,
+        _ => true,
+    });
 }
 
 fn run_level6() {

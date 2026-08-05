@@ -22,9 +22,10 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 219 Rust tests pass with 0 failed and 0 ignored.
-- The headless upstream-logic Tutorial Unit6-Unit9 suite passes 4/4 public-CLI regressions, including four-level relocation.
-- The independent Windows target suite passes 22/22 real cross-process scenarios.
+- 239 Rust tests pass with 0 failed and 0 ignored.
+- The documented internal-equivalent headless Tutorial Step 2-9 matrix is covered by real x64 targets, with x64/WOW64 E2E gates for Steps 5-9; the legacy Unit6-Unit9 public-CLI regression remains 5/5.
+- The independent Windows target suite passes 24/24 real cross-process scenarios.
+- Official packaged Tutorial/game-process validation is still an explicit release gate; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
 - A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
 - 100 attach/detach cycles return HANDLE usage to baseline.
 - Repeated freeze/watch tasks are cancelled and joined without orphan threads.
@@ -603,7 +604,7 @@ These are no longer permanent product exclusions. v0.3 now includes state/recove
 
 ## v0.2 completion and v0.3 development
 
-1. Completed: headless upstream-logic Tutorial Unit6-Unit9 public-CLI regression passes code finder, pointer relocation, code injection, and four-level pointer relocation gates.
+1. Completed: internal-equivalent headless Tutorial Step 2-9 matrix, including Shared Code conditional injection on x64 and i686/WOW64 targets.
 2. Completed: add the real i686/WOW64 context, trace, injection, and recovery gate.
 3. Completed foundation: transactional single-write and canonical bounded straight-line code-cave Auto Assembler enable/disable pass real x64 and WOW64 gates.
 4. v0.3: add automatic pointer scanning and pointer-map persistence before structure/runtime integrations.

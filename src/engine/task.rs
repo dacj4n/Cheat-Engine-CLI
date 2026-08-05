@@ -418,6 +418,35 @@ impl TaskManager {
         self.info(id)
     }
 
+    pub fn remove(&self, id: u64) -> Result<TaskInfo> {
+        let handle = {
+            let mut tasks = self
+                .tasks
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Task manager lock is poisoned"))?;
+            let entry = tasks
+                .get_mut(&id)
+                .with_context(|| format!("Task {id} was not found"))?;
+            if entry.info()?.state == TaskState::Running {
+                bail!("Task {id} is still running; stop it before removing the history")
+            }
+            entry.handle.take()
+        };
+        if let Some(handle) = handle {
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("Task {id} panicked"))?;
+        }
+        let mut tasks = self
+            .tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Task manager lock is poisoned"))?;
+        let entry = tasks
+            .remove(&id)
+            .with_context(|| format!("Task {id} was not found"))?;
+        entry.info()
+    }
+
     pub fn stop_all_and_join(&self) -> Result<()> {
         let pending = {
             let mut tasks = self
@@ -698,5 +727,54 @@ fn set_terminal_state(runtime: &Arc<Mutex<TaskRuntime>>, state: TaskState, error
         if error.is_some() {
             runtime.last_error = error;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn insert_task(manager: &TaskManager, id: u64, state: TaskState) {
+        let runtime = Arc::new(Mutex::new(TaskRuntime {
+            state,
+            successful_ticks: 1,
+            writes: 1,
+            consecutive_errors: 0,
+            last_error: None,
+        }));
+        let entry = TaskEntry {
+            id,
+            kind: TaskKind::Freeze,
+            address: "0x1000".to_owned(),
+            value: "42".to_owned(),
+            value_type: ValueType::I32,
+            interval_ms: 100,
+            runtime,
+            cancellation: CancellationToken::new(),
+            handle: None,
+        };
+        manager.tasks.lock().unwrap().insert(id, entry);
+    }
+
+    #[test]
+    fn remove_deletes_terminal_task_history() {
+        let manager = TaskManager::default();
+        insert_task(&manager, 1, TaskState::Stopped);
+
+        let removed = manager.remove(1).unwrap();
+        assert_eq!(removed.id, 1);
+        assert_eq!(removed.state, TaskState::Stopped);
+        assert!(manager.list().unwrap().is_empty());
+        assert!(manager.remove(1).is_err());
+    }
+
+    #[test]
+    fn remove_requires_stopping_running_task_first() {
+        let manager = TaskManager::default();
+        insert_task(&manager, 1, TaskState::Running);
+
+        let error = manager.remove(1).unwrap_err().to_string();
+        assert!(error.contains("still running"));
+        assert_eq!(manager.list().unwrap().len(), 1);
     }
 }

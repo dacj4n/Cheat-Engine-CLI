@@ -297,6 +297,15 @@ impl Session {
         self.tasks.stop(id)
     }
 
+    pub fn remove_task(&self, id: u64) -> Result<TaskInfo> {
+        let task = self.tasks.remove(id)?;
+        self.table_tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Table task map lock is poisoned"))?
+            .retain(|_, task_id| *task_id != id);
+        Ok(task)
+    }
+
     pub fn stop_all_tasks(&self) -> Result<()> {
         self.tasks.stop_all_and_join()?;
         self.table_tasks

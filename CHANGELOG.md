@@ -8,6 +8,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Added
 
+- Add `freeze remove <TASK_ID>` to delete stopped, completed, or failed freeze/watch task history. Running tasks must be stopped first.
 - Global numeric display radix selection (auto, dec, hex, oct, bin) for read/write, watch, scan result, table, and freeze views, with fixed-width integer bit-pattern formatting.
 - status --all session summary for the attached target, scan state, task counts, address-table entries, active patches, enabled scripts, and applicable recovery plans.
 - Optional patch-write byte assertions that reject stale code versions before creating a patch journal or owner.

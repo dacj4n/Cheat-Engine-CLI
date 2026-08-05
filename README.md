@@ -293,6 +293,7 @@ Inside the REPL, freeze tasks may run until stopped:
 freeze start game.exe+0x1234 999 --type i32
 freeze list
 freeze stop 1
+freeze remove 1
 ```
 
 Tasks are owned by their session. Stop, detach, reattach, target exit, Ctrl+C, REPL EOF, and process teardown cancel and join owned tasks. Three consecutive I/O failures move a task to `failed` instead of endlessly printing errors.
@@ -560,7 +561,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `inspect regions` | List committed target regions with module ownership and protection |
 | `inspect allocations` | List tool-owned code-cave allocations from patch journals |
 | `inspect symbols` | List modules, address-table symbols, and enabled AA symbols |
-| `freeze start`, `freeze list`, `freeze stop` | Run and manage session-owned value locks |
+| `freeze start`, `freeze list`, `freeze stop`, `freeze remove` | Run and manage session-owned value locks; `remove` deletes stopped, completed, or failed history |
 | `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
 | `patch write`, `patch nop`, `patch jump`, `patch inject`, `patch inject-asm` | Apply or restore verified transactional patches and code caves |
 | `patch list`, `patch restore` | Inspect and restore patch journals |

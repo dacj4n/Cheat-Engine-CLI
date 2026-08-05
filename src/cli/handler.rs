@@ -1487,6 +1487,21 @@ fn handle_freeze(
                 is_64bit,
             )?;
         }
+        FreezeCmd::Remove { id } => {
+            require_repl(
+                mode,
+                "freeze remove",
+                "one-shot processes do not retain background tasks",
+            )?;
+            let task = session.remove_task(id)?;
+            render_tasks(
+                output,
+                "freeze.remove",
+                std::slice::from_ref(&task),
+                radix,
+                is_64bit,
+            )?;
+        }
     }
     Ok(())
 }

@@ -293,6 +293,7 @@ REPL 内的 freeze 可以持续运行到用户停止：
 freeze start game.exe+0x1234 999 --type i32
 freeze list
 freeze stop 1
+freeze remove 1
 ```
 
 任务由 Session 拥有。stop、detach、reattach、目标退出、Ctrl+C、REPL EOF 和进程析构都会取消并 join 所属任务。连续三次 I/O 失败后任务进入 `failed`，不会无限刷错。
@@ -560,7 +561,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `inspect regions` | 查看目标 committed region、模块归属和 protection |
 | `inspect allocations` | 查看 patch journal 所有的 code cave allocation |
 | `inspect symbols` | 查看模块、地址表 symbol 和启用中的 AA symbol |
-| `freeze start`、`freeze list`、`freeze stop` | 运行和管理 Session 所有的数值锁定任务 |
+| `freeze start`、`freeze list`、`freeze stop`、`freeze remove` | 运行和管理 Session 所有的数值锁定任务；`remove` 删除已停止/已完成/失败的历史记录 |
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
 | `patch write`、`patch nop`、`patch jump`、`patch inject`、`patch inject-asm` | 应用或恢复经过验证的事务式补丁与 code cave |
 | `patch list`、`patch restore` | 查看和恢复 patch journal |

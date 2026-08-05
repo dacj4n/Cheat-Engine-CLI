@@ -284,6 +284,8 @@ pub enum FreezeCmd {
     List,
     /// Stop and join one task
     Stop { id: u64 },
+    /// Remove a stopped, completed, or failed task from the session history
+    Remove { id: u64 },
 }
 
 #[derive(Subcommand, Debug)]

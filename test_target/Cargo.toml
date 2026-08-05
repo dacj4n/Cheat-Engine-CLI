@@ -126,6 +126,11 @@ path = "src/scene22_code_injection.rs"
 name = "ce-scene23"
 path = "src/scene23_structure.rs"
 
+# Four-player float-health gameplay target mirroring the official Step 9 loop
+[[bin]]
+name = "ce-tutorial-game"
+path = "src/tutorial_game.rs"
+
 # CLI adaptation of upstream Tutorial forms Unit6-Unit9 (Steps 5-8)
 [[bin]]
 name = "ce-tutorial-cli"

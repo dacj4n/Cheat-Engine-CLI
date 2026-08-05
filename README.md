@@ -22,7 +22,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 240 Rust tests pass with 0 failed and 0 ignored.
+- 241 Rust tests pass with 0 failed and 0 ignored.
 - The documented internal-equivalent headless Tutorial Step 2-9 matrix is covered by real x64 targets, with x64/WOW64 E2E gates for Steps 5-9; the legacy Unit6-Unit9 public-CLI regression remains 5/5.
 - The independent Windows target suite passes 24/24 real cross-process scenarios.
 - Official packaged Tutorial/game-process validation is still an explicit release gate; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).

@@ -22,7 +22,7 @@
 
 ## 当前成熟度
 
-- 240 项 Rust 测试通过，0 failed、0 ignored。
+- 241 项 Rust 测试通过，0 failed、0 ignored。
 - 内部等价的 headless Tutorial Step 2–9 矩阵已由真实 x64 靶场覆盖，Step 5–9 另有 x64/WOW64 E2E 门槛；历史 Unit6–Unit9 公开 CLI 回归保持 5/5 通过。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 24/24 通过。
 - 官方打包 Tutorial/最后一关游戏进程仍是明确的发布门槛，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。

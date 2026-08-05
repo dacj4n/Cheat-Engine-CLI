@@ -93,7 +93,7 @@ fn start_wow64_tutorial9() -> (ManagedChild, u32, HashMap<String, String>) {
     panic!("WOW64 Tutorial target did not publish state before timeout")
 }
 
-fn start_wow64_structure_target() -> (ManagedChild, u32, Vec<(String, u64)>) {
+fn start_wow64_structure_target() -> (ManagedChild, u32, Vec<(String, u64)>, u64) {
     configure_test_state();
     let executable = i686_test_target_exe("ce-scene23");
     assert!(
@@ -119,10 +119,11 @@ fn start_wow64_structure_target() -> (ManagedChild, u32, Vec<(String, u64)>) {
                 .skip(1)
                 .filter_map(|line| line.split_once(':'))
                 .collect::<HashMap<_, _>>();
-            if let (Some(player), Some(enemy1), Some(enemy2)) = (
+            if let (Some(player), Some(enemy1), Some(enemy2), Some(writer)) = (
                 fields.get("player"),
                 fields.get("enemy1"),
                 fields.get("enemy2"),
+                fields.get("writer"),
             ) {
                 let parse =
                     |value: &str| u64::from_str_radix(value.trim_start_matches("0x"), 16).unwrap();
@@ -134,6 +135,7 @@ fn start_wow64_structure_target() -> (ManagedChild, u32, Vec<(String, u64)>) {
                         ("enemy1".into(), parse(enemy1)),
                         ("enemy2".into(), parse(enemy2)),
                     ],
+                    parse(writer),
                 );
             }
         }
@@ -147,7 +149,7 @@ fn start_wow64_structure_target() -> (ManagedChild, u32, Vec<(String, u64)>) {
 
 #[test]
 fn x64_cli_captures_and_compares_real_wow64_structures() {
-    let (mut target, pid, instances) = start_wow64_structure_target();
+    let (mut target, pid, instances, _) = start_wow64_structure_target();
     let definition = ce::storage::structure_store::create_definition(
         "Wow64Actor".into(),
         32,
@@ -172,6 +174,98 @@ fn x64_cli_captures_and_compares_real_wow64_structures() {
     assert!(comparison.candidates.iter().any(|candidate| {
         candidate.offset == 4 && candidate.source == "auto_guess" && candidate.changed
     }));
+    engine.detach().unwrap();
+    send_command(&mut target, "q");
+}
+
+#[test]
+fn x64_cli_conditionally_injects_and_restores_real_wow64_writer() {
+    let (mut target, pid, instances, writer) = start_wow64_structure_target();
+    let player = instances[0].1;
+    let enemy = instances[1].1;
+    let engine = ce::engine::Engine::new();
+    ce::engine::process::attach_process(&engine, &pid.to_string()).unwrap();
+    assert_eq!(
+        engine
+            .active_session()
+            .unwrap()
+            .unwrap()
+            .target()
+            .identity()
+            .pointer_width,
+        4
+    );
+    let original = ce::engine::memory::read_raw(&engine, writer as usize, 8).unwrap();
+    engine.detach().unwrap();
+    let expected = original
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let restore = original
+        .iter()
+        .map(|byte| format!("0x{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let script = unique_output_path("wow64-shared-code", "aa");
+    std::fs::write(
+        &script,
+        format!(
+            "[ENABLE]\nalloc(newmem,4096,0x{writer:X})\nassert(0x{writer:X},{expected})\nnewmem:\nmov ecx,dword ptr [esp+4]\ncmp dword ptr [ecx],1\njne originalcode\nadd dword ptr [ecx+4],2\noriginalcode:\ndb {restore}\n0x{writer:X}:\njmp newmem\n[DISABLE]\n0x{writer:X}:\ndb {restore}\ndealloc(newmem)\n"
+        ),
+    )
+    .unwrap();
+    let enabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "enable",
+        ])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        enabled.status.success(),
+        "WOW64 shared code enable failed: {}",
+        String::from_utf8_lossy(&enabled.stderr)
+    );
+    let enabled: serde_json::Value = serde_json::from_slice(&enabled.stdout).unwrap();
+    let instance_id = enabled["data"][0]["id"].as_str().unwrap();
+    send_command(&mut target, "p");
+    send_command(&mut target, "e");
+    thread::sleep(Duration::from_millis(100));
+    let engine = ce::engine::Engine::new();
+    ce::engine::process::attach_process(&engine, &pid.to_string()).unwrap();
+    assert_eq!(read_i32(&engine, player + 4), 101);
+    assert_eq!(read_i32(&engine, enemy + 4), 99);
+    engine.detach().unwrap();
+    let disabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "disable",
+            instance_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        disabled.status.success(),
+        "WOW64 shared code disable failed: {}",
+        String::from_utf8_lossy(&disabled.stderr)
+    );
+    send_command(&mut target, "p");
+    send_command(&mut target, "e");
+    thread::sleep(Duration::from_millis(100));
+    let engine = ce::engine::Engine::new();
+    ce::engine::process::attach_process(&engine, &pid.to_string()).unwrap();
+    assert_eq!(read_i32(&engine, player + 4), 100);
+    assert_eq!(read_i32(&engine, enemy + 4), 98);
     engine.detach().unwrap();
     send_command(&mut target, "q");
 }

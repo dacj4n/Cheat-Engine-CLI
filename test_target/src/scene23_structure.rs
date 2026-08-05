@@ -12,6 +12,35 @@ struct Actor {
     name: [u8; 16],
 }
 
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".globl damage_actor",
+    "damage_actor:",
+    "sub dword ptr [rcx+4], 1",
+    "nop",
+    "nop",
+    "ret",
+);
+
+#[cfg(target_arch = "x86")]
+std::arch::global_asm!(
+    ".globl _damage_actor",
+    "_damage_actor:",
+    "mov ecx, dword ptr [esp + 4]",
+    "sub dword ptr [ecx+4], 1",
+    "nop",
+    "nop",
+    "ret",
+);
+
+unsafe extern "C" {
+    fn damage_actor(actor: *mut Actor);
+}
+
+fn damage_address() -> usize {
+    damage_actor as *const () as usize
+}
+
 static mut PLAYER: Actor = Actor {
     team: 1,
     health: 100,
@@ -48,6 +77,7 @@ fn main() {
         ("flags_offset", std::mem::offset_of!(Actor, flags)),
         ("name_offset", std::mem::offset_of!(Actor, name)),
         ("actor_size", std::mem::size_of::<Actor>()),
+        ("writer", damage_address()),
     ]);
     println!("pid={}", std::process::id());
     println!("player=0x{:X}", player as usize);
@@ -58,12 +88,12 @@ fn main() {
     for line in io::stdin().lock().lines() {
         match line.as_deref().unwrap_or_default().trim() {
             "p" => unsafe {
-                (*player).health -= 7;
+                damage_actor(player);
                 println!("player_health={}", (*player).health);
             },
             "e" => unsafe {
-                (*enemy_one).health -= 3;
-                (*enemy_two).health -= 5;
+                damage_actor(enemy_one);
+                damage_actor(enemy_two);
                 println!("enemy_health={},{}", (*enemy_one).health, (*enemy_two).health);
             },
             "q" => break,

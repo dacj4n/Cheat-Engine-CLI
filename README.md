@@ -575,6 +575,8 @@ cargo build --release --locked
 
 The E2E script covers 22 process discovery, module, typed I/O, address-expression, scan, watch, freeze, patch, assembly, completion, error, reset, and output-contract scenarios. Generated EXEs, state, and command logs stay under ignored `artifacts/`.
 
+The structure/shared-code regression target additionally verifies the complete x64 and i686/WOW64 path: one shared writer, discriminator compare, selected-object behavior, exact disable restore, and continued target execution.
+
 Run the long REPL soak separately:
 
 ```powershell

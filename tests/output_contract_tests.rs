@@ -151,7 +151,7 @@ fn start_injection_target() -> (ManagedChild, u32, String, String) {
     panic!("ce-scene22.exe did not publish injection state");
 }
 
-fn start_structure_target() -> (ManagedChild, u32, Vec<String>) {
+fn start_structure_target() -> (ManagedChild, u32, Vec<String>, String) {
     configure_test_state();
     let info_path = unique_output_path("output_contract_structure", "txt");
     let mut command = Command::new(test_target_exe("ce-scene23"));
@@ -172,15 +172,17 @@ fn start_structure_target() -> (ManagedChild, u32, Vec<String>) {
                 .filter_map(|line| line.split_once(':'))
                 .map(|(name, value)| (name, value.to_owned()))
                 .collect();
-            if let (Some(player), Some(enemy1), Some(enemy2)) = (
+            if let (Some(player), Some(enemy1), Some(enemy2), Some(writer)) = (
                 fields.get("player"),
                 fields.get("enemy1"),
                 fields.get("enemy2"),
+                fields.get("writer"),
             ) {
                 return (
                     child,
                     pid,
                     vec![player.clone(), enemy1.clone(), enemy2.clone()],
+                    writer.clone(),
                 );
             }
         }
@@ -388,7 +390,7 @@ fn default_help_contains_only_the_supported_command_surface() {
 
 #[test]
 fn structure_snapshots_compare_real_instances_and_detect_corruption() {
-    let (mut target, pid, addresses) = start_structure_target();
+    let (mut target, pid, addresses, _) = start_structure_target();
     let defined = structure_command(&[
         "inspect",
         "structure",
@@ -506,6 +508,94 @@ fn structure_snapshots_compare_real_instances_and_detect_corruption() {
         .join(&second_id)
         .join("data.bin")
         .is_file());
+}
+
+#[test]
+fn shared_code_condition_changes_only_selected_actor_and_restores() {
+    let (mut target, pid, addresses, writer) = start_structure_target();
+    let player = u64::from_str_radix(addresses[0].trim_start_matches("0x"), 16).unwrap();
+    let enemy = u64::from_str_radix(addresses[1].trim_start_matches("0x"), 16).unwrap();
+    let writer_address = u64::from_str_radix(writer.trim_start_matches("0x"), 16).unwrap();
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(pid).unwrap();
+    let expected = ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap();
+    let expected_text = expected
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    engine.detach().unwrap();
+
+    let script = unique_output_path("shared-code", "aa");
+    std::fs::write(
+        &script,
+        format!(
+            "[ENABLE]\nalloc(newmem,4096,0x{writer_address:X})\nassert(0x{writer_address:X},{expected_text})\nnewmem:\ncmp dword ptr [rcx],1\njne originalcode\nadd dword ptr [rcx+4],2\noriginalcode:\ndb {expected}\n0x{writer_address:X}:\njmp newmem\n[DISABLE]\n0x{writer_address:X}:\ndb {expected}\ndealloc(newmem)\n",
+            expected = expected
+                .iter()
+                .map(|byte| format!("0x{byte:02X}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    )
+    .unwrap();
+    let enabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "enable",
+        ])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        enabled.status.success(),
+        "shared code enable failed: {}",
+        String::from_utf8_lossy(&enabled.stderr)
+    );
+    let instance: serde_json::Value = serde_json::from_slice(&enabled.stdout).unwrap();
+    let instance_id = instance["data"][0]["id"].as_str().unwrap().to_owned();
+
+    send_trace_command(&mut target, "p");
+    thread::sleep(Duration::from_millis(100));
+    send_trace_command(&mut target, "e");
+    thread::sleep(Duration::from_millis(100));
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(pid).unwrap();
+    assert_eq!(read_target_i32(&engine, player + 4), 101);
+    assert_eq!(read_target_i32(&engine, enemy + 4), 99);
+    engine.detach().unwrap();
+
+    let disabled = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "script",
+            "disable",
+            &instance_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        disabled.status.success(),
+        "shared code disable failed: {}",
+        String::from_utf8_lossy(&disabled.stderr)
+    );
+    send_trace_command(&mut target, "p");
+    thread::sleep(Duration::from_millis(100));
+    send_trace_command(&mut target, "e");
+    thread::sleep(Duration::from_millis(100));
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(pid).unwrap();
+    assert_eq!(read_target_i32(&engine, player + 4), 100);
+    assert_eq!(read_target_i32(&engine, enemy + 4), 98);
+    engine.detach().unwrap();
+    send_trace_command(&mut target, "q");
 }
 
 #[test]

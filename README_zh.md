@@ -575,6 +575,8 @@ cargo build --release --locked
 
 E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式、扫描、watch、freeze、patch、汇编、补全、错误、reset 和输出契约场景。生成的 EXE、状态和命令日志保存在已忽略的 `artifacts/` 下。
 
+结构/Shared Code 回归靶场还会验证完整的 x64 与 i686/WOW64 路径：同一共享 writer、discriminator 比较、只修改选定对象、精确 disable 恢复，以及目标继续运行。
+
 单独执行长时间 REPL soak：
 
 ```powershell

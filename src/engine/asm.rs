@@ -223,6 +223,19 @@ fn encode_mov(assembler: &mut CodeAssembler, operands: &str) -> Result<()> {
         };
     }
 
+    if let Ok((base, displacement)) = parse_dword_memory(source) {
+        return match (destination, base) {
+            (GeneralRegister::R32(register), GeneralRegister::R32(base)) => {
+                assembler.mov(register, dword_ptr(base + displacement))?;
+                Ok(())
+            }
+            (GeneralRegister::R64(register), GeneralRegister::R64(base)) => {
+                assembler.mov(register, qword_ptr(base + displacement))?;
+                Ok(())
+            }
+            _ => bail!("mov memory and register operands must have the same width"),
+        };
+    }
     let immediate = parse_integer(source)?;
     match destination {
         GeneralRegister::R32(register) => {
@@ -252,15 +265,20 @@ fn encode_arithmetic(
     let destination = match parse_register(destination) {
         Ok(destination) => destination,
         Err(register_error) => {
-            let base = parse_dword_memory_base(destination).map_err(|_| register_error)?;
+            let (base, displacement) =
+                parse_dword_memory(destination).map_err(|_| register_error)?;
             if !matches!(operation, Arithmetic::Add) {
                 bail!("Only add supports a dword ptr memory destination");
             }
             let immediate = i32::try_from(parse_integer(source)?)
                 .context("Arithmetic immediate must fit in a signed 32-bit value")?;
             match base {
-                GeneralRegister::R32(register) => assembler.add(dword_ptr(register), immediate)?,
-                GeneralRegister::R64(register) => assembler.add(dword_ptr(register), immediate)?,
+                GeneralRegister::R32(register) => {
+                    assembler.add(dword_ptr(register + displacement), immediate)?
+                }
+                GeneralRegister::R64(register) => {
+                    assembler.add(dword_ptr(register + displacement), immediate)?
+                }
             }
             return Ok(());
         }
@@ -308,29 +326,32 @@ pub fn validate_code_cave_payload(source: &str) -> Result<()> {
         .map_or((source, ""), |(mnemonic, operands)| {
             (mnemonic, operands.trim())
         });
-    if !mnemonic.eq_ignore_ascii_case("add") {
-        bail!("Executable code-cave instruction payload must use add");
+    match mnemonic.to_ascii_lowercase().as_str() {
+        "add" => {
+            let (destination, source) = two_operands(operands)?;
+            parse_dword_memory(destination)
+                .context("Executable code-cave add destination must be dword ptr [BASE+DISP]")?;
+            i32::try_from(parse_integer(source)?)
+                .context("Executable code-cave add immediate must fit in a signed 32-bit value")?;
+        }
+        "cmp" => {
+            let (destination, source) = two_operands(operands)?;
+            parse_dword_memory(destination)
+                .context("Executable code-cave cmp destination must be dword ptr [BASE+DISP]")?;
+            i32::try_from(parse_integer(source)?)
+                .context("Executable code-cave cmp immediate must fit in a signed 32-bit value")?;
+        }
+        "mov" => {
+            let (destination, source) = two_operands(operands)?;
+            if !matches!(parse_register(destination)?, GeneralRegister::R32(_)) {
+                bail!("Executable code-cave mov destination must be a 32-bit register");
+            }
+            parse_dword_memory(source)
+                .context("Executable code-cave mov source must be dword ptr [BASE+DISP]")?;
+        }
+        _ => bail!("Executable code-cave instruction payload must use add, cmp, or bounded mov"),
     }
-    let (destination, source) = two_operands(operands)?;
-    parse_dword_memory_base(destination)
-        .context("Executable code-cave add destination must be dword ptr [BASE_REGISTER]")?;
-    i32::try_from(parse_integer(source)?)
-        .context("Executable code-cave add immediate must fit in a signed 32-bit value")?;
     Ok(())
-}
-
-fn parse_dword_memory_base(value: &str) -> Result<GeneralRegister> {
-    let compact = value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    let register = compact
-        .strip_prefix("dwordptr[")
-        .and_then(|value| value.strip_suffix(']'))
-        .filter(|value| !value.is_empty())
-        .context("Expected dword ptr [BASE_REGISTER]")?;
-    parse_register(register)
 }
 
 fn parse_dword_memory(value: &str) -> Result<(GeneralRegister, i64)> {

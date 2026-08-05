@@ -412,12 +412,16 @@ Internal tables use the stable `.cecli.json` format:
 ```text
 table add game.exe+0x1234 --type i32 --description Health
 table add [[game.exe+0x2000]+0x18] --type f32 --description Speed
+table add game.exe+0x2000 --pointer --offsets 0x18 --type f32 --description Speed
+table add game.exe+0x3000 --pointer --offsets 0,0x20 --type i32 --description HealthPtr
 table list
 table list --live
 table set 1 999
 table freeze 1 --ticks 100
 table save game.cecli.json
 ```
+
+`table add --pointer BASE --offsets ...` is syntax sugar for a relocatable address expression. The offsets are applied in traversal order, and the resulting expression is re-resolved on every read, write, watch, or freeze tick. Signed offsets are accepted. The explicit expression form (`[[game.exe+0x2000]+0x18]`) remains supported for scripts and imported tables.
 
 Symbols can be shared by table entries and normal address expressions:
 

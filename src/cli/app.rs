@@ -830,6 +830,12 @@ pub enum TableCmd {
         value_type: String,
         #[arg(short = 'd', long = "description", default_value = "Address")]
         description: String,
+        /// Treat ADDRESS as a pointer base and build a dereference expression
+        #[arg(long)]
+        pointer: bool,
+        /// Pointer offsets, in traversal order; accepts repeated values or comma-separated values
+        #[arg(long, value_delimiter = ',')]
+        offsets: Vec<String>,
     },
     /// List current entries without reading memory unless --live is set
     List {

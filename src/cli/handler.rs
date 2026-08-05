@@ -2098,7 +2098,17 @@ fn handle_table(
             address,
             value_type,
             description,
+            pointer,
+            offsets,
         } => {
+            if !pointer && !offsets.is_empty() {
+                bail!("table add --offsets requires --pointer");
+            }
+            let address = if pointer {
+                build_pointer_expression(&address, &offsets)?
+            } else {
+                address
+            };
             let result = crate::engine::ctfile::add(engine, &address, &description, &value_type)?;
             render_table_mutation(output, "table.add", &result)
         }
@@ -2899,11 +2909,69 @@ fn parse_output_format(value: &str) -> Result<OutputFormat> {
     value.parse().map_err(anyhow::Error::msg)
 }
 
+fn build_pointer_expression(base: &str, offsets: &[String]) -> Result<String> {
+    let mut expression = base.to_string();
+    if offsets.is_empty() {
+        return Ok(format!("[{expression}]"));
+    }
+    for raw_offset in offsets {
+        let offset = parse_pointer_entry_offset(raw_offset)?;
+        let suffix = if offset < 0 {
+            format!("-0x{:X}", offset.unsigned_abs())
+        } else {
+            format!("+0x{offset:X}")
+        };
+        expression = format!("[{expression}]{suffix}");
+    }
+    Ok(expression)
+}
+
+fn parse_pointer_entry_offset(value: &str) -> Result<i64> {
+    let value = value.trim();
+    if value.is_empty() {
+        bail!("pointer offsets must not be empty");
+    }
+    let (negative, digits) = match value.as_bytes().first() {
+        Some(b'-') => (true, &value[1..]),
+        Some(b'+') => (false, &value[1..]),
+        _ => (false, value),
+    };
+    let parsed = if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        i64::from_str_radix(hex, 16)
+    } else {
+        digits.parse::<i64>()
+    }
+    .with_context(|| format!("invalid pointer offset '{value}'"))?;
+    if negative {
+        parsed
+            .checked_neg()
+            .context("pointer offset is below the supported range")
+    } else {
+        Ok(parsed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{build_pointer_expression, parse_pointer_entry_offset};
+
     #[test]
     fn result_limits_are_bounded() {
         assert_eq!(crate::cli::app::parse_result_limit("20").unwrap(), 20);
         assert!(crate::cli::app::parse_result_limit("0").is_err());
+    }
+
+    #[test]
+    fn pointer_table_sugar_builds_relocatable_expression() {
+        assert_eq!(
+            build_pointer_expression("game.exe+0x100", &["0".into(), "0x18".into()]).unwrap(),
+            "[[game.exe+0x100]+0x0]+0x18"
+        );
+        assert_eq!(build_pointer_expression("0x1000", &[]).unwrap(), "[0x1000]");
+        assert_eq!(parse_pointer_entry_offset("-0x8").unwrap(), -8);
+        assert!(parse_pointer_entry_offset("nope").is_err());
     }
 }

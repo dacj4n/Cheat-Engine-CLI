@@ -412,12 +412,16 @@ code-cave 形式只允许一次 4096-byte near allocation、一个 payload、一
 ```text
 table add game.exe+0x1234 --type i32 --description Health
 table add [[game.exe+0x2000]+0x18] --type f32 --description Speed
+table add game.exe+0x2000 --pointer --offsets 0x18 --type f32 --description Speed
+table add game.exe+0x3000 --pointer --offsets 0,0x20 --type i32 --description HealthPtr
 table list
 table list --live
 table set 1 999
 table freeze 1 --ticks 100
 table save game.cecli.json
 ```
+
+`table add --pointer BASE --offsets ...` 是可迁移地址表达式的易用封装。offset 会按遍历顺序应用，生成的表达式会在每次 read、write、watch 或 freeze tick 重新解析；支持带符号 offset。显式表达式形式（例如 `[[game.exe+0x2000]+0x18]`）仍然支持脚本和导入表。
 
 Symbol 可以被地址表条目和普通地址表达式共同使用：
 

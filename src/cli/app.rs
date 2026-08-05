@@ -208,6 +208,19 @@ pub enum StructureCmd {
         #[arg(long, default_value = "256", value_parser = parse_guess_limit)]
         guess_limit: usize,
     },
+    /// Generate a non-executable conditional Shared Code draft
+    SharedCodeTemplate {
+        address: String,
+        /// Original entry bytes as space/comma-separated hexadecimal
+        #[arg(long)]
+        expected: String,
+        #[arg(long)]
+        field_offset: u32,
+        #[arg(long)]
+        match_value: u32,
+        #[arg(long, default_value = "rcx")]
+        register: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]

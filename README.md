@@ -255,12 +255,13 @@ The automated Tutorial Step 8 gate is now closed for real x64 and i686/WOW64 tar
 ce inspect structure define Actor --size 32 --field team@0:u32 --field health@4:i32 --field name@16:utf8[16]
 ce --process 1234 inspect structure snapshot create STRUCT_ID 0x100000 0x200000 0x300000
 ce --process 1234 inspect structure snapshot from-trace STRUCT_ID TRACE_ID --max-instances 64
+ce inspect structure shared-code-template 0x401000 --expected "83 29 01 90 90" --field-offset 4 --match-value 1
 ce inspect structure compare SNAPSHOT_ID --filter different
 ce inspect structure compare BEFORE_ID AFTER_ID --filter changed --auto-guess --guess-limit 64
 ce inspect structure snapshot show SNAPSHOT_ID
 ```
 
-Definitions are immutable, versioned records supporting integer, float, pointer, fixed bytes, UTF-8/UTF-16, and nested-structure fields. Snapshots atomically capture 1–256 instances with exact target identity, fixed stride, and checksum-protected data. Offline comparison supports `all`, `same`, `different`, and cross-snapshot `changed` filters. Bounded auto-guess reports aligned integer/float/pointer candidates without modifying the definition. Snapshot reads must complete in full; cancellation or partial reads publish nothing. Snapshots appear as released `state list` entries and retention pruning quarantines the whole snapshot directory. Real x64 and i686/WOW64 targets gate object discrimination and changed-field discovery. `snapshot from-trace` imports unique effective addresses from a persisted writes/accesses trace after exact target-identity matching; execute traces are rejected and the instance count is bounded. Shared Code template generation remains subsequent v0.3 work.
+Definitions are immutable, versioned records supporting integer, float, pointer, fixed bytes, UTF-8/UTF-16, and nested-structure fields. Snapshots atomically capture 1–256 instances with exact target identity, fixed stride, and checksum-protected data. Offline comparison supports `all`, `same`, `different`, and cross-snapshot `changed` filters. Bounded auto-guess reports aligned integer/float/pointer candidates without modifying the definition. Snapshot reads must complete in full; cancellation or partial reads publish nothing. Snapshots appear as released `state list` entries and retention pruning quarantines the whole snapshot directory. Real x64 and i686/WOW64 targets gate object discrimination and changed-field discovery. `snapshot from-trace` imports unique effective addresses from a persisted writes/accesses trace after exact target-identity matching; execute traces are rejected and the instance count is bounded. `shared-code-template` emits a non-executable assert-guarded draft with explicit compare/branch/original-code TODOs; it never mutates the target.
 
 ## Watch and freeze
 

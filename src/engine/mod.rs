@@ -16,6 +16,7 @@ pub mod pointer_scan;
 pub mod process;
 pub mod recovery;
 pub mod scan;
+pub mod shared_code;
 pub mod state_inventory;
 pub mod state_prune;
 pub mod structure;

@@ -255,12 +255,13 @@ ce pointer compare PSCAN_ID RESCAN_ID --minimum 2 --limit 100
 ce inspect structure define Actor --size 32 --field team@0:u32 --field health@4:i32 --field name@16:utf8[16]
 ce --process 1234 inspect structure snapshot create STRUCT_ID 0x100000 0x200000 0x300000
 ce --process 1234 inspect structure snapshot from-trace STRUCT_ID TRACE_ID --max-instances 64
+ce inspect structure shared-code-template 0x401000 --expected "83 29 01 90 90" --field-offset 4 --match-value 1
 ce inspect structure compare SNAPSHOT_ID --filter different
 ce inspect structure compare BEFORE_ID AFTER_ID --filter changed --auto-guess --guess-limit 64
 ce inspect structure snapshot show SNAPSHOT_ID
 ```
 
-定义是不可变、带版本的记录，支持整数、浮点、pointer、定长 bytes、UTF-8/UTF-16 与嵌套 structure 字段。快照会原子捕获 1–256 个实例，保存精确 target identity、固定 stride 和带 checksum 的数据。离线比较支持 `all`、`same`、`different` 与跨快照 `changed`；有界 auto-guess 只报告对齐的整数/浮点/pointer 候选，不修改定义。快照读取必须完整成功，取消或 partial read 不发布任何记录。快照以 released 项进入 `state list`，保留期清理会隔离整个目录。真实 x64 与 i686/WOW64 目标已覆盖对象区分和 changed 字段发现。`snapshot from-trace` 会从已持久化的 writes/accesses trace 导入去重后的 effective address，并检查当前 attached target identity；execute trace 会被拒绝，实例数量有界。Shared Code 模板生成属于后续 v0.3 批次。
+定义是不可变、带版本的记录，支持整数、浮点、pointer、定长 bytes、UTF-8/UTF-16 与嵌套 structure 字段。快照会原子捕获 1–256 个实例，保存精确 target identity、固定 stride 和带 checksum 的数据。离线比较支持 `all`、`same`、`different` 与跨快照 `changed`；有界 auto-guess 只报告对齐的整数/浮点/pointer 候选，不修改定义。快照读取必须完整成功，取消或 partial read 不发布任何记录。快照以 released 项进入 `state list`，保留期清理会隔离整个目录。真实 x64 与 i686/WOW64 目标已覆盖对象区分和 changed 字段发现。`snapshot from-trace` 会从已持久化的 writes/accesses trace 导入去重后的 effective address，并检查当前 attached target identity；execute trace 会被拒绝，实例数量有界。`shared-code-template` 只生成带 assert 的不可执行草稿，并明确列出 compare/branch/original-code TODO，不会修改目标。
 
 ## Watch 和 Freeze
 

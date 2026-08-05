@@ -1881,6 +1881,38 @@ fn handle_structure(
                 crate::engine::structure::compare(&ids, filter, auto_guess, guess_limit)?;
             render_structure_comparison(output, &comparison)
         }
+        StructureCmd::SharedCodeTemplate {
+            address,
+            expected,
+            field_offset,
+            match_value,
+            register,
+        } => {
+            let template = crate::engine::shared_code::generate(
+                address,
+                &expected,
+                field_offset,
+                match_value,
+                register,
+            )?;
+            if output == OutputFormat::Json {
+                crate::output::print_command_result(
+                    "inspect.structure.shared_code_template",
+                    &template,
+                )
+            } else {
+                println!("executable: {}", template.executable);
+                println!("address: {}", template.address);
+                println!("field_offset: {}", template.field_offset);
+                println!("match_value: {}", template.match_value);
+                println!("warnings:");
+                for warning in &template.warnings {
+                    println!("- {warning}");
+                }
+                println!("script:\n{}", template.script);
+                Ok(())
+            }
+        }
     }
 }
 

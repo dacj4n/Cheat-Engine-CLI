@@ -22,8 +22,8 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 ## Current maturity
 
-- 244 Rust tests pass with 0 failed and 0 ignored.
-- The documented internal-equivalent headless Tutorial Step 2-9 matrix is covered by real x64 targets, with x64/WOW64 E2E gates for Steps 5-9; the legacy Unit6-Unit9 public-CLI regression remains 5/5.
+- The current local library gate passes 137 Rust tests with 0 failed; the repository also contains separate real-process integration and WOW64 suites.
+- Tutorial Steps 2-8 have been manually validated against the available GUI/tutorial workflow. Step 9's four-player shared-code game target and automated regression exist, but the final user-operated GUI validation is still pending; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
 - The independent Windows target suite passes 24/24 real cross-process scenarios.
 - Official packaged Tutorial/game-process validation is still an explicit release gate; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
 - A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
@@ -101,10 +101,13 @@ status --all
 scan exact 100 --type i32
 scan next decreased
 scan results --offset 0 --limit 20 --radix hex
+scan status
 read 0x7FF612341000 --type i32 --radix hex
 write 0x7FF612341000 999 --type i32
 freeze start 0x7FF612341000 999 --type i32
 freeze list
+freeze stop 1
+freeze remove 1
 exit
 ```
 
@@ -251,6 +254,8 @@ Records are externally sorted by `(pointer value, storage location)` in bounded 
 
 `pointer find TARGET` wraps map creation (or `--map ID` reuse), reverse traversal, module-root filtering, ranking, and copy-pasteable expression generation into one REPL/CLI command. Use `--depth`, `--max-offset`, `--module`, and `--limit` to control the search; `pointer auto` is an alias. The command never writes target memory, and an over-budget search publishes no partial scan.
 
+For the common four-level Tutorial workflow, start with `pointer find TARGET --depth 4 --max-offset 0x100 --module game.exe --limit 20`, then copy a ranked expression into `read`, `table add --pointer --offsets ...`, or `freeze start`. `pointer resolve BASE --offsets O1,O2,...` explains a known path hop by hop. Both commands are diagnostics and do not mutate target memory.
+
 `pointer results` verifies the complete result set before returning a bounded stable page; `pointer status` performs the same full checksum and ordering verification without returning paths. `pointer rescan` resolves every saved module root against the attached process, walks the chain using the target pointer width, and atomically publishes only paths that resolve exactly to the new target address. It preserves the parent ID and origin identity while recording the current PID/creation time, rejected count, generation, and cumulative survival/validation count. Architecture or executable-image changes are rejected.
 
 `pointer compare` fully verifies 2–64 result generations, normalizes paths by module identity, module offset and offsets, and returns a bounded page ranked by presence, accumulated survival, depth and offset cost. A total path budget bounds memory; `--minimum` selects the required sample presence. Result generations are released entries in `state list`, and `state prune` quarantines whole directories under `pruned/pointer-scans`.
@@ -297,6 +302,8 @@ freeze remove 1
 ```
 
 Tasks are owned by their session. Stop, detach, reattach, target exit, Ctrl+C, REPL EOF, and process teardown cancel and join owned tasks. Three consecutive I/O failures move a task to `failed` instead of endlessly printing errors.
+
+`table remove` removes only an address-table entry. A standalone freeze/watch task remains in the session task history so it can be inspected after stopping; remove that history explicitly with `freeze remove TASK_ID`. Running tasks must be stopped first.
 
 ## Finite debugger tracing
 
@@ -557,6 +564,9 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `trace execute` | Capture finite instruction-execution breakpoint hits |
 | `trace writes`, `trace accesses` | Identify instructions that write or access an address |
 | `trace list`, `trace show` | List persisted trace sessions or replay their stored hits |
+| `pointer map create`, `pointer map list`, `pointer map show` | Build and inspect persistent reverse pointer maps |
+| `pointer find`/`pointer auto`, `pointer resolve`, `pointer scan` | Discover, explain, and traverse multi-level pointer paths |
+| `pointer results`, `pointer status`, `pointer rescan`, `pointer compare` | Page, verify, validate across restarts, and compare pointer generations |
 | `inspect structure` | Define structures, capture immutable instances, and compare fields |
 | `inspect regions` | List committed target regions with module ownership and protection |
 | `inspect allocations` | List tool-owned code-cave allocations from patch journals |
@@ -569,7 +579,8 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `state list` | Read-only inventory of validated patch and script journals |
 | `state prune` | Preview or quarantine old unreferenced released journals |
 | `recover list`, `recover show`, `recover apply` | Inspect or explicitly apply non-forcing interrupted-operation recovery |
-| `table` | Manage internal address tables and safe CT import/export |
+| `table add`, `table list`, `table set`, `table freeze`, `table unfreeze`, `table remove` | Manage typed entries, pointer-offset sugar, writes, and entry-owned freezes |
+| `table save`, `table load`, `table import-ct`, `table export-ct`, `table symbol` | Persist tables, safely adapt CT files, and manage symbols |
 | `completion` | Generate PowerShell completion |
 | `repl` | Start an interactive session |
 
@@ -625,10 +636,10 @@ These are no longer permanent product exclusions. v0.3 now includes state/recove
 
 ## v0.2 completion and v0.3 development
 
-1. Completed: internal-equivalent headless Tutorial Step 2-9 matrix, including Shared Code conditional injection on x64 and i686/WOW64 targets.
-2. Completed: add the real i686/WOW64 context, trace, injection, and recovery gate.
-3. Completed foundation: transactional single-write and canonical bounded straight-line code-cave Auto Assembler enable/disable pass real x64 and WOW64 gates.
-4. v0.3: add automatic pointer scanning and pointer-map persistence before structure/runtime integrations.
+1. v0.2 is the tagged baseline; the available GUI/tutorial workflow has been manually validated through Step 8.
+2. v0.3 implements persistent pointer maps, automatic multi-level pointer discovery, resolve diagnostics, structure snapshots, trace/state/recovery views, and freeze-history removal.
+3. The four-player Shared Code target and x64/WOW64 automated gates are present; final user-operated Step 9 validation remains open.
+4. Remaining v0.3 release work is to close that Step 9 gate and continue hardening the documented full-CE gaps (general AA/Lua, protected-process boundaries, and broader compatibility).
 
 ## Documentation
 

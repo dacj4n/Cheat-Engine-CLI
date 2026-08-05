@@ -22,8 +22,8 @@
 
 ## 当前成熟度
 
-- 244 项 Rust 测试通过，0 failed、0 ignored。
-- 内部等价的 headless Tutorial Step 2–9 矩阵已由真实 x64 靶场覆盖，Step 5–9 另有 x64/WOW64 E2E 门槛；历史 Unit6–Unit9 公开 CLI 回归保持 5/5 通过。
+- 当前本地 library 门禁 137 项 Rust 测试通过，0 failed；仓库还包含独立真实进程和 WOW64 集成测试套件。
+- 目前可用的 GUI/教程流程已手动验证到第 8 关。第 9 关四玩家共享代码靶场和自动化回归已存在，但最终用户操作 GUI 的验证仍待完成，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 24/24 通过。
 - 官方打包 Tutorial/最后一关游戏进程仍是明确的发布门槛，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
@@ -101,10 +101,13 @@ status --all
 scan exact 100 --type i32
 scan next decreased
 scan results --offset 0 --limit 20 --radix hex
+scan status
 read 0x7FF612341000 --type i32 --radix hex
 write 0x7FF612341000 999 --type i32
 freeze start 0x7FF612341000 999 --type i32
 freeze list
+freeze stop 1
+freeze remove 1
 exit
 ```
 
@@ -251,6 +254,8 @@ ce pointer compare PSCAN_ID RESCAN_ID --minimum 2 --limit 100
 
 `pointer find TARGET` 把 map 创建（或 `--map ID` 复用）、反向遍历、module 根过滤、路径排序和可复制表达式生成封装成一个 REPL/CLI 子命令；`pointer auto` 是别名。可用 `--depth`、`--max-offset`、`--module` 和 `--limit` 控制搜索。它不会写入目标进程，超预算时也不会发布不完整扫描。
 
+对于常见的四级指针教程流程，可以先执行 `pointer find TARGET --depth 4 --max-offset 0x100 --module game.exe --limit 20`，再把排序后的表达式用于 `read`、`table add --pointer --offsets ...` 或 `freeze start`。已知链路可用 `pointer resolve BASE --offsets O1,O2,...` 逐级查看。两者都是只读诊断命令，不修改目标内存。
+
 `pointer results` 会先完整校验结果集，再返回有界稳定分页；`pointer status` 执行相同的完整 checksum 和排序校验，但不返回路径。`pointer rescan` 在已 attach 的新进程中重新定位每个 module root，按目标 pointer width 逐层解析，只把精确命中新目标地址的链原子发布为新 generation。新结果保留 parent ID 和 origin identity，同时记录当前 PID/creation time、淘汰数、generation 以及累计 survival/validation 次数；架构或可执行映像变化会被拒绝。
 
 `pointer compare` 会完整校验 2–64 份结果 generation，按 module identity、module offset 和各层 offset 归一化，再按出现次数、累计存活、深度和 offset 成本排序并返回有界分页。总 path 预算限制内存，`--minimum` 指定最低样本出现次数。结果 generation 作为 released 项进入 `state list`，`state prune` 会把整个目录隔离到 `pruned/pointer-scans`。
@@ -297,6 +302,8 @@ freeze remove 1
 ```
 
 任务由 Session 拥有。stop、detach、reattach、目标退出、Ctrl+C、REPL EOF 和进程析构都会取消并 join 所属任务。连续三次 I/O 失败后任务进入 `failed`，不会无限刷错。
+
+`table remove` 只删除地址表条目；独立 freeze/watch 任务在 stop 后仍会保留历史，便于查看。需要显式执行 `freeze remove TASK_ID` 清理历史；运行中的任务必须先 stop。
 
 ## 有限 Debugger 追踪
 
@@ -557,6 +564,9 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `trace execute` | 捕获有限次数的指令执行断点命中 |
 | `trace writes`、`trace accesses` | 定位写入或访问指定地址的指令 |
 | `trace list`、`trace show` | 列出持久 trace session 或重放其命中记录 |
+| `pointer map create`、`pointer map list`、`pointer map show` | 创建和查看持久反向指针 map |
+| `pointer find`/`pointer auto`、`pointer resolve`、`pointer scan` | 自动发现、解释和遍历多级指针路径 |
+| `pointer results`、`pointer status`、`pointer rescan`、`pointer compare` | 分页、校验、跨重启验证和比较指针 generation |
 | `inspect structure` | 定义结构、捕获不可变实例并比较字段 |
 | `inspect regions` | 查看目标 committed region、模块归属和 protection |
 | `inspect allocations` | 查看 patch journal 所有的 code cave allocation |
@@ -569,7 +579,8 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `state list` | 只读汇总已校验的 patch 与 script journal |
 | `state prune` | 预览或隔离旧的、无人引用的 released journal |
 | `recover list`、`recover show`、`recover apply` | 查看或显式执行不强制覆盖的中断操作恢复 |
-| `table` | 管理内部地址表和安全 CT 导入导出 |
+| `table add`、`table list`、`table set`、`table freeze`、`table unfreeze`、`table remove` | 管理类型条目、指针偏移语法、写入和条目冻结 |
+| `table save`、`table load`、`table import-ct`、`table export-ct`、`table symbol` | 保存地址表、安全适配 CT 文件和管理 symbol |
 | `completion` | 生成 PowerShell 补全 |
 | `repl` | 启动交互会话 |
 
@@ -625,10 +636,10 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 
 ## v0.2 完成状态与 v0.3 开发
 
-1. 已完成：内部等价的 headless Tutorial Step 2–9 矩阵，包括 x64 与 i686/WOW64 靶场上的 Shared Code 条件注入。
-2. 已完成：加入真实 i686/WOW64 context、trace、注入与恢复门槛。
-3. 已完成基础门槛：事务性 single-write 与 canonical 有界直线 code-cave Auto Assembler enable/disable 均通过真实 x64 和 WOW64 验证。
-4. v0.3：在结构/runtime 集成前完成自动 Pointer Scanner 和 pointer map 持久化。
+1. v0.2 已打 tag；当前可用 GUI/教程流程已手动验证到第 8 关。
+2. v0.3 已实现持久 pointer map、自动多级指针发现、逐级 resolve 诊断、结构快照、trace/state/recovery 视图和 freeze 历史删除。
+3. 四玩家 Shared Code 靶场及 x64/WOW64 自动化门禁已存在；最终用户操作第 9 关仍待验证。
+4. v0.3 发布前需要关闭第 9 关门禁，并继续补齐完整 CE 差距（通用 AA/Lua、受保护进程边界和更广兼容性）。
 
 ## 文档索引
 

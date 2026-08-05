@@ -121,6 +121,8 @@ try {
     $unknownState = Join-Path $runDirectory "state-unknown"
     $aobState = Join-Path $runDirectory "state-aob"
     $stringState = Join-Path $runDirectory "state-string"
+    $writableStringState = Join-Path $runDirectory "state-string-writable"
+    $executableUnknownState = Join-Path $runDirectory "state-unknown-executable"
     $patchState = Join-Path $runDirectory "state-patch"
     $unicodeState = Join-Path $runDirectory "状态-状态"
 
@@ -256,6 +258,24 @@ try {
         $page = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "--state-dir", $stringState, "scan", "results", "--limit", "50")
         $hit = @($page.json.data.results | Where-Object { $_.address -eq $script:targetInfo.text })
         Assert-Condition ($hit.Count -eq 1) "string results did not contain the dynamic text address"
+    }
+
+    Run-Test "writable string scan persists its protection filter" {
+        $scan = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "--state-dir", $writableStringState, "scan", "string", $script:targetInfo.text_value, "--encoding", "utf8", "--writable")
+        Assert-Condition ($scan.json.data.matches -ge 1) "writable string scan reported no matches"
+        $status = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "--state-dir", $writableStringState, "scan", "status")
+        Assert-Condition ([bool]$status.json.data.writable) "scan status did not persist writable=true"
+        Assert-Condition (-not [bool]$status.json.data.executable) "scan status unexpectedly enabled executable filtering"
+        $page = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "--state-dir", $writableStringState, "scan", "results", "--limit", "50")
+        $hit = @($page.json.data.results | Where-Object { $_.address -eq $script:targetInfo.text })
+        Assert-Condition ($hit.Count -eq 1) "writable string results did not contain the dynamic text address"
+    }
+
+    Run-Test "executable unknown scan applies the module protection filter" {
+        $scan = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "--state-dir", $executableUnknownState, "scan", "unknown", "--type", "u8", "--module", "ce-validation-target.exe", "--executable")
+        Assert-Condition ($scan.json.data.matches -gt 0) "executable unknown scan reported no candidates"
+        $status = Invoke-CeJson -Arguments @("--process", $pidText, "--output", "json", "--state-dir", $executableUnknownState, "scan", "status")
+        Assert-Condition ([bool]$status.json.data.executable) "scan status did not persist executable=true"
     }
 
     Run-Test "watch emits finite valid JSONL snapshots with monotonic sequence" {

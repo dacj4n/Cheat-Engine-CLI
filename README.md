@@ -24,7 +24,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 
 - The latest full workspace gate passes 252 Rust tests with 0 failed (140 library tests plus real-process, tutorial, and WOW64 suites).
 - Tutorial Steps 2-8 have been manually validated against the available GUI/tutorial workflow. Step 9's four-player shared-code game target and automated regression exist, but the final user-operated GUI validation is still pending; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
-- The independent Windows target suite passes 24/24 real cross-process scenarios.
+- The independent Windows target suite passes 26/26 real cross-process scenarios, including writable/executable scan-property filtering.
 - Official packaged Tutorial/game-process validation is still an explicit release gate; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
 - A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
 - 100 attach/detach cycles return HANDLE usage to baseline.

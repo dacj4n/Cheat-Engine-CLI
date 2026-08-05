@@ -73,7 +73,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
 - [x] 252 Rust tests pass with 0 failed and 0 ignored
-- [x] Independent Windows x64 target E2E passes 24/24 scenarios, including inspect and Unicode state paths
+- [x] Independent Windows x64 target E2E passes 26/26 scenarios, including inspect, Unicode state paths, and scan-property filtering
 - [x] Clean target-directory release reproduction
 - [x] No public command uses `todo!()`, `unimplemented!()`, or an experimental placeholder
 - [x] 10,000,000-result ResultStore pressure and random-page test

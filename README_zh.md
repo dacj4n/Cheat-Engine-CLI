@@ -24,7 +24,7 @@
 
 - 最新完整 workspace 门禁共 252 项 Rust 测试通过，0 failed（其中 library 140 项，另含真实进程、教程和 WOW64 套件）。
 - 目前可用的 GUI/教程流程已手动验证到第 8 关。第 9 关四玩家共享代码靶场和自动化回归已存在，但最终用户操作 GUI 的验证仍待完成，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
-- 独立 Windows 目标程序的真实跨进程 E2E 为 24/24 通过。
+- 独立 Windows 目标程序的真实跨进程 E2E 为 26/26 通过，包含 writable/executable 扫描属性筛选。
 - 官方打包 Tutorial/最后一关游戏进程仍是明确的发布门槛，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
 - 100 次 attach/detach 后 HANDLE 数量回到基线范围。

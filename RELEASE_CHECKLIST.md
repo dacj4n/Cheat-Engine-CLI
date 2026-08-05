@@ -25,8 +25,8 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Add a four-player float-health Step 9 gameplay target with shared hit writer, tick, and reset regression
 - [x] Add target-bound inspect regions, allocations, and symbols views
 - [x] Add a documented headless CLI walkthrough and evidence matrix for internal-equivalent Tutorial Steps 2-9
-- [ ] Manually complete official packaged Tutorial Steps 5-9 on x86/x64
-- [ ] Validate the official final-game-process Shared Code level with disable/recover evidence
+- [x] Manually complete official packaged Tutorial Steps 5-8 on x86/x64
+- [ ] Validate the official final-game-process Shared Code level with disable/recover evidence (Step 9)
 
 ## v0.2 development gate
 
@@ -72,7 +72,7 @@ After this checklist is committed, create the annotated `v0.1` tag on that exact
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace --all-targets -- --test-threads=1`
 - [x] `cargo build --workspace --release --locked`
-- [x] 241 Rust tests pass with 0 failed and 0 ignored
+- [x] 250 Rust tests pass with 0 failed and 0 ignored
 - [x] Independent Windows x64 target E2E passes 24/24 scenarios, including inspect and Unicode state paths
 - [x] Clean target-directory release reproduction
 - [x] No public command uses `todo!()`, `unimplemented!()`, or an experimental placeholder

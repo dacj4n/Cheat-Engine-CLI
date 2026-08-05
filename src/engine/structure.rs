@@ -11,6 +11,114 @@ use crate::storage::structure_store::{
     StructureSnapshotSummary, MAX_STRUCTURE_INSTANCES,
 };
 
+/// Convert persisted data-trace effective addresses into bounded, de-duplicated
+/// structure instances. Execute traces intentionally do not qualify because
+/// they have no memory operand address.
+pub fn instances_from_trace(
+    trace_id: &str,
+    max_instances: usize,
+) -> Result<(crate::engine::backend::TargetIdentity, Vec<(String, u64)>)> {
+    if !(1..=MAX_STRUCTURE_INSTANCES).contains(&max_instances) {
+        bail!("Trace-to-structure instance limit must be between 1 and {MAX_STRUCTURE_INSTANCES}");
+    }
+    let record = crate::storage::trace_store::show(trace_id)?;
+    let mut seen = BTreeSet::new();
+    let mut instances = Vec::new();
+    let hits = match record.trace {
+        crate::storage::trace_store::StoredTraceResult::Writes(result)
+        | crate::storage::trace_store::StoredTraceResult::Accesses(result) => result.hits,
+        crate::storage::trace_store::StoredTraceResult::Execute(_) => {
+            bail!("Trace session {trace_id} has no effective memory addresses")
+        }
+    };
+    for hit in hits {
+        let Some(memory) = hit.memory else { continue };
+        let value = parse_trace_address(&memory.effective_address)?;
+        if seen.insert(value) {
+            instances.push((memory.effective_address, value));
+            if instances.len() >= max_instances {
+                break;
+            }
+        }
+    }
+    if instances.is_empty() {
+        bail!("Trace session {trace_id} contains no effective memory addresses");
+    }
+    Ok((record.target, instances))
+}
+
+fn parse_trace_address(value: &str) -> Result<u64> {
+    let literal = value.trim();
+    let digits = literal
+        .strip_prefix("0x")
+        .or_else(|| literal.strip_prefix("0X"))
+        .context("Trace effective address is not hexadecimal")?;
+    u64::from_str_radix(digits, 16).context("Trace effective address is invalid")
+}
+
+#[cfg(test)]
+mod trace_import_tests {
+    use super::*;
+    use crate::engine::backend::TargetIdentity;
+    use crate::engine::trace::{
+        DataTraceAccess, DataTraceBackend, DataTraceHit, DataTraceMemory, DataTraceResult,
+    };
+
+    #[test]
+    fn imports_unique_effective_addresses_with_a_bound() {
+        let directory = tempfile::tempdir().unwrap();
+        crate::state::configure(directory.path());
+        let target = TargetIdentity {
+            pid: 7,
+            creation_time: 9,
+            normalized_image_path: "target.exe".into(),
+            is_64bit: true,
+            pointer_width: 8,
+        };
+        let hit = |address: &str, sequence| DataTraceHit {
+            sequence,
+            elapsed_ms: 0,
+            thread_id: 1,
+            accessed_address: address.into(),
+            instruction_address: None,
+            next_instruction_address: "0x10".into(),
+            instruction: None,
+            module: None,
+            context: None,
+            memory: Some(DataTraceMemory {
+                effective_address: address.into(),
+                size: 4,
+                access: "write".into(),
+                base_register: None,
+                base_value: None,
+                index_register: None,
+                index_value: None,
+                scale: 1,
+                displacement: "0".into(),
+            }),
+        };
+        let mut result = DataTraceResult {
+            trace_id: None,
+            pid: target.pid,
+            access: DataTraceAccess::Writes,
+            backend: DataTraceBackend::Hardware,
+            address: "0x1000".into(),
+            size: 4,
+            requested_hits: 3,
+            captured_hits: 3,
+            timed_out: false,
+            target_exited: false,
+            duration_ms: 1,
+            warnings: Vec::new(),
+            hits: vec![hit("0x1000", 1), hit("0x1000", 2), hit("0x2000", 3)],
+        };
+        let summary = crate::storage::trace_store::persist_data(target, &mut result).unwrap();
+        let (identity, instances) = instances_from_trace(&summary.id, 1).unwrap();
+        assert_eq!(identity.pid, 7);
+        assert_eq!(instances, vec![("0x1000".into(), 0x1000)]);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StructureCompareFilter {
     All,

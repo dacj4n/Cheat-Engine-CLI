@@ -218,6 +218,13 @@ pub enum StructureSnapshotCmd {
         #[arg(required = true, num_args = 1..=256)]
         addresses: Vec<String>,
     },
+    /// Import unique effective addresses from a persisted data trace
+    FromTrace {
+        definition_id: String,
+        trace_id: String,
+        #[arg(long, default_value = "256", value_parser = parse_structure_instance_limit)]
+        max_instances: usize,
+    },
     /// List published snapshots
     List,
     /// Fully verify and show one snapshot
@@ -672,6 +679,17 @@ fn parse_guess_limit(value: &str) -> Result<usize, String> {
         Ok(limit)
     } else {
         Err("guess limit must be between 1 and 4096".to_string())
+    }
+}
+
+fn parse_structure_instance_limit(value: &str) -> Result<usize, String> {
+    let limit = value
+        .parse::<usize>()
+        .map_err(|_| "instance limit must be an integer".to_string())?;
+    if (1..=256).contains(&limit) {
+        Ok(limit)
+    } else {
+        Err("instance limit must be between 1 and 256".to_string())
     }
 }
 

@@ -1840,6 +1840,27 @@ fn handle_structure(
                     crate::engine::structure::snapshot(&session, &definition_id, &instances)?;
                 render_structure_snapshots(output, "inspect.structure.snapshot.create", &[snapshot])
             }
+            StructureSnapshotCmd::FromTrace {
+                definition_id,
+                trace_id,
+                max_instances,
+            } => {
+                let session = engine
+                    .active_session()?
+                    .context("No process attached. Use --process TARGET or attach in the REPL")?;
+                let (trace_target, instances) =
+                    crate::engine::structure::instances_from_trace(&trace_id, max_instances)?;
+                if trace_target != session.target().identity() {
+                    bail!("Trace target identity does not match the attached target");
+                }
+                let snapshot =
+                    crate::engine::structure::snapshot(&session, &definition_id, &instances)?;
+                render_structure_snapshots(
+                    output,
+                    "inspect.structure.snapshot.from_trace",
+                    &[snapshot],
+                )
+            }
             StructureSnapshotCmd::List => {
                 let snapshots = crate::storage::structure_store::list_snapshots()?;
                 render_structure_snapshots(output, "inspect.structure.snapshot.list", &snapshots)

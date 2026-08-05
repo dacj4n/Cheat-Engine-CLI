@@ -19,6 +19,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Bounded offline pointer-map traversal to module-owned roots with depth, signed-offset, alignment, module allow/deny and node/result controls; atomically persisted, checksummed and paged result sets now integrate with state inventory and quarantine.
 - Immutable pointer rescan generations validate saved module-root chains against a new target identity and address, preserve lineage, record rejected paths and cumulative survival, and reject image/architecture mismatches. Verified multi-generation comparison adds presence-based stability ranking and bounded paging.
 - Versioned immutable structure definitions and checksum-protected multi-instance snapshots, with integer/float/pointer/bytes/string/nested fields, offline same/different/changed comparison, bounded non-mutating auto-guess, atomic publication, reference-safe removal, state inventory, and whole-directory quarantine pruning.
+- Bounded `inspect structure snapshot from-trace` import of unique effective addresses from persisted data traces, with exact target-identity matching and rejection of execute traces.
 
 ### Changed
 

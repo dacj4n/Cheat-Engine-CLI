@@ -356,6 +356,8 @@ ce --process 1234 patch nop game.exe+0x1000 --count 5
 ce --process 1234 patch jump game.exe+0x1000 game.exe+0x2000 --overwrite 5
 ce --process 1234 patch inject game.exe+0x1000 83 01 02 --overwrite 5
 ce --process 1234 patch inject game.exe+0x1000 50 58 --overwrite 5 --preserve-original
+ce --process 1234 patch inject-asm game.exe+0x1000 "add dword ptr [rcx],2" --overwrite 5
+ce --process 1234 patch inject-asm game.exe+0x1000 "add dword ptr [rcx],2" --overwrite 5 --expect 83 01 01
 ce --process 1234 patch list
 ce --process 1234 patch restore PATCH_ID
 ```
@@ -377,6 +379,8 @@ Patch 操作会：
 Windows backend 的 apply、apply 失败回滚、restore 和 restore 失败回滚都会在所有实时目标线程停止期间完成。线程发现会重复到快照稳定，保留已有 suspend count，遇到不可访问的实时线程会拒绝不安全写入，并按逆序恢复。本身不提供线程能力的 backend 仍保留内存事务契约，但不宣称具备 stop-the-world 保证。
 
 `patch jump` 只生成可以直接编码的相对跳转并填充 NOP。`patch inject` 接收显式机器码 payload，在相对跳转可达范围内分配私有读写 cave，写入并校验后改成执行/只读，重定向完整源指令并追加回跳。`--preserve-original` 会让 iced-x86 在 payload 后安全重定位被覆盖的原指令；不指定时由 payload 替代原逻辑。
+
+`patch inject-asm` 为上述流程增加有限的 Intel 语法入口：它先按目标进程的 32/64 位模式组装带引号的指令，再复用同一个可恢复 code cave、暂停世界、journal 和 restore 流程。当前只支持显式的小型指令子集，并不是完整 Auto Assembler/Lua 解释器；被组装 payload 中的相对跳转不会自动按 cave 地址重定位，复杂跳转应改用原始字节或 `script check`/脚本流程。`--expect` 可将注入绑定到指定入口字节，断言不匹配时不会创建新的 journal。
 
 `patch write --expect BYTES` 会在暂停目标并创建 journal 前再次确认入口字节，适合把 `disasm`/`asm` 得到的结果绑定到特定程序版本；断言失败不会产生新的 patch owner。
 
@@ -556,7 +560,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `inspect symbols` | 查看模块、地址表 symbol 和启用中的 AA symbol |
 | `freeze start`、`freeze list`、`freeze stop` | 运行和管理 Session 所有的数值锁定任务 |
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
-| `patch write`、`patch nop`、`patch jump`、`patch inject` | 应用或恢复经过验证的事务式补丁与 code cave |
+| `patch write`、`patch nop`、`patch jump`、`patch inject`、`patch inject-asm` | 应用或恢复经过验证的事务式补丁与 code cave |
 | `patch list`、`patch restore` | 查看和恢复 patch journal |
 | `script check`、`script enable`、`script disable`、`script list` | 校验并执行受支持的安全 Auto Assembler 子集 |
 | `state list` | 只读汇总已校验的 patch 与 script journal |

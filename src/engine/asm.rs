@@ -501,6 +501,26 @@ mod tests {
     }
 
     #[test]
+    fn instruction_lists_preserve_origin_and_order() {
+        let result = assemble_instructions(
+            &[
+                "push rax".into(),
+                "add dword ptr [rcx+4],2".into(),
+                "pop rax".into(),
+            ],
+            64,
+            0x1400,
+        )
+        .unwrap();
+        assert_eq!(result.origin, "0x1400");
+        assert_eq!(result.instructions.len(), 3);
+        assert_eq!(result.instructions[0].address, "0x1400");
+        assert_eq!(result.instructions[1].address, "0x1401");
+        assert_eq!(result.instructions[2].address, "0x1405");
+        assert_eq!(result.bytes, vec![0x50, 0x83, 0x41, 0x04, 0x02, 0x58]);
+    }
+
+    #[test]
     fn compare_supports_bounded_base_displacement() {
         let result = assemble_instructions(
             &["cmp dword ptr [rcx+4],1".into(), "jne 0x100".into()],

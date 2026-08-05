@@ -356,6 +356,8 @@ ce --process 1234 patch nop game.exe+0x1000 --count 5
 ce --process 1234 patch jump game.exe+0x1000 game.exe+0x2000 --overwrite 5
 ce --process 1234 patch inject game.exe+0x1000 83 01 02 --overwrite 5
 ce --process 1234 patch inject game.exe+0x1000 50 58 --overwrite 5 --preserve-original
+ce --process 1234 patch inject-asm game.exe+0x1000 "add dword ptr [rcx],2" --overwrite 5
+ce --process 1234 patch inject-asm game.exe+0x1000 "add dword ptr [rcx],2" --overwrite 5 --expect 83 01 01
 ce --process 1234 patch list
 ce --process 1234 patch restore PATCH_ID
 ```
@@ -377,6 +379,8 @@ Patch operations:
 On the Windows backend, apply, failed-apply rollback, restore, and failed-restore rollback all run while every live target thread is stopped. Thread discovery repeats until the snapshot is stable, preserves pre-existing suspend counts, rejects inaccessible live threads instead of patching unsafely, and resumes in reverse order. Backends without thread capabilities retain the memory transaction contract but cannot claim this stop-the-world guarantee.
 
 `patch jump` only emits a directly encodable relative jump and NOP padding. `patch inject` accepts an explicit machine-code payload, allocates a private read/write cave within relative-branch range, writes and verifies it, changes it to execute/read, redirects the complete source instructions, and appends a return jump. `--preserve-original` asks iced-x86 to relocate the overwritten instructions after the payload; without it, the payload replaces them.
+
+`patch inject-asm` is the equivalent workflow for a bounded Intel-syntax instruction list. Each instruction is assembled for the attached target's 32- or 64-bit mode before any allocation or journal is created, then the resulting bytes follow the same recoverable code-cave path as `patch inject`. Quote each instruction containing spaces or brackets. The assembler intentionally supports a small, explicit subset; this command is not a full Auto Assembler/Lua interpreter. Relative branches in the assembled payload are not automatically relocated to the cave, so use them only when their target remains valid after relocation or use raw bytes/a script check instead. `--expect` binds the injection to a known entry-byte version and prevents a new journal on mismatch.
 
 The entry bytes and cave allocation share one persistent journal. Restore stops the target, restores the entry first, verifies that no suspended instruction pointer remains inside the cave, and only then releases it. If a thread is still leaving the cave, restore keeps the allocation tracked and asks for a retry instead of freeing executable memory underneath that thread. Raw payload bytes are intentionally explicit at this stage; `patch inject` does not parse Auto Assembler scripts, start a remote thread, or inject a DLL.
 
@@ -556,7 +560,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `inspect symbols` | List modules, address-table symbols, and enabled AA symbols |
 | `freeze start`, `freeze list`, `freeze stop` | Run and manage session-owned value locks |
 | `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
-| `patch write`, `patch nop`, `patch jump`, `patch inject` | Apply or restore verified transactional patches and code caves |
+| `patch write`, `patch nop`, `patch jump`, `patch inject`, `patch inject-asm` | Apply or restore verified transactional patches and code caves |
 | `patch list`, `patch restore` | Inspect and restore patch journals |
 | `script check`, `script enable`, `script disable`, `script list` | Validate and execute the supported safe Auto Assembler subset |
 | `state list` | Read-only inventory of validated patch and script journals |

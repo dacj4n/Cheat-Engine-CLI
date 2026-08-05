@@ -735,20 +735,63 @@ fn handle_patch(
         PatchCmd::Inject {
             address,
             bytes,
+            expect,
             overwrite,
             preserve_original,
         } => {
             let payload = crate::engine::patch::parse_hex(&bytes.join(" "))?;
-            let record = crate::engine::patch::inject(
-                engine,
-                crate::engine::patch::InjectionRequest {
-                    address_expression: address,
-                    overwrite,
-                    payload,
-                    preserve_original,
-                },
-            )?;
+            let request = crate::engine::patch::InjectionRequest {
+                address_expression: address,
+                overwrite,
+                payload,
+                preserve_original,
+            };
+            let record = match expect {
+                Some(expect) => crate::engine::patch::inject_asserted(
+                    engine,
+                    request,
+                    crate::engine::patch::parse_hex(&expect)?,
+                )?,
+                None => crate::engine::patch::inject(engine, request)?,
+            };
             render_patch_records(output, "patch.inject", &[patch_view_for_result(record)])
+        }
+        PatchCmd::InjectAsm {
+            address,
+            instructions,
+            expect,
+            overwrite,
+            preserve_original,
+        } => {
+            let source_address = resolve_address(engine, &address)? as u64;
+            let bitness = if engine
+                .active_target()?
+                .context("No process attached. Use --process TARGET or attach in the REPL")?
+                .info()
+                .is_64bit
+            {
+                64
+            } else {
+                32
+            };
+            let payload =
+                crate::engine::asm::assemble_instructions(&instructions, bitness, source_address)?
+                    .bytes;
+            let request = crate::engine::patch::InjectionRequest {
+                address_expression: address,
+                overwrite,
+                payload,
+                preserve_original,
+            };
+            let record = match expect {
+                Some(expect) => crate::engine::patch::inject_asserted(
+                    engine,
+                    request,
+                    crate::engine::patch::parse_hex(&expect)?,
+                )?,
+                None => crate::engine::patch::inject(engine, request)?,
+            };
+            render_patch_records(output, "patch.inject_asm", &[patch_view_for_result(record)])
         }
         PatchCmd::List => {
             let patches = crate::engine::patch::list(engine)?;

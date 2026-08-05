@@ -1596,6 +1596,60 @@ fn ctrl_break_cancels_pointer_traversal_without_publishing_results() {
 }
 
 #[test]
+fn tutorial_step7_assembled_injection_workflow() {
+    let (mut target, pid, health, writer) = start_injection_target();
+    let health_address = u64::from_str_radix(health.trim_start_matches("0x"), 16).unwrap();
+    let writer_address = u64::from_str_radix(writer.trim_start_matches("0x"), 16).unwrap();
+    let engine = ce::engine::Engine::new();
+    engine.attach_pid(pid).unwrap();
+    let original = ce::engine::memory::read_raw(&engine, writer_address as usize, 5).unwrap();
+    engine.detach().unwrap();
+    let expect = original
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let applied = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "--process",
+            &pid.to_string(),
+            "--output",
+            "json",
+            "patch",
+            "inject-asm",
+            &writer,
+            "add dword ptr [rcx],2",
+            "--overwrite",
+            "5",
+            "--expect",
+            &expect,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        applied.status.success(),
+        "assembled injection failed: {}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let applied: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(applied["command"], "patch.inject_asm");
+    assert_eq!(applied["data"][0]["state"], "applied");
+    let patch_id = applied["data"][0]["id"].as_str().unwrap();
+    let attached = ce::engine::Engine::new();
+    attached.attach_pid(pid).unwrap();
+    send_trace_command(&mut target, "c");
+    wait_for_target_i32(&attached, health_address, 102);
+    let restored = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args(["--process", &pid.to_string(), "patch", "restore", patch_id])
+        .output()
+        .unwrap();
+    assert!(restored.status.success());
+    send_trace_command(&mut target, "c");
+    wait_for_target_i32(&attached, health_address, 101);
+    send_trace_command(&mut target, "q");
+}
+
+#[test]
 fn tutorial_step7_code_injection_and_restore_workflow() {
     let (mut target, pid, health, writer) = start_injection_target();
     let health_address = u64::from_str_radix(health.trim_start_matches("0x"), 16).unwrap();

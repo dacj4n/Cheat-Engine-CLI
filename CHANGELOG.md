@@ -38,7 +38,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 
 ### Validation
 
-- 244 Rust tests pass with 0 failed and 0 ignored, including real x64 and i686/WOW64 structure discrimination, conditional Shared Code behavior/restore, inspect views, checksum corruption rejection, reference protection, state inventory/quarantine, radix formatting, asserted patch writes, and all prior Tutorial Step 8 pointer gates.
+- 245 Rust tests pass with 0 failed and 0 ignored, including assembled code-cave injection, real x64 and i686/WOW64 structure discrimination, conditional Shared Code behavior/restore, inspect views, checksum corruption rejection, reference protection, state inventory/quarantine, radix formatting, asserted patch writes, and all prior Tutorial Step 8 pointer gates.
 
 ## [0.2.0] - 2026-08-04
 
@@ -57,6 +57,7 @@ The project uses semantic package versions. The `v0.1` Git tag is the release ta
 - Stable-snapshot stop-the-world patch guard that suspends every live Windows target thread, preserves pre-existing suspend counts, and covers apply, rollback, restore, and restore rollback.
 - Instruction-aware `patch nop` planning with a one-instruction default, explicit instruction counts, and boundary validation for legacy byte counts and jump overwrite ranges.
 - Public `patch inject` code-cave workflow with nearby remote allocation, W^X publication, optional iced-x86 relocation of overwritten instructions, persistent allocation metadata, stop-the-world entry mutation, instruction-pointer-aware restore, and cave release.
+- Added `patch inject-asm`, which assembles the bounded Intel-syntax instruction subset for the attached process bitness and routes it through the same transactional code-cave workflow. It supports `--preserve-original` and entry-byte `--expect` assertions; it intentionally does not claim full Auto Assembler/Lua or automatic relocation of payload-relative branches.
 - A real i686 target and x64-to-WOW64 gate covering pointer width, thread context capture, software execute tracing, hardware write tracing, recoverable code-cave injection, and RX allocation release.
 - Read-only `script check` for a bounded UTF-8 Auto Assembler foundation: strict `[ENABLE]`/`[DISABLE]` AST planning, allocation/symbol ownership validation, assert/AOB/data declarations, and iced-x86 assembly without attaching to or modifying a target.
 - Transactional `script enable/disable/list` for the first executable AA slice: one asserted address and one fixed-width data replacement, with a persistent script instance linked to the stop-the-world patch journal, exact disable bytes, conflict detection, rollback, and idempotent recovery.

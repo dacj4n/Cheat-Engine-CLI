@@ -1,6 +1,6 @@
 //! Immutable, atomically published finite trace sessions.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -135,6 +135,143 @@ pub struct TraceHitPage {
     pub has_more: bool,
     pub next_offset: Option<usize>,
     pub hits: Vec<StoredTraceHit>,
+}
+
+/// A writer candidate shared by multiple data traces. The address is the
+/// instruction that generated the data breakpoint, while the remaining
+/// fields preserve the debugger's decoded effective-address metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MergedWriter {
+    pub instruction_address: String,
+    pub instruction: Option<String>,
+    pub module: Option<String>,
+    pub trace_count: usize,
+    pub hit_count: usize,
+    pub accessed_addresses: Vec<String>,
+    pub base_registers: Vec<String>,
+    pub displacements: Vec<String>,
+    pub threads: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TraceMergeResult {
+    pub schema_version: u32,
+    pub target: TargetIdentity,
+    pub trace_ids: Vec<String>,
+    pub access: DataTraceAccess,
+    pub writers: Vec<MergedWriter>,
+}
+
+/// Merge several persisted data traces and keep only instruction addresses
+/// present in every trace. This closes the common Shared Code discovery loop
+/// without requiring the caller to copy/paste and compare trace output.
+pub fn merge_data_traces(ids: &[String]) -> Result<TraceMergeResult> {
+    if ids.len() < 2 {
+        bail!("Trace merge requires at least two trace IDs");
+    }
+    let mut records = Vec::with_capacity(ids.len());
+    let mut seen_ids = HashSet::new();
+    for id in ids {
+        if !seen_ids.insert(id) {
+            bail!("Trace merge contains duplicate trace ID {id}");
+        }
+        records.push(show(id)?);
+    }
+    let target = records[0].target.clone();
+    let mut access = None;
+    let mut per_trace = Vec::with_capacity(records.len());
+    for record in &records {
+        if record.target != target {
+            bail!("Trace merge requires all traces to belong to the same target identity");
+        }
+        let result = match &record.trace {
+            StoredTraceResult::Writes(result) | StoredTraceResult::Accesses(result) => result,
+            StoredTraceResult::Execute(_) => {
+                bail!("Trace merge accepts only writes/accesses traces")
+            }
+        };
+        if let Some(expected) = access {
+            if expected != result.access {
+                bail!("Trace merge cannot mix writes and accesses traces");
+            }
+        } else {
+            access = Some(result.access);
+        }
+        per_trace.push(result);
+    }
+
+    #[derive(Default)]
+    struct Aggregate {
+        instruction: Option<String>,
+        module: Option<String>,
+        traces: BTreeSet<String>,
+        hit_count: usize,
+        accessed_addresses: BTreeSet<String>,
+        base_registers: BTreeSet<String>,
+        displacements: BTreeSet<String>,
+        threads: BTreeSet<u32>,
+    }
+    let mut merged = BTreeMap::<u64, Aggregate>::new();
+    for (trace_id, result) in ids.iter().zip(per_trace.iter()) {
+        for hit in &result.hits {
+            let Some(address) = hit.instruction_address.as_deref() else {
+                continue;
+            };
+            let address_value = parse_trace_address(address)?;
+            let entry = merged.entry(address_value).or_default();
+            if entry.instruction.is_none() {
+                entry.instruction = hit.instruction.clone();
+            }
+            if entry.module.is_none() {
+                entry.module = hit.module.as_ref().map(|module| module.name.clone());
+            }
+            entry.hit_count += 1;
+            entry.traces.insert(trace_id.clone());
+            entry.threads.insert(hit.thread_id);
+            entry
+                .accessed_addresses
+                .insert(hit.accessed_address.clone());
+            if let Some(memory) = &hit.memory {
+                if let Some(base) = &memory.base_register {
+                    entry.base_registers.insert(base.clone());
+                }
+                entry.displacements.insert(memory.displacement.clone());
+            }
+        }
+    }
+    let required = ids.len();
+    let writers = merged
+        .into_iter()
+        .filter(|(_, aggregate)| aggregate.traces.len() == required)
+        .map(|(address, aggregate)| MergedWriter {
+            instruction_address: format!("0x{address:X}"),
+            instruction: aggregate.instruction,
+            module: aggregate.module,
+            trace_count: aggregate.traces.len(),
+            hit_count: aggregate.hit_count,
+            accessed_addresses: aggregate.accessed_addresses.into_iter().collect(),
+            base_registers: aggregate.base_registers.into_iter().collect(),
+            displacements: aggregate.displacements.into_iter().collect(),
+            threads: aggregate.threads.into_iter().collect(),
+        })
+        .collect();
+    Ok(TraceMergeResult {
+        schema_version: TRACE_STORE_SCHEMA_VERSION,
+        target,
+        trace_ids: ids.to_vec(),
+        access: access.expect("records always contain a data trace"),
+        writers,
+    })
+}
+
+fn parse_trace_address(value: &str) -> Result<u64> {
+    let trimmed = value.trim();
+    let digits = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    u64::from_str_radix(digits, 16)
+        .with_context(|| format!("Invalid trace instruction address {value}"))
 }
 
 pub fn persist_execute(

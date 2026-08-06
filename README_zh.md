@@ -23,7 +23,7 @@
 ## 当前成熟度
 
 - 最新完整 workspace 门禁共 252 项 Rust 测试通过，0 failed（其中 library 140 项，另含真实进程、教程和 WOW64 套件）。
-- 目前可用的 GUI/教程流程已手动验证到第 8 关。第 9 关四玩家共享代码靶场和自动化回归已存在，但最终用户操作 GUI 的验证仍待完成，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
+- 目前可用的 GUI/教程流程已手动验证到第 9 关。第 9 关真实 Shared Code 条件注入已在重启自动战斗后验证通过，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
 - 独立 Windows 目标程序的真实跨进程 E2E 为 26/26 通过，包含 writable/executable 扫描属性筛选。
 - 官方打包 Tutorial/最后一关游戏进程仍是明确的发布门槛，详见 [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)。
 - 10,000,000 条 ResultStore 压力测试通过，分页不会把全部结果载入内存。
@@ -276,13 +276,13 @@ ce pointer compare PSCAN_ID RESCAN_ID --minimum 2 --limit 100
 ce inspect structure define Actor --size 32 --field team@0:u32 --field health@4:i32 --field name@16:utf8[16]
 ce --process 1234 inspect structure snapshot create STRUCT_ID 0x100000 0x200000 0x300000
 ce --process 1234 inspect structure snapshot from-trace STRUCT_ID TRACE_ID --max-instances 64
-ce inspect structure shared-code-template 0x401000 --expected "83 29 01 90 90" --field-offset 4 --match-value 1
+ce inspect structure shared-code-template 0x401000 --expected "83 29 01 90 90" --field-offset 20 --match-value 1 --register rbx
 ce inspect structure compare SNAPSHOT_ID --filter different
 ce inspect structure compare BEFORE_ID AFTER_ID --filter changed --auto-guess --guess-limit 64
 ce inspect structure snapshot show SNAPSHOT_ID
 ```
 
-定义是不可变、带版本的记录，支持整数、浮点、pointer、定长 bytes、UTF-8/UTF-16 与嵌套 structure 字段。快照会原子捕获 1–256 个实例，保存精确 target identity、固定 stride 和带 checksum 的数据。离线比较支持 `all`、`same`、`different` 与跨快照 `changed`；有界 auto-guess 只报告对齐的整数/浮点/pointer 候选，不修改定义。快照读取必须完整成功，取消或 partial read 不发布任何记录。快照以 released 项进入 `state list`，保留期清理会隔离整个目录。真实 x64 与 i686/WOW64 目标已覆盖对象区分和 changed 字段发现。`snapshot from-trace` 会从已持久化的 writes/accesses trace 导入去重后的 effective address，并检查当前 attached target identity；execute trace 会被拒绝，实例数量有界。`shared-code-template` 只生成带 assert 的不可执行草稿，并明确列出 compare/branch/original-code TODO，不会修改目标。只读 AA checker 现在能校验有界的 `cmp dword ptr [BASE+DISP],IMM` 与本地条件跳转引用；code cave 会在发布前解析本地分支位移，同时保持 assert、4091 字节 payload 和精确恢复门槛。
+定义是不可变、带版本的记录，支持整数、浮点、pointer、定长 bytes、UTF-8/UTF-16 与嵌套 structure 字段。快照会原子捕获 1–256 个实例，保存精确 target identity、固定 stride 和带 checksum 的数据。离线比较支持 `all`、`same`、`different` 与跨快照 `changed`；有界 auto-guess 只报告对齐的整数/浮点/pointer 候选，不修改定义。快照读取必须完整成功，取消或 partial read 不发布任何记录。快照以 released 项进入 `state list`，保留期清理会隔离整个目录。真实 x64 与 i686/WOW64 目标已覆盖对象区分和 changed 字段发现。`snapshot from-trace` 会从已持久化的 writes/accesses trace 导入去重后的 effective address，并检查当前 attached target identity；execute trace 会被拒绝，实例数量有界。`shared-code-template` 生成带 assert 的有界 code-cave 脚本，可交给受限 AA checker/enable 流程执行，同时警告原始字节必须是完整指令边界。只读 AA checker 现在能校验有界的 `cmp dword ptr [BASE+DISP],IMM` 与本地条件跳转引用；code cave 会在发布前解析本地分支位移，同时保持 assert、4091 字节 payload 和精确恢复门槛。
 
 ## Watch 和 Freeze
 
@@ -326,6 +326,7 @@ ce --process 1234 trace writes game.exe+0x4561 --size 64 --backend guard --count
 ce trace list --kind writes --pid 1234 --offset 0 --limit 20
 ce trace show TRACE_ID --thread 4321 --module game.exe --instruction "mov" --offset 0 --limit 100
 ce trace show TRACE_ID --unique-instruction
+ce trace merge TRACE_ID_1 TRACE_ID_2 TRACE_ID_3 TRACE_ID_4
 ```
 
 `trace execute` 会自动附加 debugger、消费启动事件、拥有并恢复 INT3 断点、捕获有限次数的命中，然后自动 detach。每个新命中包含序号、相对耗时毫秒数、线程 ID、指令地址、所属模块 identity/offset，以及统一格式的 x86/x64 通用寄存器上下文。
@@ -339,6 +340,8 @@ ce trace show TRACE_ID --unique-instruction
 debugger 清理成功后，每个正常完成、超时或目标退出的 trace 都会原子发布为不可变 schema-v1 session，捕获输出包含对应 `trace_id`。journal 保存精确 target identity 与全部有界 hit context。`trace list` 和 `trace show TRACE_ID` 无需目标进程且严格只读。启动/捕获失败、Ctrl+C、清理失败或持久化失败都不会发布半份 JSON；损坏记录会使列表失败而不是被跳过。
 
 `trace list` 提供有界 offset/limit 分页，并可按 trace kind 或持久化 target PID 过滤。`trace show` 对 hit 分页，并可按线程 ID、模块名称/路径、指令地址或反汇编文本的大小写无关子串过滤。`--unique-instruction` 会在分页前按 instruction address 仅保留第一次匹配。JSON 明确报告 total、filtered、returned、has-more 和 next-offset。持久 trace 会作为 released 项进入 `state list`；达到保留期后，`state prune` 会把它移动到 `pruned/traces`。没有新增 module/context/backend/warning 字段的旧 schema-v1 journal 仍可读取。
+
+`trace merge` 接受两个或更多属于同一 target identity 的 `writes`（或 `accesses`）trace ID，只保留每条 trace 都出现的 instruction address，并汇总反汇编文本、模块、有效地址、基址寄存器、位移和线程。这会自动完成第 9 关“多个生命地址 → 共同 writer”的求交集步骤，但不会猜测阵营字段，也不会修改目标。
 
 table 输出为紧凑摘要和命中表，JSON 只输出一个 command-result 对象。raw 的执行命中格式为 `地址<TAB>线程ID`，数据命中会增加第三列解码指令。超时属于正常有限结果：命令成功返回 `timed_out=true` 及部分命中。Ctrl+C 返回退出码 130，但仍会恢复 INT3/DR 状态并 detach。命中数上限为 10,000，超时上限为一小时。
 
@@ -361,7 +364,7 @@ ce --process 1234 disasm game.exe+0x1000 --count 20
 ce --output json asm "mov eax, 42" "push r8" --bitness 64 --ip 0x1000
 ```
 
-汇编和反汇编统一使用 `iced-x86`。汇编器有意只公开有限的 Intel 语法子集；遇到不支持的指令会让整个操作失败，不会输出半截机器码。
+汇编和反汇编统一使用 `iced-x86`。汇编器有意只公开有限的 Intel 语法子集；遇到不支持的指令会让整个操作失败，不会输出半截机器码。当前子集包含浮点教程 writer 所需的标量 SSE 指令（`movss`/`movsd`、`addss`/`subss`/`mulss`/`maxss`、`addsd`/`subsd`、`comiss`/`ucomiss`）。
 
 ## 事务式字节补丁
 
@@ -408,7 +411,7 @@ patch repository 会跨 CLI 进程独占管理每个 active entry range 和 code
 
 自动化 Step 7 门槛现在同时运行 x64 和真实 i686 目标。x64 CLI 通过 WOW64 路径捕获 32 位 context，处理 Windows 专用的 WX86 breakpoint/single-step 异常码，完成软件执行追踪、硬件写入追踪、32 位 code cave 注入、入口恢复，并验证 RX allocation 已被释放。
 
-`script check FILE --bitness 32|64` 最多读取 1 MiB UTF-8，要求唯一且有序的 `[ENABLE]`/`[DISABLE]`，生成可完整输出为 JSON 的 AST 计划，检查 allocation 和已注册 symbol 的清理所有权，并汇编每条被接受的指令。parser 识别 `alloc`/`globalalloc`/`dealloc`、label/define、assert、AOB scan 声明、register/unregister symbol、`db`/`dw`/`dd`/`dq` 和已记录的 `asm` 指令子集。未知语法、Lua/预处理 directive、畸形注释、部分计划和不对称所有权会让整份文件失败。
+`script check FILE --bitness 32|64` 最多读取 1 MiB UTF-8，要求唯一且有序的 `[ENABLE]`/`[DISABLE]`，生成可完整输出为 JSON 的 AST 计划，检查 allocation 和已注册 symbol 的清理所有权，并汇编每条被接受的指令。parser 识别 `alloc`/`globalalloc`/`dealloc`、label/define、assert、AOB scan 声明、register/unregister symbol、`db`/`dw`/`dd`/`dq`、局部标签条件跳转和整数/SSE 指令子集。未知语法、Lua/预处理 directive、畸形注释、部分计划和不对称所有权会让整份文件失败。
 
 `script enable FILE` 当前执行两种刻意收窄的事务。第一种是单个带 assert 的等宽 data replacement；第二种是下面这个 canonical code-cave 形态（名称和地址可以替换）：
 
@@ -427,7 +430,21 @@ db 0x83,0x29,0x01,0x90,0x90
 dealloc(newmem)
 ```
 
-code-cave 形式只允许一次 4096-byte near allocation、一个 payload、一个入口、完全匹配的恢复字节，并要求 assert 覆盖至少五个完整指令字节。直线 payload 可以包含 1–64 条原始 `db`/`dw`/`dd`/`dq` 或预编码、位置无关的 `add dword ptr [BASE_REGISTER],IMMEDIATE` statement（对应的 x86 示例使用 `ecx`），合计不超过 4091 bytes；共享 injection engine 会自动追加 return jump。payload 内的 label/symbol、branch、return 和 displacement/index addressing 仍会被拒绝。两种形式都会在目标停止后再次核验 assert，持久化关联 patch journal 的类型化 script instance，且 `script disable ID` 可恢复、幂等。通用 allocation、多入口和多地址脚本仍然只可 check，并会在任何目标修改前被拒绝。
+code-cave 形式只允许一次 4096-byte near allocation、一个 payload、一个入口、完全匹配的恢复字节，并要求 assert 覆盖至少五个完整指令字节。payload 可以包含 1–64 条原始 `db`/`dw`/`dd`/`dq`、有限的整数/SSE 指令以及指向局部 label 的 `jmp`/`je`/`jne`，合计不超过 4091 bytes；共享 injection engine 会自动追加 return jump。覆盖字节仍按原样复制，RIP-relative 或相对控制流必须先走 relocation 流程，不能直接写成 raw `db`。两种形式都会在目标停止后再次核验 assert，持久化关联 patch journal 的类型化 script instance，且 `script disable ID` 可恢复、幂等。通用 allocation、多入口和多地址脚本仍然只可 check，并会在任何目标修改前被拒绝。
+
+只读模板菜单对应常见 CE Auto Assembler 工作流：
+
+```powershell
+ce script template code-injection 0x401000 --expected "83 29 01 90 90"
+ce script template api-hook 0x401000 --replacement 0x402000 --bitness 64 --calling-convention win64
+ce script template code-relocation 0x401000 --expected "48 8B 41 08 90"
+ce script template call-lua "print('review me')"
+ce script template aob-injection game.exe "48 8B 41 08 48 85 C0" --symbol INJECT
+ce script template full-injection 0x401000 --expected "83 29 01 90 90"
+ce script template ct-framework
+```
+
+模板只输出脚本（`--output raw` 可直接保存），不会附加、分配、加载 Lua 或修改目标。Code Injection、API Hook、Code Relocation、AOB Injection、Full Injection 和 CT Framework 默认都是草稿，必须人工确认 ABI、指令边界、重定位和恢复字节。
 
 同一个 canonical cave 还可以在最前面使用一次 `aobscanmodule(INJECT,MODULE,PATTERN)`，并以 `INJECT` 替换入口地址。只有指定的已加载模块唯一、全部可读扫描区间完整、且 pattern 恰好命中一次时才允许执行。零匹配或多匹配会在 script journal、allocation 和写入产生前失败；目标暂停后的 assert 仍会在 allocation 前再次核验解析出的字节。全进程 `aobscan`、AOB 地址运算和 AOB 驱动的多写入计划仍然只可 check。
 
@@ -571,7 +588,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `watch` | 输出有限次数的周期快照 |
 | `trace execute` | 捕获有限次数的指令执行断点命中 |
 | `trace writes`、`trace accesses` | 定位写入或访问指定地址的指令 |
-| `trace list`、`trace show` | 列出持久 trace session 或重放其命中记录 |
+| `trace list`、`trace show`、`trace merge` | 列出、重放并合并持久 trace session 的共同 writer |
 | `pointer map create`、`pointer map list`、`pointer map show` | 创建和查看持久反向指针 map |
 | `pointer find`/`pointer auto`、`pointer resolve`、`pointer scan` | 自动发现、解释和遍历多级指针路径 |
 | `pointer results`、`pointer status`、`pointer rescan`、`pointer compare` | 分页、校验、跨重启验证和比较指针 generation |
@@ -584,7 +601,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `dump`、`disasm`、`asm` | 查看字节并编解码 x86/x64 指令 |
 | `patch write`、`patch nop`、`patch jump`、`patch inject`、`patch inject-asm` | 应用或恢复经过验证的事务式补丁与 code cave |
 | `patch list`、`patch restore` | 查看和恢复 patch journal |
-| `script check`、`script enable`、`script disable`、`script list` | 校验并执行受支持的安全 Auto Assembler 子集 |
+| `script check`、`script enable`、`script disable`、`script list`、`script template` | 校验/执行安全 Auto Assembler 子集并生成只读模板 |
 | `state list` | 只读汇总已校验的 patch 与 script journal |
 | `state prune` | 预览或隔离旧的、无人引用的 released journal |
 | `recover list`、`recover show`、`recover apply` | 查看或显式执行不强制覆盖的中断操作恢复 |
@@ -641,14 +658,14 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 - 后台 agent 或常驻服务；
 - PDB、Mono 或 .NET runtime 集成。
 
-这些能力不再是永久排除的产品范围。v0.3 目前已具备状态/恢复基础、自动 pointer map/traversal/rescan、持久 structure compare、inspect 视图和 x64/WOW64 Shared Code 条件注入。PDB/runtime 集成与发布硬化矩阵仍需完成，之后才能关闭 v0.3 发布门槛。
+这些能力不再是永久排除的产品范围。v0.3 目前已具备状态/恢复基础、自动 pointer map/traversal/rescan、持久 structure compare、trace merge、inspect 视图、SSE 汇编、AA 模板和 x64/WOW64 Shared Code 条件注入。PDB/runtime 集成与发布硬化矩阵属于后续工作。
 
 ## v0.2 完成状态与 v0.3 开发
 
-1. v0.2 已打 tag；当前可用 GUI/教程流程已手动验证到第 8 关。
+1. v0.2 已打 tag；当前可用 GUI/教程流程已手动验证到第 9 关。
 2. v0.3 已实现持久 pointer map、自动多级指针发现、逐级 resolve 诊断、结构快照、trace/state/recovery 视图和 freeze 历史删除。
-3. 四玩家 Shared Code 靶场及 x64/WOW64 自动化门禁已存在；最终用户操作第 9 关仍待验证。
-4. v0.3 发布前需要关闭第 9 关门禁，并继续补齐完整 CE 差距（通用 AA/Lua、受保护进程边界和更广兼容性）。
+3. 四玩家 Shared Code 靶场、x64/WOW64 自动化门禁和真实 GUI 第 9 关验收均已完成。
+4. v0.3 发布前继续进行打包/干净环境复核，并补齐完整 CE 差距（通用 AA/Lua、受保护进程边界和更广兼容性）。
 
 ## 文档索引
 

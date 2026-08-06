@@ -23,7 +23,7 @@ The default build produces one `ce.exe`. It does not install or start an agent, 
 ## Current maturity
 
 - The latest full workspace gate passes 252 Rust tests with 0 failed (140 library tests plus real-process, tutorial, and WOW64 suites).
-- Tutorial Steps 2-8 have been manually validated against the available GUI/tutorial workflow. Step 9's four-player shared-code game target and automated regression exist, but the final user-operated GUI validation is still pending; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
+- Tutorial Steps 2-9 have been manually validated against the GUI/tutorial workflow. Step 9's real shared-code injection was verified after restarting auto battle; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
 - The independent Windows target suite passes 26/26 real cross-process scenarios, including writable/executable scan-property filtering.
 - Official packaged Tutorial/game-process validation is still an explicit release gate; see [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md).
 - A 10,000,000-result ResultStore pressure test passes without loading all results into memory.
@@ -276,13 +276,13 @@ The automated Tutorial Step 8 gate is now closed for real x64 and i686/WOW64 tar
 ce inspect structure define Actor --size 32 --field team@0:u32 --field health@4:i32 --field name@16:utf8[16]
 ce --process 1234 inspect structure snapshot create STRUCT_ID 0x100000 0x200000 0x300000
 ce --process 1234 inspect structure snapshot from-trace STRUCT_ID TRACE_ID --max-instances 64
-ce inspect structure shared-code-template 0x401000 --expected "83 29 01 90 90" --field-offset 4 --match-value 1
+ce inspect structure shared-code-template 0x401000 --expected "83 29 01 90 90" --field-offset 20 --match-value 1 --register rbx
 ce inspect structure compare SNAPSHOT_ID --filter different
 ce inspect structure compare BEFORE_ID AFTER_ID --filter changed --auto-guess --guess-limit 64
 ce inspect structure snapshot show SNAPSHOT_ID
 ```
 
-Definitions are immutable, versioned records supporting integer, float, pointer, fixed bytes, UTF-8/UTF-16, and nested-structure fields. Snapshots atomically capture 1–256 instances with exact target identity, fixed stride, and checksum-protected data. Offline comparison supports `all`, `same`, `different`, and cross-snapshot `changed` filters. Bounded auto-guess reports aligned integer/float/pointer candidates without modifying the definition. Snapshot reads must complete in full; cancellation or partial reads publish nothing. Snapshots appear as released `state list` entries and retention pruning quarantines the whole snapshot directory. Real x64 and i686/WOW64 targets gate object discrimination and changed-field discovery. `snapshot from-trace` imports unique effective addresses from a persisted writes/accesses trace after exact target-identity matching; execute traces are rejected and the instance count is bounded. `shared-code-template` emits a non-executable assert-guarded draft with explicit compare/branch/original-code TODOs; it never mutates the target. The read-only AA checker now encodes bounded `cmp dword ptr [BASE+DISP],IMM` and validates local conditional jump references. Code-cave layout resolves local branch displacements before allocation publication while preserving the existing assert, 4091-byte payload, and exact restore gates.
+Definitions are immutable, versioned records supporting integer, float, pointer, fixed bytes, UTF-8/UTF-16, and nested-structure fields. Snapshots atomically capture 1–256 instances with exact target identity, fixed stride, and checksum-protected data. Offline comparison supports `all`, `same`, `different`, and cross-snapshot `changed` filters. Bounded auto-guess reports aligned integer/float/pointer candidates without modifying the definition. Snapshot reads must complete in full; cancellation or partial reads publish nothing. Snapshots appear as released `state list` entries and retention pruning quarantines the whole snapshot directory. Real x64 and i686/WOW64 targets gate object discrimination and changed-field discovery. `snapshot from-trace` imports unique effective addresses from a persisted writes/accesses trace after exact target-identity matching; execute traces are rejected and the instance count is bounded. `shared-code-template` emits an assert-guarded bounded code-cave script; it can be checked/enabled through the transactional AA subset and warns that raw original bytes must be complete instruction boundaries. The read-only AA checker now encodes bounded `cmp dword ptr [BASE+DISP],IMM` and validates local conditional jump references. Code-cave layout resolves local branch displacements before allocation publication while preserving the existing assert, 4091-byte payload, and exact restore gates.
 
 ## Watch and freeze
 
@@ -326,6 +326,7 @@ ce --process 1234 trace writes game.exe+0x4561 --size 64 --backend guard --count
 ce trace list --kind writes --pid 1234 --offset 0 --limit 20
 ce trace show TRACE_ID --thread 4321 --module game.exe --instruction "mov" --offset 0 --limit 100
 ce trace show TRACE_ID --unique-instruction
+ce trace merge TRACE_ID_1 TRACE_ID_2 TRACE_ID_3 TRACE_ID_4
 ```
 
 `trace execute` automatically attaches the debugger, consumes startup events, owns and restores its INT3 breakpoint, captures the requested finite number of hits, and detaches. Each new hit contains its sequence, elapsed milliseconds, thread ID, instruction address, owning module identity/offset, and a normalized x86/x64 general-register context.
@@ -339,6 +340,8 @@ Each resolved data hit includes the matching memory operand's effective address,
 After debugger cleanup succeeds, each completed, timed-out, or target-exited trace is atomically published as an immutable schema-v1 session and the capture output includes its `trace_id`. The journal stores the exact target identity and all bounded hit context. `trace list` and `trace show TRACE_ID` require no target and are strictly read-only. Startup/capture failure, Ctrl+C, cleanup failure, or persistence failure never publishes a partial JSON record; corrupt records fail listing instead of being skipped.
 
 `trace list` has bounded offset/limit paging and filters by trace kind or persisted target PID. `trace show` pages hits and can filter by thread ID, a case-insensitive module name/path substring, or a case-insensitive instruction-address/decoded-text substring. `--unique-instruction` keeps the first matching hit for each instruction address before paging. JSON reports total, filtered, returned, has-more, and next-offset fields. Persisted traces appear as released entries in `state list`; retention-aware `state prune` moves eligible sessions to `pruned/traces` alongside other quarantined journals. Older schema-v1 journals without the additive module/context/backend/warning fields remain readable.
+
+`trace merge` accepts two or more persisted `writes` (or `accesses`) trace IDs from the same target identity and returns only instruction addresses present in every trace. It ranks common writers and retains decoded text, module, effective target addresses, base registers, displacements, and thread IDs. This automates the “find the shared writer for four player health values” part of Tutorial Step 9; it does not infer the team discriminator or modify the target.
 
 Table output is a compact summary and hit table. JSON is one command-result object. Raw execution hits are `address<TAB>thread-id`; raw data hits add the decoded instruction as a third field. Timeout is a normal finite result: the command succeeds with `timed_out=true` and any partial hits. Ctrl+C returns exit code 130, but still restores INT3/DR state and detaches. Counts are limited to 10,000 and timeout to one hour.
 
@@ -361,7 +364,7 @@ ce --process 1234 disasm game.exe+0x1000 --count 20
 ce --output json asm "mov eax, 42" "push r8" --bitness 64 --ip 0x1000
 ```
 
-Assembly and disassembly use `iced-x86`. Assembly intentionally supports a bounded Intel-syntax subset; unsupported instructions fail the whole operation rather than emitting partial output.
+Assembly and disassembly use `iced-x86`. Assembly intentionally supports a bounded Intel-syntax subset; unsupported instructions fail the whole operation rather than emitting partial output. The subset includes scalar SSE forms needed by floating-point tutorial writers (`movss`/`movsd`, `addss`/`subss`/`mulss`/`maxss`, `addsd`/`subsd`, and `comiss`/`ucomiss`) in addition to the integer forms.
 
 ## Transactional byte patches
 
@@ -408,7 +411,7 @@ The patch repository enforces exclusive ownership of every active entry range an
 
 The automated Step 7 gate runs this transaction against both x64 and real i686 targets. From the x64 CLI, the WOW64 path captures 32-bit contexts, handles the Windows-specific WX86 breakpoint/single-step exception codes, completes software execute and hardware write traces, injects a 32-bit cave, restores the entry, and verifies that the RX allocation was released.
 
-`script check FILE --bitness 32|64` reads at most 1 MiB of UTF-8, requires exactly one ordered `[ENABLE]`/`[DISABLE]` pair, builds a complete JSON-capable AST plan, checks allocation and registered-symbol cleanup ownership, and assembles every accepted instruction. The parser recognizes `alloc`/`globalalloc`/`dealloc`, label/define, assert, AOB scan declarations, register/unregister symbol, `db`/`dw`/`dd`/`dq`, and the documented `asm` instruction subset. Unknown syntax, Lua/preprocessor directives, malformed comments, partial plans, and unbalanced ownership reject the entire file.
+`script check FILE --bitness 32|64` reads at most 1 MiB of UTF-8, requires exactly one ordered `[ENABLE]`/`[DISABLE]` pair, builds a complete JSON-capable AST plan, checks allocation and registered-symbol cleanup ownership, and assembles every accepted instruction. The parser recognizes `alloc`/`globalalloc`/`dealloc`, labels/defines/asserts, AOB scan declarations, register/unregister symbol, `db`/`dw`/`dd`/`dq`, conditional branches to local labels, and the documented integer/SSE instruction subset. Unknown syntax, Lua/preprocessor directives, malformed comments, partial plans, and unbalanced ownership reject the entire file.
 
 `script enable FILE` executes two deliberately narrow transactions. The first is one asserted, equal-width data replacement. The second is this canonical code-cave shape (names and addresses may vary):
 
@@ -427,7 +430,21 @@ db 0x83,0x29,0x01,0x90,0x90
 dealloc(newmem)
 ```
 
-The code-cave form requires one 4096-byte near allocation, one payload, one entry, matching restore bytes, and an assert covering at least five complete instruction bytes. Its straight-line payload may contain 1–64 raw `db`/`dw`/`dd`/`dq` or pre-encoded, position-independent `add dword ptr [BASE_REGISTER],IMMEDIATE` statements (`ecx` for the equivalent x86 example), totaling at most 4091 bytes. The shared injection engine appends the return jump automatically. Labels or symbols inside the payload, branches, returns, and displacement/index addressing remain rejected. Both forms recheck the assert while the target is stopped, persist a typed script instance linked to the patch journal, and make `script disable ID` recoverable and idempotent. General allocations, multiple entries, and multi-address scripts remain check-only and are rejected before any target mutation.
+The code-cave form requires one 4096-byte near allocation, one payload, one entry, matching restore bytes, and an assert covering at least five complete instruction bytes. Its payload may contain 1–64 raw `db`/`dw`/`dd`/`dq`, bounded integer/SSE instructions, and local labels with `jmp`/`je`/`jne`, totaling at most 4091 bytes. The shared injection engine appends the return jump automatically. Overwritten bytes are still copied literally unless a dedicated relocation workflow is used, so RIP-relative and relative-control-flow instructions must not be copied as raw `db`. Both forms recheck the assert while the target is stopped, persist a typed script instance linked to the patch journal, and make `script disable ID` recoverable and idempotent. General allocations, multiple entries, and multi-address scripts remain check-only and are rejected before any target mutation.
+
+The read-only template menu mirrors the common CE Auto Assembler workflows:
+
+```powershell
+ce script template code-injection 0x401000 --expected "83 29 01 90 90"
+ce script template api-hook 0x401000 --replacement 0x402000 --bitness 64 --calling-convention win64
+ce script template code-relocation 0x401000 --expected "48 8B 41 08 90"
+ce script template call-lua "print('review me')"
+ce script template aob-injection game.exe "48 8B 41 08 48 85 C0" --symbol INJECT
+ce script template full-injection 0x401000 --expected "83 29 01 90 90"
+ce script template ct-framework
+```
+
+Templates print raw AA in `--output raw` or a JSON result and never attach, allocate, load Lua, or mutate a target. Code Injection, API Hook, Code Relocation, AOB Injection, Full Injection, and CT Framework are intentionally drafts until instruction relocation, ABI, and restore bytes are reviewed. The generated Shared Code template (`inspect structure shared-code-template`) is executable for the bounded discriminator form: matching objects skip the original writer and non-matching objects run it; it warns that raw original bytes must be instruction-boundary-safe.
 
 The same canonical cave may use one leading `aobscanmodule(INJECT,MODULE,PATTERN)` and replace its entry address with `INJECT`. Execution accepts this only when the named loaded module is unambiguous, every readable scan range completes, and the pattern has exactly one match. Zero or multiple matches fail before a script journal, allocation, or write exists; the suspended-target assert still verifies the resolved bytes immediately before allocation. Process-wide `aobscan`, AOB arithmetic, and AOB-driven multi-write plans remain check-only.
 
@@ -641,14 +658,14 @@ The following capabilities are not available in the current public CLI yet:
 - background agent or persistent service;
 - PDB/Mono/.NET runtime integration.
 
-These are no longer permanent product exclusions. v0.3 now includes state/recovery foundations, automatic pointer maps/traversal/rescan, persistent structure comparison, inspect views, and x64/WOW64 Shared Code conditional injection. PDB/runtime integration and the release-hardening matrix remain before the v0.3 release gate is closed.
+These are no longer permanent product exclusions. v0.3 now includes state/recovery foundations, automatic pointer maps/traversal/rescan, persistent structure comparison, trace merge, inspect views, SSE assembly, AA templates, and x64/WOW64 Shared Code conditional injection. PDB/runtime integration and the release-hardening matrix remain future work.
 
 ## v0.2 completion and v0.3 development
 
-1. v0.2 is the tagged baseline; the available GUI/tutorial workflow has been manually validated through Step 8.
+1. v0.2 is the tagged baseline; the available GUI/tutorial workflow has been manually validated through Step 9.
 2. v0.3 implements persistent pointer maps, automatic multi-level pointer discovery, resolve diagnostics, structure snapshots, trace/state/recovery views, and freeze-history removal.
-3. The four-player Shared Code target and x64/WOW64 automated gates are present; final user-operated Step 9 validation remains open.
-4. Remaining v0.3 release work is to close that Step 9 gate and continue hardening the documented full-CE gaps (general AA/Lua, protected-process boundaries, and broader compatibility).
+3. The four-player Shared Code target, x64/WOW64 automated gates, and real GUI Step 9 validation are complete.
+4. Remaining v0.3 release work is release-package/clean-machine hardening and the documented full-CE gaps (general AA/Lua, protected-process boundaries, and broader compatibility).
 
 ## Documentation
 

@@ -89,6 +89,11 @@ enum GeneralRegister {
     R64(AsmRegister64),
 }
 
+#[derive(Debug, Clone, Copy)]
+enum VectorRegister {
+    Xmm(AsmRegisterXmm),
+}
+
 /// Assemble a sequence of instructions at `origin`.
 ///
 /// The accepted syntax is intentionally explicit: general-purpose 32/64-bit
@@ -182,16 +187,184 @@ fn encode_instruction(assembler: &mut CodeAssembler, source: &str) -> Result<()>
             GeneralRegister::R64(register) => assembler.dec(register)?,
         },
         "mov" => encode_mov(assembler, operands)?,
+        "movss" => encode_scalar_float(assembler, operands, ScalarFloat::Single, FloatOp::Move)?,
+        "movsd" => encode_scalar_float(assembler, operands, ScalarFloat::Double, FloatOp::Move)?,
         "add" => encode_arithmetic(assembler, operands, Arithmetic::Add)?,
         "sub" => encode_arithmetic(assembler, operands, Arithmetic::Sub)?,
+        "addss" => encode_scalar_float(assembler, operands, ScalarFloat::Single, FloatOp::Add)?,
+        "subss" => encode_scalar_float(assembler, operands, ScalarFloat::Single, FloatOp::Sub)?,
+        "mulss" => encode_scalar_float(assembler, operands, ScalarFloat::Single, FloatOp::Mul)?,
+        "maxss" => encode_scalar_float(assembler, operands, ScalarFloat::Single, FloatOp::Max)?,
+        "addsd" => encode_scalar_float(assembler, operands, ScalarFloat::Double, FloatOp::Add)?,
+        "subsd" => encode_scalar_float(assembler, operands, ScalarFloat::Double, FloatOp::Sub)?,
+        "comiss" => encode_scalar_float(assembler, operands, ScalarFloat::Single, FloatOp::Compare)?,
+        "ucomiss" => encode_scalar_float(assembler, operands, ScalarFloat::Single, FloatOp::UnorderedCompare)?,
         "xor" => encode_arithmetic(assembler, operands, Arithmetic::Xor)?,
         "cmp" => encode_compare(assembler, operands)?,
         "jmp" => assembler.jmp(parse_u64(single_operand(operands)?)?)?,
         "je" | "jz" => assembler.je(parse_u64(single_operand(operands)?)?)?,
         "jne" | "jnz" => assembler.jne(parse_u64(single_operand(operands)?)?)?,
         _ => bail!(
-            "Unsupported instruction syntax. Supported mnemonics: nop, ret, int3, push, pop, inc, dec, mov, add, sub, xor, jmp, je/jz, jne/jnz"
+            "Unsupported instruction syntax. Supported mnemonics: nop, ret, int3, push, pop, inc, dec, mov, movss/movsd, add/sub/xor, addss/subss/mulss/maxss, addsd/subsd, cmp, comiss/ucomiss, jmp, je/jz, jne/jnz"
         ),
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ScalarFloat {
+    Single,
+    Double,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FloatOp {
+    Move,
+    Add,
+    Sub,
+    Mul,
+    Max,
+    Compare,
+    UnorderedCompare,
+}
+
+fn encode_scalar_float(
+    assembler: &mut CodeAssembler,
+    operands: &str,
+    width: ScalarFloat,
+    operation: FloatOp,
+) -> Result<()> {
+    let (destination, source) = two_operands(operands)?;
+    let destination_vec = parse_vector_register(destination);
+    let source_vec = parse_vector_register(source);
+    let memory = |value: &str| parse_scalar_memory(value, width);
+    if let Ok(dst) = destination_vec {
+        if let Ok(src) = source_vec {
+            let (VectorRegister::Xmm(dst), VectorRegister::Xmm(src)) = (dst, src);
+            return encode_vector_register(assembler, dst, src, width, operation);
+        }
+        let (base, displacement) = memory(source).context("Expected scalar float memory source")?;
+        let VectorRegister::Xmm(dst) = dst;
+        return encode_vector_memory(assembler, dst, base, displacement, width, operation);
+    }
+    if matches!(operation, FloatOp::Move) {
+        let (base, displacement) =
+            memory(destination).context("Expected scalar float memory destination")?;
+        let VectorRegister::Xmm(src) =
+            source_vec.context("Move destination must be memory or XMM")?;
+        return match (base, width) {
+            (GeneralRegister::R32(base), ScalarFloat::Single) => {
+                Ok(assembler.movss(dword_ptr(base + displacement), src)?)
+            }
+            (GeneralRegister::R64(base), ScalarFloat::Single) => {
+                Ok(assembler.movss(dword_ptr(base + displacement), src)?)
+            }
+            (GeneralRegister::R32(base), ScalarFloat::Double) => {
+                Ok(assembler.movsd_2(qword_ptr(base + displacement), src)?)
+            }
+            (GeneralRegister::R64(base), ScalarFloat::Double) => {
+                Ok(assembler.movsd_2(qword_ptr(base + displacement), src)?)
+            }
+        };
+    }
+    bail!("Scalar float destination must be an XMM register")
+}
+
+fn encode_vector_register(
+    assembler: &mut CodeAssembler,
+    destination: AsmRegisterXmm,
+    source: AsmRegisterXmm,
+    width: ScalarFloat,
+    operation: FloatOp,
+) -> Result<()> {
+    match (width, operation) {
+        (ScalarFloat::Single, FloatOp::Move) => assembler.movss(destination, source)?,
+        (ScalarFloat::Double, FloatOp::Move) => assembler.movsd_2(destination, source)?,
+        (ScalarFloat::Single, FloatOp::Add) => assembler.addss(destination, source)?,
+        (ScalarFloat::Single, FloatOp::Sub) => assembler.subss(destination, source)?,
+        (ScalarFloat::Single, FloatOp::Mul) => assembler.mulss(destination, source)?,
+        (ScalarFloat::Single, FloatOp::Max) => assembler.maxss(destination, source)?,
+        (ScalarFloat::Double, FloatOp::Add) => assembler.addsd(destination, source)?,
+        (ScalarFloat::Double, FloatOp::Sub) => assembler.subsd(destination, source)?,
+        (ScalarFloat::Single, FloatOp::Compare) => assembler.comiss(destination, source)?,
+        (ScalarFloat::Single, FloatOp::UnorderedCompare) => {
+            assembler.ucomiss(destination, source)?
+        }
+        _ => bail!("Unsupported scalar float operation"),
+    }
+    Ok(())
+}
+
+fn encode_vector_memory(
+    assembler: &mut CodeAssembler,
+    destination: AsmRegisterXmm,
+    base: GeneralRegister,
+    displacement: i64,
+    width: ScalarFloat,
+    operation: FloatOp,
+) -> Result<()> {
+    match (base, width, operation) {
+        (GeneralRegister::R32(base), ScalarFloat::Single, FloatOp::Move) => {
+            assembler.movss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R64(base), ScalarFloat::Single, FloatOp::Move) => {
+            assembler.movss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R32(base), ScalarFloat::Double, FloatOp::Move) => {
+            assembler.movsd_2(destination, qword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R64(base), ScalarFloat::Double, FloatOp::Move) => {
+            assembler.movsd_2(destination, qword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R32(base), ScalarFloat::Single, FloatOp::Add) => {
+            assembler.addss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R64(base), ScalarFloat::Single, FloatOp::Add) => {
+            assembler.addss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R32(base), ScalarFloat::Single, FloatOp::Sub) => {
+            assembler.subss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R64(base), ScalarFloat::Single, FloatOp::Sub) => {
+            assembler.subss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R32(base), ScalarFloat::Single, FloatOp::Mul) => {
+            assembler.mulss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R64(base), ScalarFloat::Single, FloatOp::Mul) => {
+            assembler.mulss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R32(base), ScalarFloat::Single, FloatOp::Max) => {
+            assembler.maxss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R64(base), ScalarFloat::Single, FloatOp::Max) => {
+            assembler.maxss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R32(base), ScalarFloat::Double, FloatOp::Add) => {
+            assembler.addsd(destination, qword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R64(base), ScalarFloat::Double, FloatOp::Add) => {
+            assembler.addsd(destination, qword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R32(base), ScalarFloat::Double, FloatOp::Sub) => {
+            assembler.subsd(destination, qword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R64(base), ScalarFloat::Double, FloatOp::Sub) => {
+            assembler.subsd(destination, qword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R32(base), ScalarFloat::Single, FloatOp::Compare) => {
+            assembler.comiss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R64(base), ScalarFloat::Single, FloatOp::Compare) => {
+            assembler.comiss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R32(base), ScalarFloat::Single, FloatOp::UnorderedCompare) => {
+            assembler.ucomiss(destination, dword_ptr(base + displacement))?
+        }
+        (GeneralRegister::R64(base), ScalarFloat::Single, FloatOp::UnorderedCompare) => {
+            assembler.ucomiss(destination, dword_ptr(base + displacement))?
+        }
+        _ => bail!("Unsupported scalar float memory operation"),
     }
     Ok(())
 }
@@ -327,6 +500,7 @@ pub fn validate_code_cave_payload(source: &str) -> Result<()> {
             (mnemonic, operands.trim())
         });
     match mnemonic.to_ascii_lowercase().as_str() {
+        "nop" if operands.is_empty() => {}
         "add" => {
             let (destination, source) = two_operands(operands)?;
             parse_dword_memory(destination)
@@ -349,21 +523,59 @@ pub fn validate_code_cave_payload(source: &str) -> Result<()> {
             parse_dword_memory(source)
                 .context("Executable code-cave mov source must be dword ptr [BASE+DISP]")?;
         }
-        _ => bail!("Executable code-cave instruction payload must use add, cmp, or bounded mov"),
+        "movss" | "movsd" | "addss" | "subss" | "mulss" | "maxss" | "addsd" | "subsd"
+        | "comiss" | "ucomiss" => {
+            // Validate the same scalar SSE forms accepted by the assembler,
+            // but keep the executable gate limited to XMM plus one base+disp.
+            let (destination, source) = two_operands(operands)?;
+            let operation = mnemonic.to_ascii_lowercase();
+            let width = if matches!(operation.as_str(), "movsd" | "addsd" | "subsd") {
+                ScalarFloat::Double
+            } else {
+                ScalarFloat::Single
+            };
+            let destination_vec = parse_vector_register(destination);
+            let source_vec = parse_vector_register(source);
+            if destination_vec.is_ok() {
+                if source_vec.is_err() {
+                    parse_scalar_memory(source, width)
+                        .context("Executable scalar SSE source must be [BASE+DISP]")?;
+                }
+            } else if operation == "movss" || operation == "movsd" {
+                parse_scalar_memory(destination, width)
+                    .context("Executable scalar SSE destination must be [BASE+DISP]")?;
+                if source_vec.is_err() {
+                    bail!("Executable scalar SSE store source must be an XMM register");
+                }
+            } else {
+                bail!("Executable scalar SSE destination must be an XMM register");
+            }
+        }
+        _ => bail!(
+            "Executable code-cave instruction payload must use bounded add/cmp/mov or scalar SSE"
+        ),
     }
     Ok(())
 }
 
 fn parse_dword_memory(value: &str) -> Result<(GeneralRegister, i64)> {
+    parse_scalar_memory(value, ScalarFloat::Single)
+}
+
+fn parse_scalar_memory(value: &str, width: ScalarFloat) -> Result<(GeneralRegister, i64)> {
     let compact = value
         .chars()
         .filter(|character| !character.is_whitespace())
         .collect::<String>()
         .to_ascii_lowercase();
+    let prefix = match width {
+        ScalarFloat::Single => "dwordptr[",
+        ScalarFloat::Double => "qwordptr[",
+    };
     let register = compact
-        .strip_prefix("dwordptr[")
+        .strip_prefix(prefix)
         .and_then(|value| value.strip_suffix(']'))
-        .context("Expected dword ptr [BASE_REGISTER+DISPLACEMENT]")?;
+        .context("Expected scalar float memory [BASE_REGISTER+DISPLACEMENT]")?;
     if let Ok(base) = parse_register(register) {
         return Ok((base, 0));
     }
@@ -439,6 +651,29 @@ fn parse_register(value: &str) -> Result<GeneralRegister> {
     Ok(register)
 }
 
+fn parse_vector_register(value: &str) -> Result<VectorRegister> {
+    let register = match value.trim().to_ascii_lowercase().as_str() {
+        "xmm0" => xmm0,
+        "xmm1" => xmm1,
+        "xmm2" => xmm2,
+        "xmm3" => xmm3,
+        "xmm4" => xmm4,
+        "xmm5" => xmm5,
+        "xmm6" => xmm6,
+        "xmm7" => xmm7,
+        "xmm8" => xmm8,
+        "xmm9" => xmm9,
+        "xmm10" => xmm10,
+        "xmm11" => xmm11,
+        "xmm12" => xmm12,
+        "xmm13" => xmm13,
+        "xmm14" => xmm14,
+        "xmm15" => xmm15,
+        _ => bail!("Unknown or unsupported vector register '{value}'"),
+    };
+    Ok(VectorRegister::Xmm(register))
+}
+
 fn parse_integer(value: &str) -> Result<i64> {
     let value = value.trim();
     if let Some(hex) = value
@@ -498,6 +733,27 @@ mod tests {
             vec![0x83, 0x01, 0x02]
         );
         assert!(assemble_instructions(&["sub dword ptr [rcx],2".into()], 64, 0).is_err());
+    }
+
+    #[test]
+    fn scalar_float_instructions_use_xmm_registers_and_memory_operands() {
+        assert_eq!(
+            assemble("movss xmm0, dword ptr [rcx+4]", 64, 0),
+            vec![0xF3, 0x0F, 0x10, 0x41, 0x04]
+        );
+        assert_eq!(
+            assemble("subss xmm0, xmm1", 64, 0),
+            vec![0xF3, 0x0F, 0x5C, 0xC1]
+        );
+        assert_eq!(
+            assemble("movss dword ptr [rcx+4], xmm0", 64, 0),
+            vec![0xF3, 0x0F, 0x11, 0x41, 0x04]
+        );
+        assert_eq!(
+            assemble("maxss xmm0, dword ptr [rcx+4]", 64, 0),
+            vec![0xF3, 0x0F, 0x5F, 0x41, 0x04]
+        );
+        assert!(assemble_instructions(&["movss eax, xmm0".into()], 64, 0).is_err());
     }
 
     #[test]

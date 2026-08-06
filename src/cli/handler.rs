@@ -8,8 +8,8 @@ use std::str::FromStr;
 
 use crate::cli::app::{
     Cli, Cmd, FreezeCmd, InspectCmd, PatchCmd, PointerCmd, PointerMapCmd, RecoverCmd,
-    RecoverDomain, ScanCmd, ScriptCmd, StateCmd, StructureCmd, StructureSnapshotCmd, TableCmd,
-    TableSymbolCmd, TraceCmd, TraceDataBackend, TraceKindFilter,
+    RecoverDomain, ScanCmd, ScriptCmd, ScriptTemplateCmd, StateCmd, StructureCmd,
+    StructureSnapshotCmd, TableCmd, TableSymbolCmd, TraceCmd, TraceDataBackend, TraceKindFilter,
 };
 use crate::engine::scan::types::{ScanCompareMode, ValueType};
 use crate::engine::task::{FreezeConfig, TaskInfo, TaskState, WatchConfig, WatchSnapshot};
@@ -406,6 +406,68 @@ fn handle_script(
         ScriptCmd::List => {
             let instances = crate::engine::auto_assembler::list_instances(engine)?;
             render_script_instances(output, "script.list", &instances)
+        }
+        ScriptCmd::Template(template) => handle_script_template(template, output),
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct ScriptTemplateResult {
+    schema_version: u32,
+    kind: String,
+    executable: bool,
+    script: String,
+    warnings: Vec<String>,
+}
+
+fn handle_script_template(command: ScriptTemplateCmd, output: OutputFormat) -> Result<()> {
+    let (kind, executable, script, warnings) = match command {
+        ScriptTemplateCmd::CodeInjection { address, expected, lines } => {
+            let payload = if lines.is_empty() { vec!["nop".to_string()] } else { lines };
+            let body = payload.join("\n");
+            ("code_injection", false, format!("[ENABLE]\nalloc(newmem,4096,{address})\nassert({address},{expected})\nnewmem:\n{body}\n{address}:\njmp newmem\n[DISABLE]\n{address}:\ndb {expected}\ndealloc(newmem)\n"), vec!["Draft only: review overwritten instruction boundaries and preserve/relocate original code before enabling".into()])
+        }
+        ScriptTemplateCmd::ApiHook { address, replacement, bitness, calling_convention } => {
+            ("api_hook", false, format!("// API hook draft\n// bitness: {bitness}, calling convention: {calling_convention}\n// replacement: {replacement}\n[ENABLE]\nassert({address},<original bytes>)\n// TODO: allocate a trampoline, preserve registers/stack, and jump to replacement\n[DISABLE]\n// TODO: restore original bytes\n"), vec!["Draft only: ABI, stack cleanup, prologue length, thread safety, and replacement lifetime must be verified".into()])
+        }
+        ScriptTemplateCmd::CodeRelocation { address, expected } => {
+            ("code_relocation", false, format!("[ENABLE]\nalloc(newmem,4096,{address})\nassert({address},{expected})\nnewmem:\n// TODO: relocated original instructions\n{address}:\njmp newmem\n[DISABLE]\n{address}:\ndb {expected}\ndealloc(newmem)\n"), vec!["Draft only: use iced-x86 relocation for RIP-relative instructions and internal branches; raw db copying is unsafe".into()])
+        }
+        ScriptTemplateCmd::CallLua { function } => {
+            ("call_ce_lua_function", false, format!("// CE Lua client draft\n// function: {function}\n// This CLI deliberately does not load luaclient or execute Lua.\n[ENABLE]\n// TODO: call the explicitly reviewed Lua bridge\n[DISABLE]\n// no mutation\n"), vec!["Check-only by design: Lua execution is outside the transactional safety boundary".into()])
+        }
+        ScriptTemplateCmd::AobInjection { module, pattern, symbol } => {
+            ("aob_injection", false, format!("[ENABLE]\naobscanmodule({symbol},{module},{pattern})\nalloc(newmem,4096,{symbol})\nnewmem:\n// TODO: payload and relocated original code\n{symbol}:\njmp newmem\nregistersymbol({symbol})\n[DISABLE]\nunregistersymbol({symbol})\n// TODO: restore the unique AOB bytes\ndealloc(newmem)\n"), vec!["Draft only: the AOB must be unique in the selected module and the original instruction block must be decoded before patching".into()])
+        }
+        ScriptTemplateCmd::FullInjection { address, expected } => {
+            ("full_injection", false, format!("define(address,{address})\ndefine(bytes,{expected})\n[ENABLE]\nassert(address,bytes)\nalloc(newmem,4096,address)\nnewmem:\n// TODO: payload\naddress:\njmp newmem\n[DISABLE]\naddress:\ndb bytes\ndealloc(newmem)\n"), vec!["Draft only: define/assert expansion and original instruction relocation require review before enabling".into()])
+        }
+        ScriptTemplateCmd::CtFramework => {
+            ("ct_framework", false, "[ENABLE]\n// TODO: add reviewed symbols, allocations, and patches\n[DISABLE]\n// TODO: restore bytes, unregister symbols, and dealloc caves\n".into(), vec!["Framework only: no target mutation is performed by template generation".into()])
+        }
+    };
+    let result = ScriptTemplateResult {
+        schema_version: 1,
+        kind: kind.into(),
+        executable,
+        script,
+        warnings,
+    };
+    match output {
+        OutputFormat::Json => crate::output::print_command_result("script.template", &result),
+        OutputFormat::Raw => {
+            print!("{}", result.script);
+            Ok(())
+        }
+        OutputFormat::Table => {
+            println!(
+                "{} (executable: {})\n{}",
+                result.kind, result.executable, result.script
+            );
+            for warning in result.warnings {
+                println!("warning: {warning}");
+            }
+            Ok(())
         }
     }
 }
@@ -939,6 +1001,45 @@ fn handle_trace(
                 },
             )?;
             render_trace_hits(output, &page)
+        }
+        TraceCmd::Merge { ids } => {
+            let result = crate::storage::trace_store::merge_data_traces(&ids)?;
+            if output == OutputFormat::Json {
+                crate::output::print_command_result("trace.merge", &result)
+            } else {
+                crate::output::print_results(
+                    output,
+                    &result.writers,
+                    &[
+                        "Instruction",
+                        "Decoded",
+                        "Module",
+                        "Traces",
+                        "Hits",
+                        "Targets",
+                        "Base",
+                        "Displacement",
+                    ],
+                    |writer| {
+                        vec![
+                            writer.instruction_address.clone(),
+                            writer.instruction.clone().unwrap_or_default(),
+                            writer.module.clone().unwrap_or_default(),
+                            writer.trace_count.to_string(),
+                            writer.hit_count.to_string(),
+                            writer.accessed_addresses.join(", "),
+                            writer.base_registers.join(", "),
+                            writer.displacements.join(", "),
+                        ]
+                    },
+                );
+                println!(
+                    "common writers: {} / traces: {}",
+                    result.writers.len(),
+                    result.trace_ids.len()
+                );
+                Ok(())
+            }
         }
         TraceCmd::Execute {
             address,

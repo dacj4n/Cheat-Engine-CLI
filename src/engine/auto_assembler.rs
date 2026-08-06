@@ -1599,6 +1599,38 @@ mod tests {
     }
 
     #[test]
+    fn shared_code_template_is_an_executable_bounded_plan() {
+        let template = crate::engine::shared_code::generate(
+            "0x2000".into(),
+            "83 29 01 90 90",
+            4,
+            1,
+            "rcx".into(),
+        )
+        .unwrap();
+        let plan = check_source(&template.script, "shared-code.aa".into(), 64).unwrap();
+        let ExecutablePlan::CodeCave(cave) = executable_plan(&plan).unwrap() else {
+            panic!("expected shared-code code-cave plan");
+        };
+        assert!(cave
+            .payload
+            .windows(3)
+            .any(|bytes| bytes == [0x83, 0x79, 0x04]));
+        assert!(cave.payload.contains(&0x75));
+        assert!(cave.payload.contains(&0xEB));
+    }
+
+    #[test]
+    fn scalar_sse_payload_is_accepted_by_executable_gate() {
+        let source = "[ENABLE]\nalloc(newmem,4096,0x2000)\nassert(0x2000,F3 0F 11 41 04)\nnewmem:\nmovss xmm0,dword ptr [rcx+4]\nmovss dword ptr [rcx+4],xmm0\n0x2000:\njmp newmem\n[DISABLE]\n0x2000:\ndb 0xF3,0x0F,0x11,0x41,0x04\ndealloc(newmem)";
+        let plan = check_source(source, "sse.aa".into(), 64).unwrap();
+        assert!(matches!(
+            executable_plan(&plan),
+            Ok(ExecutablePlan::CodeCave(_))
+        ));
+    }
+
+    #[test]
     fn rejects_missing_sections_and_partial_unknown_syntax() {
         assert!(check_source("nop", "memory".into(), 64).is_err());
         assert!(check_source(

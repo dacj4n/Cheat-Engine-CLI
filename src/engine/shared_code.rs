@@ -1,7 +1,8 @@
 //! Read-only Shared Code injection drafts.
 //!
-//! The generated script is deliberately marked non-executable: conditional
-//! branches and labels are not yet part of the transactional AA executor.
+//! The generated script uses the bounded transactional AA subset. It skips the
+//! original writer for the selected discriminator value and executes the raw
+//! original bytes for all other objects.
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -58,12 +59,12 @@ pub fn generate(
         .collect::<Vec<_>>()
         .join(",");
     let script = format!(
-        "[ENABLE]\nassert({address},{expected})\nalloc(newmem,4096,{address})\nnewmem:\n// TODO: encode cmp dword ptr [{register}+0x{field_offset:X}],0x{match_value:X}\n// TODO: branch to originalcode for non-matching objects\n// TODO: emit selected-object replacement and preserve original instructions\noriginalcode:\ndb {restore}\nreturn:\n{address}:\njmp newmem\n[DISABLE]\n{address}:\ndb {restore}\ndealloc(newmem)\n",
+        "[ENABLE]\nalloc(newmem,4096,{address})\nassert({address},{expected})\nnewmem:\ncmp dword ptr [{register}+0x{field_offset:X}],{match_value}\njne originalcode\njmp skip_original\noriginalcode:\ndb {restore}\nskip_original:\nnop\n{address}:\njmp newmem\n[DISABLE]\n{address}:\ndb {restore}\ndealloc(newmem)\n",
         expected = expected.trim(),
     );
     Ok(SharedCodeTemplate {
         schema_version: SHARED_CODE_TEMPLATE_SCHEMA_VERSION,
-        executable: false,
+        executable: true,
         address,
         expected_bytes,
         field_offset,
@@ -71,8 +72,8 @@ pub fn generate(
         base_register: register,
         script,
         warnings: vec![
-            "Draft only: conditional labels/branches are not executable in the current AA transaction gate".into(),
-            "Run script check after editing the TODO payload; script enable will reject this draft until the multi-instruction gate is implemented".into(),
+            "The original bytes are emitted as-is; use instruction-boundary bytes and avoid RIP-relative or relative-control-flow instructions".into(),
+            "The selected discriminator skips the original writer; non-matching objects execute the original bytes".into(),
         ],
     })
 }
@@ -104,11 +105,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn draft_is_explicitly_non_executable_and_restorable() {
+    fn template_is_executable_and_restorable() {
         let template = generate("0x401000".into(), "83 29 01 90 90", 4, 1, "rcx".into()).unwrap();
-        assert!(!template.executable);
+        assert!(template.executable);
         assert!(template.script.contains("assert(0x401000,83 29 01 90 90)"));
+        assert!(template.script.contains("jne originalcode"));
         assert!(template.script.contains("db 0x83,0x29,0x01,0x90,0x90"));
         assert_eq!(template.warnings.len(), 2);
+        let plan = crate::engine::auto_assembler::check_source(
+            &template.script,
+            "shared-code.aa".into(),
+            64,
+        )
+        .unwrap();
+        assert!(plan.enable.statement_count > 0);
     }
 }

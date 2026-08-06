@@ -322,6 +322,12 @@ pub enum TraceCmd {
         #[arg(long, default_value = "100", value_parser = parse_result_limit)]
         limit: usize,
     },
+    /// Merge persisted write traces and rank instructions that wrote all targets
+    Merge {
+        /// Two or more persisted writes/accesses trace IDs
+        #[arg(required = true, num_args = 2..=64)]
+        ids: Vec<String>,
+    },
     /// Break when an instruction address executes
     Execute {
         address: String,
@@ -464,6 +470,55 @@ pub enum ScriptCmd {
     Disable { id: String },
     /// List persistent script instances
     List,
+    /// Generate a read-only Cheat Engine-style Auto Assembler template
+    #[command(subcommand)]
+    Template(ScriptTemplateCmd),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ScriptTemplateCmd {
+    /// Generate a basic code injection skeleton
+    CodeInjection {
+        address: String,
+        #[arg(long)]
+        expected: String,
+        /// Optional payload lines; defaults to a visible nop placeholder
+        #[arg(long = "line")]
+        lines: Vec<String>,
+    },
+    /// Generate an API hook draft; ABI and replacement must be reviewed
+    ApiHook {
+        address: String,
+        #[arg(long)]
+        replacement: String,
+        #[arg(long, default_value = "64", value_parser = parse_bitness)]
+        bitness: u32,
+        #[arg(long, default_value = "win64")]
+        calling_convention: String,
+    },
+    /// Generate a relocation-oriented code reset draft
+    CodeRelocation {
+        address: String,
+        #[arg(long)]
+        expected: String,
+    },
+    /// Generate a CE Lua client draft (never loads or executes Lua)
+    CallLua { function: String },
+    /// Generate a module-scoped AOB injection skeleton
+    AobInjection {
+        module: String,
+        pattern: String,
+        #[arg(long)]
+        symbol: String,
+    },
+    /// Generate a define/assert based full injection skeleton
+    FullInjection {
+        address: String,
+        #[arg(long)]
+        expected: String,
+    },
+    /// Generate a minimal CT table framework enable/disable block
+    CtFramework,
 }
 
 #[derive(Subcommand, Debug)]

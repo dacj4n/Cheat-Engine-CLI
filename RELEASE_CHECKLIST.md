@@ -26,7 +26,7 @@ This checklist separates already-proven local gates from remaining conservative 
 - [x] Add target-bound inspect regions, allocations, and symbols views
 - [x] Add a documented headless CLI walkthrough and evidence matrix for internal-equivalent Tutorial Steps 2-9
 - [x] Manually complete official packaged Tutorial Steps 5-8 on x86/x64
-- [ ] Validate the official final-game-process Shared Code level with disable/recover evidence (Step 9)
+- [x] Validate the official final-game-process Shared Code level with disable/recover evidence (Step 9)
 
 ## v0.2 development gate
 

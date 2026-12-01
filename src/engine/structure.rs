@@ -484,9 +484,14 @@ fn format_value(bytes: &[u8], field_type: &StructureFieldType, pointer_width: u8
             .trim_end_matches('\0')
             .to_string(),
         StructureFieldType::Utf16 { .. } => {
+            if !bytes.len().is_multiple_of(2) {
+                return hex();
+            }
             let units = bytes
-                .chunks_exact(2)
-                .map(|chunk| u16::from_le_bytes(chunk.try_into().unwrap()))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|chunk| u16::from_le_bytes(*chunk))
                 .take_while(|unit| *unit != 0)
                 .collect::<Vec<_>>();
             String::from_utf16_lossy(&units)

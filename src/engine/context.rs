@@ -469,7 +469,7 @@ impl SessionManager {
     fn create(&self, target: Arc<TargetProcess>) -> Result<Arc<Session>> {
         let raw_id = self
             .next_id
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
             })
             .map_err(|_| anyhow::anyhow!("Session ID space exhausted"))?;

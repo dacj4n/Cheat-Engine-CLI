@@ -229,7 +229,7 @@ impl ProcessBackend for FakeBackend {
         if actual > 0
             && self
                 .corrupt_reads_remaining
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
                     remaining.checked_sub(1)
                 })
                 .is_ok()
@@ -248,7 +248,7 @@ impl ProcessBackend for FakeBackend {
         }
         if self
             .write_failures_remaining
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
                 remaining.checked_sub(1)
             })
             .is_ok()
@@ -334,7 +334,7 @@ impl ProcessBackend for FakeBackend {
     fn flush_instruction_cache(&self, _address: u64, _size: usize) -> Result<()> {
         if self
             .flush_failures_remaining
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
                 remaining.checked_sub(1)
             })
             .is_ok()

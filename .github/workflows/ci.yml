@@ -50,10 +50,11 @@ jobs:
         shell: pwsh
         run: ./scripts/run-independent-e2e.ps1
 
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
       - name: Dependency audit
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo audit
 
       - name: Verify release artifact
         shell: pwsh

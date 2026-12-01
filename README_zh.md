@@ -1,8 +1,24 @@
 # Cheat Engine CLI (`ce`)
 
+> English documentation: [README.md](README.md) / 中文文档
+
+[![`ce` 附加到植物大战僵尸](screenshot/ce%20attach%20pvz.png)](screenshot/ce%20attach%20pvz.png)
+
+*示例：`ce` 附加到 `PlantsVsZombies.exe`，在 REPL 中扫描并冻结游戏内阳光值。*
+
 `ce` 是一个面向 Windows 的命令行内存扫描与修改工具，参考 Cheat Engine 最核心的用户态工作流设计。项目目标是让本地、经过授权的进程内存检查和自动化具备少量、稳定、可预测的命令与输出，而不是在终端里机械复制 Cheat Engine 的全部 GUI 功能。
 
-当前发布包版本为 `0.2.0`，由 `v0.2` 标签关闭。当前开发包版本为 `0.3.0`，首个公开增量是只读持久状态 inventory；v0.2 仍是已发布基线。
+当前发布包版本为 `0.2.0`，由 `v0.2` 标签关闭。当前开发包版本为 `0.3.0`；v0.2 仍是已发布基线，v0.3 扩展了扫描、指针、追踪、结构、恢复和安全注入工作流。
+
+## 功能亮点
+
+- 单一 `ce.exe`：不安装 agent、daemon、服务、注入式 scanner DLL、远程 endpoint 或内核驱动。
+- 进程发现、模块/region 查看，以及 exact/unknown/AOB/string 扫描，结果以带 checksum 的 generation 分页保存。
+- 类型化读写、多地址 watch/freeze，以及自动多级指针发现与逐级解析。
+- 有限 debugger 追踪（INT3、硬件 DR0–DR3、PAGE_GUARD），会话落盘后只读可查。
+- 事务式补丁与 code cave，具备线程安全的恢复流程，并执行受限的安全 Auto Assembler 子集。
+- 持久地址表、安全的 CT 导入/导出，以及 `table`/`json`/`raw` 输出契约。
+- 保守的状态所有权判定、隔离式保留期清理，以及不强制覆盖的中断操作恢复。
 
 ## 项目定位
 
@@ -64,7 +80,7 @@ target\release\ce.exe
 .\scripts\package-release.ps1
 ```
 
-压缩包包含 `ce.exe`、中英文 README、许可证、变更记录、迁移指南和 PowerShell 补全脚本。安装只需要解压到用户自有目录，并按需把目录加入 `PATH`。
+压缩包包含 `ce.exe`、中英文 README 及其 `screenshot/` 截图、许可证、变更记录、迁移指南和 PowerShell 补全脚本。安装只需要解压到用户自有目录，并按需把目录加入 `PATH`。
 
 单独生成补全脚本：
 
@@ -635,7 +651,7 @@ cargo build --release --locked
 .\scripts\run-independent-e2e.ps1
 ```
 
-E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式、扫描、watch、freeze、patch、汇编、补全、错误、reset 和输出契约场景。生成的 EXE、状态和命令日志保存在已忽略的 `artifacts/` 下。
+E2E 脚本覆盖 26 个进程发现、模块、类型化 I/O、地址表达式、扫描、watch、freeze、patch、汇编、补全、错误、reset、inspect、Unicode 状态路径和输出契约场景。生成的 EXE、状态和命令日志保存在已忽略的 `artifacts/` 下。
 
 结构/Shared Code 回归靶场还会验证完整的 x64 与 i686/WOW64 路径：同一共享 writer、discriminator 比较、只修改选定对象、精确 disable 恢复，以及目标继续运行。
 
@@ -655,8 +671,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 - PDB/DIA 源码 symbol 与 Mono/.NET runtime 集成；
 - 内核驱动或受保护进程绕过；
 - remote/ceserver 协议；
-- 后台 agent 或常驻服务；
-- PDB、Mono 或 .NET runtime 集成。
+- 后台 agent 或常驻服务。
 
 这些能力不再是永久排除的产品范围。v0.3 目前已具备状态/恢复基础、自动 pointer map/traversal/rescan、持久 structure compare、trace merge、inspect 视图、SSE 汇编、AA 模板和 x64/WOW64 Shared Code 条件注入。PDB/runtime 集成与发布硬化矩阵属于后续工作。
 
@@ -673,6 +688,7 @@ E2E 脚本覆盖 22 个进程发现、模块、类型化 I/O、地址表达式�
 - [变更记录](CHANGELOG.md)
 - [迁移指南](MIGRATION.md)
 - [发布清单](RELEASE_CHECKLIST.md)
+- [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md)：第 2–9 关的 GUI/教程手动验证记录
 - `docs/IMPLEMENTATION_STATUS.md`：当前详细实施状态
 - `docs/FINAL_REFACTORING_PLAN.md`：冻结的架构和产品范围决策
 - `docs/INDEPENDENT_E2E_TEST_REPORT.md`：独立真实进程测试证据

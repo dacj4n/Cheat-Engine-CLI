@@ -62,6 +62,12 @@ Copy-Item -LiteralPath (Join-Path $workspace "README_zh.md") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $workspace "MIGRATION.md") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $workspace "CHANGELOG.md") -Destination $stage
 
+$screenshots = Join-Path $workspace "screenshot"
+if (-not (Test-Path -LiteralPath $screenshots -PathType Container)) {
+    throw "Screenshot directory was not found at $screenshots"
+}
+Copy-Item -LiteralPath $screenshots -Destination $stage -Recurse
+
 $completion = Join-Path $stage "ce-completion.ps1"
 & $binary completion powershell | Set-Content -LiteralPath $completion -Encoding UTF8
 if ($LASTEXITCODE -ne 0) {

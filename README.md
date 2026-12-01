@@ -1,8 +1,24 @@
 # Cheat Engine CLI (`ce`)
 
+> 中文文档：[README_zh.md](README_zh.md) / Chinese documentation
+
+[![`ce` attached to Plants vs. Zombies](screenshot/ce%20attach%20pvz.png)](screenshot/ce%20attach%20pvz.png)
+
+*Example: `ce` attached to `PlantsVsZombies.exe`, scanning and freezing the in-game sun value from the REPL.*
+
 `ce` is a Windows command-line memory scanner and editor inspired by Cheat Engine's core user-mode workflow. It is designed for local, authorized process inspection and automation with a small, stable command surface and predictable output.
 
 The current release package is `0.2.0`, closed by the `v0.2` tag. The current development package is `0.3.0`; v0.2 remains the released baseline while v0.3 extends the scan, pointer, trace, structure, recovery, and safe-injection workflow.
+
+## Highlights
+
+- One self-contained `ce.exe`: no agent, daemon, service, injected scanner DLL, remote endpoint, or kernel driver.
+- Process discovery, module/region inspection, and exact/unknown/AOB/string scans with checksummed, paged generations.
+- Typed read/write, multi-address watch/freeze, and automatic multi-level pointer discovery and resolution.
+- Finite debugger tracing (INT3, hardware DR0–DR3, PAGE_GUARD) with immutable, read-only trace sessions.
+- Transactional patches and code caves with thread-safe restore, plus a bounded safe Auto Assembler subset.
+- Persistent address tables with safe CT import/export and `table`/`json`/`raw` output contracts.
+- Conservative state ownership, quarantine-based pruning, and non-forcing recovery for interrupted operations.
 
 ## What it is
 
@@ -64,7 +80,7 @@ Create the distributable ZIP and SHA-256 checksum:
 .\scripts\package-release.ps1
 ```
 
-The archive contains `ce.exe`, English and Chinese READMEs, the license, changelog, migration guide, and PowerShell completion script. Installation is only extraction to a user-owned directory and optionally adding that directory to `PATH`.
+The archive contains `ce.exe`, English and Chinese READMEs with their `screenshot/` image, the license, changelog, migration guide, and PowerShell completion script. Installation is only extraction to a user-owned directory and optionally adding that directory to `PATH`.
 
 Generate completion manually:
 
@@ -111,7 +127,7 @@ freeze remove 1
 exit
 ```
 
-status --all summarizes the target, scan matches, task counts, table entries, active patches, enabled scripts, and recoverable operations. --radix auto|dec|hex|oct|bin is available for read, write, watch, scan results, table list, and freeze list; auto preserves the type's default display and explicit integer bases use fixed-width memory bit patterns.
+`status --all` summarizes the target, scan matches, task counts, table entries, active patches, enabled scripts, and recoverable operations. `--radix auto|dec|hex|oct|bin` is available for `read`, `write`, `watch`, `scan results`, `table list`, and `freeze list`; `auto` preserves the type's default display and explicit integer bases use fixed-width memory bit patterns.
 
 `attach` and `detach` manage the current REPL target. They are intentionally not persistent one-shot session commands; use global `--process TARGET` outside the REPL.
 
@@ -588,7 +604,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `watch` | Emit finite periodic snapshots |
 | `trace execute` | Capture finite instruction-execution breakpoint hits |
 | `trace writes`, `trace accesses` | Identify instructions that write or access an address |
-| `trace list`, `trace show` | List persisted trace sessions or replay their stored hits |
+| `trace list`, `trace show`, `trace merge` | List persisted trace sessions, replay stored hits, or intersect common writers |
 | `pointer map create`, `pointer map list`, `pointer map show` | Build and inspect persistent reverse pointer maps |
 | `pointer find`/`pointer auto`, `pointer resolve`, `pointer scan` | Discover, explain, and traverse multi-level pointer paths |
 | `pointer results`, `pointer status`, `pointer rescan`, `pointer compare` | Page, verify, validate across restarts, and compare pointer generations |
@@ -601,7 +617,7 @@ ce --state-dir .\state state prune --older-than-days 90 --apply
 | `dump`, `disasm`, `asm` | Inspect bytes and encode/decode x86/x64 instructions |
 | `patch write`, `patch nop`, `patch jump`, `patch inject`, `patch inject-asm` | Apply or restore verified transactional patches and code caves |
 | `patch list`, `patch restore` | Inspect and restore patch journals |
-| `script check`, `script enable`, `script disable`, `script list` | Validate and execute the supported safe Auto Assembler subset |
+| `script check`, `script enable`, `script disable`, `script list`, `script template` | Validate and execute the supported safe Auto Assembler subset and print read-only templates |
 | `state list` | Read-only inventory of validated patch and script journals |
 | `state prune` | Preview or quarantine old unreferenced released journals |
 | `recover list`, `recover show`, `recover apply` | Inspect or explicitly apply non-forcing interrupted-operation recovery |
@@ -635,7 +651,7 @@ cargo build --release --locked
 .\scripts\run-independent-e2e.ps1
 ```
 
-The E2E script covers 22 process discovery, module, typed I/O, address-expression, scan, watch, freeze, patch, assembly, completion, error, reset, and output-contract scenarios. Generated EXEs, state, and command logs stay under ignored `artifacts/`.
+The E2E script covers 26 process discovery, module, typed I/O, address-expression, scan, watch, freeze, patch, assembly, completion, error, reset, inspect, Unicode state path, and output-contract scenarios. Generated EXEs, state, and command logs stay under ignored `artifacts/`.
 
 The structure/shared-code regression target additionally verifies the complete x64 and i686/WOW64 path: one shared writer, discriminator compare, selected-object behavior, exact disable restore, and continued target execution.
 
@@ -655,8 +671,7 @@ The following capabilities are not available in the current public CLI yet:
 - PDB/DIA source symbols and Mono/.NET runtime integration;
 - kernel driver or protected-process bypass;
 - remote/ceserver protocol;
-- background agent or persistent service;
-- PDB/Mono/.NET runtime integration.
+- background agent or persistent service.
 
 These are no longer permanent product exclusions. v0.3 now includes state/recovery foundations, automatic pointer maps/traversal/rescan, persistent structure comparison, trace merge, inspect views, SSE assembly, AA templates, and x64/WOW64 Shared Code conditional injection. PDB/runtime integration and the release-hardening matrix remain future work.
 
@@ -673,6 +688,7 @@ These are no longer permanent product exclusions. v0.3 now includes state/recove
 - [Changelog](CHANGELOG.md)
 - [Migration guide](MIGRATION.md)
 - [Release checklist](RELEASE_CHECKLIST.md)
+- [`docs/TUTORIAL_STEPS_2_9.md`](docs/TUTORIAL_STEPS_2_9.md): manual GUI/tutorial validation record for Steps 2–9
 - `docs/IMPLEMENTATION_STATUS.md`: current detailed implementation status
 - `docs/FINAL_REFACTORING_PLAN.md`: frozen architecture and scope decisions
 - `docs/INDEPENDENT_E2E_TEST_REPORT.md`: independent real-process test evidence
